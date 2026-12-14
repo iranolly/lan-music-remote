@@ -1,0 +1,20 @@
+# 本机运行时文件
+.pair-code
+.tokens.json
+server-config.json
+server.pid
+nul
+
+# 依赖与测试产物
+node_modules/
+tmp/
+.playwright-mcp/
+*.log
+
+# 构建产物/安装包/签名
+release/
+android/build/
+android/*.apk
+android/*.idsig
+android/keystore.jks
+pc-driver/mc.exe

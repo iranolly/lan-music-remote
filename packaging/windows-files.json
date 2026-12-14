@@ -1,0 +1,30 @@
+{
+  "entry": "lan-music-remote-1.2.0",
+  "files": [
+    "allow-firewall.cmd",
+    "package.json",
+    "README.md",
+    "start.cmd",
+    "pc-driver/Audio.cs",
+    "pc-driver/build.cmd",
+    "pc-driver/Driver.cs",
+    "pc-driver/mc.exe",
+    "pc-driver/smtc.ps1",
+    "public/app.js",
+    "public/index.html",
+    "public/manifest.json",
+    "public/share-link.js",
+    "public/style.css",
+    "server/index.js",
+    "server/playlist.js",
+    "server/platform/darwin.js",
+    "server/platform/index.js",
+    "server/platform/unsupported.js",
+    "server/platform/win32.js",
+    "docs/DESIGN.md",
+    "docs/MACOS.md",
+    "docs/PUBLIC-PLAYLISTS-2026-12-14.md",
+    "docs/SUPPLEMENT-2026-12-13.md",
+    "docs/TESTLOG.md"
+  ]
+}

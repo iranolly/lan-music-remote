@@ -1,0 +1,9 @@
+{
+  "name": "局域网音乐遥控",
+  "short_name": "音乐遥控",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#111214",
+  "theme_color": "#141414",
+  "lang": "zh-CN"
+}
