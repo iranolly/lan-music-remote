@@ -1,5 +1,7 @@
 # 设计说明（Windows / macOS）
 
+> 历史记录。当前双 Chrome 版的使用说明见 [README](../README.md)。
+
 > 2026-12-13 跨系统轮：服务与网页共用，播放器控制按系统拆到 `server/platform/`；
 > macOS 代码已接入但**没有真实 Mac 验证**，不算验收通过。详见 `docs/MACOS.md`。
 >

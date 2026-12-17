@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { checkPackage, manifest } = require('../tools/check-windows-package');
 
-test('Windows 打包清单包含分享链接与 Alger 桥接运行文件', () => {
+test('Windows 打包清单包含分享链接与双 Chrome运行文件', () => {
   assert.ok(manifest.files.includes('public/share-link.js'));
   assert.ok(manifest.files.includes('server/chrome-service.js'));
   assert.ok(manifest.files.includes('server/chrome-players.js'));
@@ -14,29 +14,18 @@ test('Windows 打包清单包含分享链接与 Alger 桥接运行文件', () =>
   assert.ok(manifest.files.includes('start-chrome-login.cmd'));
   assert.ok(manifest.files.includes('server/playlist.js'));
   assert.ok(manifest.files.includes('server/short-link.js'));
-  assert.ok(manifest.files.includes('server/platform/alger.js'));
   assert.ok(manifest.files.includes('server/qq-web-service.js'));
   assert.ok(manifest.files.includes('server/platform/qq-web-cdp.js'));
   assert.ok(manifest.files.includes('server/platform/qq-web.js'));
-  assert.ok(manifest.files.includes('server/qq-web-preview.js'));
-  assert.ok(manifest.files.includes('server/qq-web-visible-player.js'));
   assert.ok(manifest.files.includes('server/platform/qq-web-visible.js'));
   assert.ok(manifest.files.includes('server/platform/qq-web-queue.js'));
-  assert.ok(manifest.files.includes('alger-bridge/constants.js'));
-  assert.ok(manifest.files.includes('alger-bridge/discovery.js'));
-  assert.ok(manifest.files.includes('alger-bridge/sanitize.js'));
-  assert.ok(manifest.files.includes('alger-bridge/main-server.js'));
-  assert.ok(manifest.files.includes('alger-bridge/renderer-handlers.js'));
-  assert.ok(manifest.files.includes('alger-bridge/asar.js'));
-  assert.ok(manifest.files.includes('alger-bridge/prepare-bridged-app.mjs'));
-  assert.ok(manifest.files.includes('alger-bridge/install-patch.mjs'));
-  assert.ok(manifest.files.includes('docs/PUBLIC-PLAYLISTS-2026-12-14.md'));
   assert.ok(!manifest.files.includes('docs/TESTLOG.md'));
   for (const removed of ['QQ预览说明.txt', 'patch-alger.cmd', 'restore-alger.cmd', 'start-qq-preview.cmd', 'start-qq-web-player.cmd']) {
     assert.ok(!manifest.files.includes(removed), `${removed} should not be packaged`);
   }
   assert.ok(!manifest.files.some((f) => f.includes('.lan-remote-bridge.json') || f.startsWith('tests/')));
-  assert.equal(manifest.files.length, 48);
+  assert.ok(manifest.files.includes('server/sanitize.js'));
+  assert.ok(manifest.files.includes('pc-driver/mc.exe'));
   assert.equal(new Set(manifest.files).size, manifest.files.length);
 });
 
@@ -52,7 +41,7 @@ test('Windows .cmd 脚本必须为 UTF-8 无 BOM 且 CRLF 换行', () => {
   }
 });
 
-test('Windows 打包检查会报告缺失文件并拦截桥接发现文件', () => {
+test('Windows 打包检查会报告缺失文件并拦截旧入口与本机运行产物', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmr-package-check-'));
   try {
     const r = checkPackage(dir);
@@ -60,21 +49,17 @@ test('Windows 打包检查会报告缺失文件并拦截桥接发现文件', () 
     assert.ok(r.missing.includes('public/share-link.js'));
     assert.ok(r.missing.includes('server/playlist.js'));
     assert.ok(r.missing.includes('server/short-link.js'));
-    assert.ok(r.missing.includes('server/platform/alger.js'));
     assert.ok(r.missing.includes('server/qq-web-service.js'));
     assert.ok(r.missing.includes('server/platform/qq-web.js'));
-    assert.ok(r.missing.includes('server/qq-web-visible-player.js'));
     assert.ok(r.missing.includes('server/platform/qq-web-visible.js'));
     assert.ok(r.missing.includes('server/platform/qq-web-queue.js'));
-    assert.ok(r.missing.includes('server/qq-web-preview.js'));
-    assert.ok(r.missing.includes('alger-bridge/constants.js'));
-    assert.ok(r.missing.includes('alger-bridge/discovery.js'));
-    assert.ok(r.missing.includes('alger-bridge/sanitize.js'));
 
     fs.writeFileSync(path.join(dir, '.lan-remote-bridge.json'), '{}');
+    fs.writeFileSync(path.join(dir, 'patch-alger.cmd'), '');
     const r2 = checkPackage(dir);
     assert.equal(r2.ok, false);
     assert.ok(r2.forbidden.includes('.lan-remote-bridge.json'));
+    assert.ok(r2.forbidden.includes('patch-alger.cmd'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

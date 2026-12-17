@@ -1,5 +1,7 @@
 # 公开歌单分享链接入口与边界（2026-12-14）
 
+> 历史记录。当前双 Chrome 版的使用说明见 [README](../README.md)。
+
 ## 目标和交互
 
 - 网页、安卓 WebView 共用 `public/index.html` / `app.js` / `share-link.js`；安卓只是 WebView 壳，不复制一套页面，也不需要重新打包。

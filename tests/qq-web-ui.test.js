@@ -240,7 +240,7 @@ test('无头 Edge 手机宽度 E2E：QQ 网页选曲播放、暂停恢复、切�
     fetchJson: upstream.fetchJson,
     env: { QQ_WEB_ENABLED: '1', QQ_WEB_PROFILE_DIR: 'C:\\safe\\qq-web-profile' },
     qqWebAdapter: adapter,
-    bridgedStateTtlMs: 200
+    webStateTtlMs: 200
   });
 
   let browser = null;
@@ -414,7 +414,7 @@ test('无头 Edge 手机宽度 E2E：QQ 网页选曲播放、暂停恢复、切�
     assert.match(loginUi.song, /请先登录/);
     assert.equal(loginUi.guideKind, 'login');
     assert.match(loginUi.guideTitle, /登录 QQ 音乐/);
-    assert.match(loginUi.guideText, /专用 Edge 窗口/);
+    assert.match(loginUi.guideText, /专用 Chrome 窗口/);
     assert.match(loginUi.guideText, /扫码/);
     assert.match(loginUi.guideText, /自动识别/);
     assert.match(loginUi.playStatus, /登录/);
@@ -592,7 +592,7 @@ test('无头 Edge 手机/桌面 E2E：QQ 登录/首播引导、完整播控、�
     fetchJson: upstream.fetchJson,
     env: { QQ_WEB_ENABLED: '1', QQ_WEB_MODE: 'visible', QQ_WEB_PROFILE_DIR: 'C:\\safe\\qq-visible-profile' },
     qqWebAdapter: adapter,
-    bridgedStateTtlMs: 200
+    webStateTtlMs: 200
   });
 
   let browser = null;
@@ -649,7 +649,7 @@ test('无头 Edge 手机/桌面 E2E：QQ 登录/首播引导、完整播控、�
     assert.match(loginUi.guideTitle, /登录 QQ 音乐/);
     assert.ok(loginUi.guideHeight <= 72, `折叠登录引导高度 ${loginUi.guideHeight}`);
     assert.equal(loginUi.steps, 3);
-    assert.match(loginUi.guideText, /专用 Edge 窗口/);
+    assert.match(loginUi.guideText, /专用 Chrome 窗口/);
     assert.match(loginUi.guideText, /扫码/);
     assert.match(loginUi.guideText, /自动识别/);
     assert.match(loginUi.guideText, /下次启动直接沿用/);

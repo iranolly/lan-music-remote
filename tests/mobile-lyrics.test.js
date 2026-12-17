@@ -30,9 +30,9 @@ test('手机歌词：触摸浏览、跳转读回、失败、换曲与换源、�
     root, port: 0, pairCode: '246810',
     // 开发机可用真实 WLAN IP 验证正常入口，CI 默认使用回环。
     host: process.env.LMR_LYRICS_TEST_HOST || '127.0.0.1',
-    defaultStateTtlMs: 0, bridgedStateTtlMs: 0, sourceWatch: false,
+    defaultStateTtlMs: 0, webStateTtlMs: 0, sourceWatch: false,
     platform: {
-      chrome: true, neStatus: async () => ({ ...ne }), getNeSource: () => 'chrome',
+      chrome: true, neStatus: async () => ({ ...ne }),
       caps: async () => ({ chrome: true, ne: { webPlayer: true, seek: true, trackPlay: true }, qq: {} }),
       waitForSourceSilent: async () => ({ ok: true }),
       playTrack: async id => {

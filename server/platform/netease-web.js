@@ -2,7 +2,7 @@
 
 const { setTimeout: delay } = require('node:timers/promises');
 const { normalizeId } = require('../playlist');
-const { sanitizeCoverUrl } = require('../../alger-bridge/sanitize');
+const { sanitizeCoverUrl } = require('../sanitize');
 
 function normalizeMineCover(raw) {
   if (typeof raw !== 'string') return '';

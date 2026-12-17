@@ -705,74 +705,45 @@ function createFakePlatform(options = {}) {
   let nePausedForTest = false;
   let nePosition = 12;
   let nePauseFail = false;
-  let bridgeUnresponsive = false;
+  let neUnverifiable = false;
   const neMode = 0;
   const neVolume = 0.75;
   const favorite = false;
   const caps = {
     os: 'win32',
     osLabel: 'Windows',
-    neSource: 'auto',
-    alger: {
-      enabled: true, connected: true, bridged: true, bridgeUnresponsive: false,
-      bridgeError: null, windowReady: true, loggedIn: true, authMode: 'qr',
-      nickname: 'TestUser', unbridgedRunning: false,
-      transport: true, status: true, timeline: true, seek: true, mode: true,
-      queue: true, volume: true, favorite: true, accountPlaylists: true,
-      playlistPlay: true, importPlaylist: true
-    },
     qq: {
       transport: true, status: true, timeline: true, seek: false, queue: false,
       accountPlaylists: 'public-only', publicSearch: true, publicLink: true,
-      playlistPlay: true, playlistOpen: false, mode: false,
-      playViaAlger: true, importToNetease: true
+      playlistPlay: false, playlistOpen: false, mode: false
     },
     ne: {
-      bridged: true, client: 'alger', loggedIn: true,
+      webPlayer: true, loggedIn: true,
       transport: true, status: true, timeline: true, seek: true, mode: true,
       queue: true, volume: true, favorite: true, accountPlaylists: true,
-      playlistPlay: true, playlistOpen: true, importPlaylist: true
-    },
-    notes: { alger: '测试模拟桥接' }
+      playlistPlay: true, playlistOpen: true
+    }
   };
 
   const platform = {
     id: 'win32',
     label: 'Windows',
-    isBridged() {
-      return true;
-    },
     async caps() {
       calls.push({ method: 'caps' });
       return clone(caps);
     },
-    async qqStatus() {
-      calls.push({ method: 'qqStatus' });
-      return {
-        ok: true, title: 'Legacy QQ', artist: 'Legacy Singer', playing: true,
-        status: 'Playing', position: 5, duration: 100, seekable: true,
-        transport: true, sm: true
-      };
-    },
-    async qqAct(action) {
-      calls.push({ method: 'qqAct', action });
-      return { ok: true, action };
-    },
     async neStatus() {
       calls.push({ method: 'neStatus' });
-      if (bridgeUnresponsive) {
+      if (neUnverifiable) {
         return {
-          ok: false, running: true, bridged: false, bridgeUnresponsive: true,
-          transport: false, playing: false, error: 'Alger 桥接无响应，请在电脑上正常退出并重新打开 Alger'
+          ok: false, running: true, known: false, web: true,
+          transport: false, playing: false, error: '当前无法读取网易云官网播放状态'
         };
       }
       return {
         ok: true,
         running: true,
-        bridged: true,
-        windowReady: true,
         loggedIn: true,
-        client: 'alger',
         known: true,
         title: 'Netease Track',
         artist: 'NE Artist',
@@ -797,19 +768,19 @@ function createFakePlatform(options = {}) {
         if (nePauseFail) return { ok: false, error: '暂停失败（测试模拟）' };
         nePlaying = false;
         nePausedForTest = true;
-        return { ok: true, action: 'pause', bridged: true };
+        return { ok: true, action: 'pause' };
       }
       if (action === 'play') {
         nePlaying = true;
-        return { ok: true, action: 'play', bridged: true };
+        return { ok: true, action: 'play' };
       }
       if (action === 'toggle') {
         nePlaying = !nePlaying;
-        return { ok: true, action: 'toggle', bridged: true };
+        return { ok: true, action: 'toggle' };
       }
       if (action === 'next' || action === 'prev') {
         nePosition = 0;
-        return { ok: true, action, bridged: true };
+        return { ok: true, action };
       }
       if (action === 'mode') return { ok: true, playMode: 1 };
       return { ok: true, action };
@@ -825,15 +796,6 @@ function createFakePlatform(options = {}) {
         nePlaying = true;
         nePausedForTest = false;
         return { ok: true, mode: 'play' };
-      }
-      if (platformName === 'qq') {
-        return {
-          ok: true,
-          mode: 'play',
-          matched: opts.tracks ? opts.tracks.length : 0,
-          total: opts.tracks ? opts.tracks.length : 0,
-          unmatchedCount: 0
-        };
       }
       return { ok: false, status: 400, error: '不支持的平台' };
     },
@@ -855,12 +817,6 @@ function createFakePlatform(options = {}) {
       calls.push({ method: 'getPlaylist', platform: platformName, id });
       return { ok: false, fallbackToPublic: true };
     },
-    async importPlaylist() {
-      return { ok: true, taskId: 'test-task', status: 'pending' };
-    },
-    async getImportStatus() {
-      return { ok: true, status: 'success', successCount: 3 };
-    },
     // 测试控制接口
     setNePlaying(value) {
       nePlaying = Boolean(value);
@@ -868,8 +824,8 @@ function createFakePlatform(options = {}) {
     setNePauseFail(value) {
       nePauseFail = Boolean(value);
     },
-    setBridgeUnresponsive(value) {
-      bridgeUnresponsive = Boolean(value);
+    setNeUnverifiable(value) {
+      neUnverifiable = Boolean(value);
     },
     isNePlaying() {
       return nePlaying;

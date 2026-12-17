@@ -142,7 +142,6 @@ test('网易云“我的歌单”封面在隔离浏览器中真实解码，无�
       id: 'win32',
       label: '隔离网易云封面验证',
       chrome: true,
-      isBridged: () => false,
       caps: async () => ({
         os: 'win32',
         chrome: true,

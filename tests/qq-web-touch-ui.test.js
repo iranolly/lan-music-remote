@@ -78,7 +78,7 @@ test('无头 Edge 触屏 390×844：真实 touch 点按/拖动/暂停/轮询/连
     fetchJson: upstream.fetchJson,
     env: { QQ_WEB_ENABLED: '1', QQ_WEB_PROFILE_DIR: 'C:\\safe\\qq-web-profile' },
     qqWebAdapter: adapter,
-    bridgedStateTtlMs: 200
+    webStateTtlMs: 200
   });
   let browser = null;
   try {

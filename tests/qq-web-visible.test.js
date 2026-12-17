@@ -373,8 +373,7 @@ test('QQ 可见播放器：本地入口进程 + 客户端保持同一文档，�
 test('QQ 可见播放器：入口源码不含输入模拟、置前或绕过自动播放限制', () => {
   const files = [
     'server/platform/qq-web-visible.js',
-    'server/platform/qq-web-queue.js',
-    'server/qq-web-visible-player.js'
+    'server/platform/qq-web-queue.js'
   ];
   const forbidden = [
     /userGesture\s*:\s*true/,

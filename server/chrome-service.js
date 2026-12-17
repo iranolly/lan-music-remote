@@ -73,9 +73,6 @@ function createChromeService(options = {}) {
 
   const platform = {
     id: osPlatform, label: 'Chrome 网页播放器', chrome: true,
-    isBridged: () => false,
-    getNeSource: () => 'chrome',
-    setNeSource: () => ({ ok: false, status: 400, error: '网易云音乐固定使用专用 Chrome 窗口' }),
     neStatus: ne.status,
     neAct: ne.act,
     seek: ne.seek,

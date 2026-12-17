@@ -125,31 +125,25 @@ function countCalls(calls, method, predicate) {
   return calls.filter((c) => c.method === method && (!predicate || predicate(c))).length;
 }
 
-test('QQ 网页集成：默认关闭时保持旧能力与旧路径，不启动专用浏览器', async () => {
+test('QQ 网页集成：专用窗口不可用时拒绝播放，旧客户端与导入路由已移除', async () => {
   const h = await startHarness({ withAdapter: false, env: {} });
   try {
-    assert.equal(h.server.qqWeb, null);
-    const caps = await h.api('/api/caps');
-    assert.equal(caps.status, 200);
-    assert.equal(caps.json.qq.webPlayer, undefined);
-    assert.equal(caps.json.qq.playViaAlger, true);
-    assert.equal(caps.json.qqWeb, undefined);
-
     const state = await h.api('/api/state');
     assert.equal(state.status, 200);
-    assert.equal(state.json.qq.title, 'Legacy QQ');
-    assert.equal(state.json.qq.web, undefined);
+    assert.equal(state.json.qq.running, false);
 
     const play = await h.api('/api/play', {
       method: 'POST',
       body: { platform: 'qq', id: '7091034030', index: 0 }
     });
-    assert.equal(play.status, 200);
-    assert.equal(play.json.mode, 'play');
-    const legacyPlay = findLastCall(h.platformCalls, 'playPlaylist');
-    assert.ok(legacyPlay);
-    assert.equal(legacyPlay.platform, 'qq');
-    assert.equal(countCalls(h.platformCalls, 'playPlaylist', (c) => c.platform === 'qq'), 1);
+    assert.equal(play.status, 501);
+    assert.equal(play.json.code, 'unsupported');
+    assert.equal(countCalls(h.platformCalls, 'playPlaylist'), 0);
+
+    for (const path of ['/api/client', '/api/import', '/api/playlist/import']) {
+      const result = await h.api(path, { method: 'POST', body: {} });
+      assert.equal(result.status, 404);
+    }
   } finally {
     await h.close();
   }
@@ -165,7 +159,6 @@ test('QQ 网页集成：显式开启但未配置专用浏览器目录时明确�
     assert.equal(caps.status, 200);
     assert.equal(caps.json.qq.webPlayer, true);
     assert.equal(caps.json.qq.trackPlay, false);
-    assert.equal(caps.json.qq.playViaAlger, false);
     assert.equal(caps.json.qqWeb.enabled, true);
     assert.equal(caps.json.qqWeb.defaultEnabled, false);
     assert.equal(caps.json.qqWeb.ready, false);
@@ -178,7 +171,6 @@ test('QQ 网页集成：显式开启但未配置专用浏览器目录时明确�
     assert.equal(state.json.qq.web, true);
     assert.equal(state.json.qq.ok, false);
     assert.equal(state.json.qq.code, 'profile-required');
-    assert.notEqual(state.json.qq.title, 'Legacy QQ');
 
     const play = await h.api('/api/play', {
       method: 'POST',
@@ -203,7 +195,6 @@ test('QQ 网页集成：能力声明、官方 MID 歌单、播放/进度/暂停�
     assert.equal(caps.status, 200);
     assert.equal(caps.json.qq.webPlayer, true);
     assert.equal(caps.json.qq.trackPlay, true);
-    assert.equal(caps.json.qq.playViaAlger, false);
     assert.equal(caps.json.qq.playlistPlay, true);
     assert.equal(caps.json.qq.seek, true);
     assert.equal(caps.json.qq.queue, true);
@@ -524,16 +515,16 @@ test('QQ 网页集成：双音源切换互斥、暂停失败保留一致状态�
     // 之前 QQ 仍在播放；请求被拒后没有 start 新歌，但两边都不应被误报为成功切换。
     assert.equal(events.includes('qqSelect:004WLnRG0YP1dW'), false);
 
-    // 恢复：先暂停 QQ，模拟旧网易云播放场景，再测桥接无响应拦截。
+    // 恢复：先暂停 QQ，模拟网易云网页状态不可确认。
     await h.api('/api/act', { method: 'POST', body: { platform: 'qq', action: 'pause' } });
     platform.setNePauseFail(false);
-    platform.setBridgeUnresponsive(true);
+    platform.setNeUnverifiable(true);
     const selectsBefore2 = countCalls(adapter.calls, 'select');
     const unresponsive = await h.api('/api/play', { method: 'POST', body: { platform: 'qq', id: '7091034030', index: 0 } });
     assert.equal(unresponsive.status, 409);
-    assert.equal(unresponsive.json.code, 'other-source-unresponsive');
+    assert.equal(unresponsive.json.code, 'other-source-unverified');
     assert.equal(countCalls(adapter.calls, 'select'), selectsBefore2);
-    platform.setBridgeUnresponsive(false);
+    platform.setNeUnverifiable(false);
     platform.setNePlaying(false);
 
     // 正常播放 QQ 后，网易云动作前若无法暂停 QQ，则取消网易云动作。
@@ -654,9 +645,9 @@ test('QQ 网页集成：官网自然首播时若网易云状态无法确认，�
   });
   try {
     h.platform.setNePlaying(true);
-    h.platform.setBridgeUnresponsive(true);
+    h.platform.setNeUnverifiable(true);
     const baseline = await h.api('/api/state?force=1');
-    assert.equal(baseline.json.ne.bridgeUnresponsive, true);
+    assert.equal(baseline.json.ne.known, false);
     assert.equal(baseline.json.qq.playing, false);
     h.adapter.setUserActivated(true);
     await h.adapter.select(WARPATH);
@@ -667,7 +658,7 @@ test('QQ 网页集成：官网自然首播时若网易云状态无法确认，�
     assert.notEqual(after.json.qq.code, 'login-required');
     assert.equal(h.platform.isNePlaying(), true, '原网易云状态不被破坏');
     assert.equal(after.json.qq.playing && h.platform.isNePlaying(), false);
-    h.platform.setBridgeUnresponsive(false);
+    h.platform.setNeUnverifiable(false);
   } finally {
     await h.close();
   }
@@ -786,7 +777,6 @@ test('QQ 网页集成：有界面模式未启动时明确提示，不暂停网�
     assert.equal(caps.status, 200);
     assert.equal(caps.json.qq.webPlayer, true);
     assert.equal(caps.json.qq.trackPlay, false);
-    assert.equal(caps.json.qq.playViaAlger, false);
     assert.equal(caps.json.qqWeb.ready, false);
     assert.equal(caps.json.qqWeb.code, 'player-not-running');
     assert.equal(caps.json.qqWeb.playerMode, 'visible');

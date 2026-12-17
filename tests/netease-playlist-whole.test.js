@@ -389,47 +389,6 @@ test('网易云整张：等待期间手机队列已展开时，成功后刷新�
   }
 });
 
-test('整张省略 index 后，QQ 与遗留非 Chrome 路径仍默认从第 1 首（index 0）开始', async () => {
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ne-queue-legacy-'));
-  const calls = [];
-  const platform = {
-    id: 'win32', label: '测试遗留路径', chrome: false,
-    isBridged: () => false,
-    caps: async () => ({ os: 'win32', ne: { playlistPlay: true }, qq: { playlistPlay: true } }),
-    neStatus: async () => ({ ok: true, running: true, loggedIn: true, playing: false, title: '', id: '' }),
-    neAct: async () => ({ ok: true }),
-    getPlaylist: async () => ({ ok: false, fallbackToPublic: true }),
-    playPlaylist: async (source, id, opts = {}) => {
-      calls.push({ source, id, opts });
-      return { ok: true, mode: 'play', source: 'legacy-test' };
-    },
-    getQueue: async () => ({ ok: true, total: 0, list: [], currentIndex: -1 }),
-    actQueue: async () => ({ ok: true })
-  };
-  const app = createServer({
-    root: tmpRoot, host: '127.0.0.1', port: 0, pairCode: PAIR_CODE,
-    platform, env: {}, sourceWatch: false
-  });
-  try {
-    const { port } = await app.start();
-    const pair = await request({ port, method: 'POST', pathName: '/api/pair', body: { code: PAIR_CODE } });
-    const token = pair.json.token;
-    for (const source of ['ne', 'qq']) {
-      const r = await request({ port, method: 'POST', pathName: '/api/play', token, body: { platform: source, id: source === 'qq' ? '7091034030' : '9002' } });
-      assert.equal(r.status, 200, JSON.stringify(r.json));
-      const last = calls.at(-1);
-      assert.equal(last.source, source);
-      assert.equal(last.opts.index, 0, `${source} 省略 index 仍应按第 1 首 index 0 调用`);
-    }
-    const explicit = await request({ port, method: 'POST', pathName: '/api/play', token, body: { platform: 'ne', id: '9002', index: 2 } });
-    assert.equal(explicit.status, 200);
-    assert.equal(calls.at(-1).opts.index, 2, '显式曲目序号仍应原样传递');
-  } finally {
-    await app.close().catch(() => {});
-    try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 }); } catch {}
-  }
-});
-
 async function installQueueHold(browser) {
   await browser.evalJs(`(() => {
     window.__qBaseFetch = window.fetch.bind(window);

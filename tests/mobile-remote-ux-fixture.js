@@ -67,7 +67,7 @@ function createModel() {
   ];
   return {
     ne: {
-      ok: true, running: true, bridged: true, windowReady: true, loggedIn: true, client: 'alger',
+      ok: true, running: true, windowReady: true, loggedIn: true,
       known: true, title: neQueue[0].name, artist: neQueue[0].artist, id: neQueue[0].id,
       playing: true, status: 'Playing', position: 12, duration: neQueue[0].dur, seekable: true,
       playMode: 0, volume: 0.6, favorite: false, transport: true,
@@ -91,9 +91,8 @@ function createModel() {
 function defaultCaps() {
   return {
     ok: true, chrome: false, os: 'win32',
-    alger: { bridged: true, windowReady: true, loggedIn: true, enabled: true, connected: true },
     ne: {
-      webPlayer: false, bridged: true, loggedIn: true, transport: true, status: true, timeline: true,
+      webPlayer: false, loggedIn: true, transport: true, status: true, timeline: true,
       seek: true, mode: true, queue: true, volume: true, favorite: true,
       accountPlaylists: true, playlistPlay: true, playlistOpen: true
     },

@@ -464,7 +464,6 @@ async function startNeteaseChromeServer(sessionOptions = {}) {
   };
   const platform = {
     id: 'win32', label: 'Chrome 网页播放器', chrome: true,
-    isBridged: () => false,
     caps: async () => ({ os: 'win32', chrome: true, ne: { webPlayer: true, trackPlay: true }, qq: {} }),
     neStatus: () => ne.status(),
     neAct: action => ne.act(action),

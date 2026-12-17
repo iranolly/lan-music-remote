@@ -139,12 +139,6 @@ button:active:not(:disabled) { transform: scale(.97); transition: transform 120m
 .q-art { display: block; color: var(--dim); font-size: 12.5px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queue-item.is-pending .q-art, .q-art.is-pending { color: var(--warn); }
 .q-art.row-error-text, .songlist li .a.row-error-text, .name.row-error-text, .sub.row-error-text { color: var(--accent2); }
-.queue-remove {
-  border: 0; background: transparent; color: var(--dim); width: 44px; height: 44px; min-width: 44px; min-height: 44px;
-  border-radius: 8px; font-size: 14px; cursor: pointer; flex: none;
-  display: flex; align-items: center; justify-content: center;
-}
-.queue-remove:active { background: var(--card2); color: var(--accent2); }
 .retry-btn {
   border: 0; background: var(--card2); color: var(--fg); width: 56px; height: 44px; min-width: 44px; min-height: 44px;
   border-radius: 10px; font-size: 13px; font-weight: 600; cursor: pointer; flex: none;
@@ -158,9 +152,6 @@ button:active:not(:disabled) { transform: scale(.97); transition: transform 120m
   display: inline-flex; align-items: center; justify-content: center; padding: 0 4px;
 }
 .error-detail-btn:active { color: var(--accent); }
-.queue-item.has-error .queue-remove,
-.songlist li.has-error .next-btn { display: none; }
-
 .detail { background: var(--card); border-radius: var(--radius); padding: 14px; margin-top: 10px; min-width: 0; }
 .detail h2 { font-size: 17px; margin: 0 0 4px; overflow-wrap: anywhere; }
 .back-btn {
@@ -185,12 +176,6 @@ button:active:not(:disabled) { transform: scale(.97); transition: transform 120m
 .detail .playall[disabled], .detail .playall[aria-disabled="true"] { background: var(--card2); color: var(--dim); opacity: .7; cursor: default; }
 .detail .playall.is-pending { background: var(--card2); color: var(--warn); }
 .detail .playall.is-retry { background: var(--card2); color: var(--fg); border: 1px solid var(--line); }
-.detail .import-ne {
-  border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
-  background: var(--card2); color: var(--fg); font-size: 14px; font-weight: 600; cursor: pointer; flex: none;
-}
-.detail .import-ne:disabled { opacity: .55; cursor: default; }
-
 .songlist { list-style: none; margin: 0; padding: 0; }
 .songlist li { display: flex; align-items: center; gap: 8px; padding: 4px 2px; border-bottom: 1px solid #262a2f; font-size: 14px; min-width: 0; }
 .songlist li:last-child { border-bottom: 0; }
@@ -206,13 +191,6 @@ button:active:not(:disabled) { transform: scale(.97); transition: transform 120m
 .songlist li .t { min-width: 0; flex: 1; }
 .songlist li .t .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .songlist li .t .a { color: var(--dim); font-size: 12.5px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.next-btn {
-  border: 0; background: var(--card2); color: var(--dim); width: 44px; height: 44px; min-width: 44px; min-height: 44px;
-  border-radius: 8px; font-size: 16px; cursor: pointer; flex: none;
-  display: flex; align-items: center; justify-content: center;
-}
-.next-btn:active { color: var(--accent); }
-
 .foot { display: flex; justify-content: space-between; align-items: center; margin-top: 18px; }
 .dot { width: 10px; height: 10px; border-radius: 50%; background: #4a4f56; display: inline-block; }
 .dot.on { background: var(--accent); }

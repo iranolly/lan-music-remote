@@ -495,8 +495,7 @@ test('F4/F5 步骤标题去重、320 重开简短不截断、输入占位文字�
     fx.setCaps(() => {
       return {
         ok: true, chrome: true, os: 'win32',
-        alger: { bridged: false, windowReady: false, loggedIn: false, enabled: false, connected: false },
-        ne: { webPlayer: true, bridged: false, loggedIn: false, transport: false, status: true, timeline: true, seek: true, mode: true, queue: true, volume: true, favorite: true, accountPlaylists: true, playlistPlay: true, playlistOpen: true },
+        ne: { webPlayer: true, loggedIn: false, transport: false, status: true, timeline: true, seek: true, mode: true, queue: true, volume: true, favorite: true, accountPlaylists: true, playlistPlay: true, playlistOpen: true },
         qq: { webPlayer: true, transport: false, status: true, timeline: true, seek: true, queue: true, mode: true, trackPlay: true, playlistPlay: true, playlistOpen: true, accountPlaylists: true, volume: true, favorite: true, loggedIn: null },
         reopen: { supported: true, sources: ['netease', 'qq'] }
       };

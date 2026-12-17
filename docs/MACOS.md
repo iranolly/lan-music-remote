@@ -31,7 +31,7 @@ Chrome 在 Intel 与 Apple Silicon Mac 上都安装在同一个通用应用路�
 
 - 双 Chrome 播放控制、首播官方提示单次点击、队列、进度、单独重开和两站互斥沿用现有代码；在 macOS 上没有新增绕过自动播放/登录/版权限制的开关，也没有新增系统权限。首播仍优先使用官网页面自身提示，服务通过受限 CDP 页面输入点击官方“开始播放”按钮一次（不是系统鼠标、不请求 `userGesture: true`）；官网无明确提示或被遮挡时不点击并如实提示。真机验证：专用窗口可见且已登录后，QQ 免费曲《小幸运》可由该受控 CDP 点击成功起播，网易云与 QQ 控制均无需在页面内手动点击。
 - 真机修复：QQ 页面尚无当前曲目（`known:false, code:'no-track'`）或首播被拦截（`needs-user-gesture`）不会出声，但原先被误判为“页面状态未知”，导致切入网易云返回 `409 other-source-audible` / `pause-other-source-failed`。已把这两类明确安静状态计入 macOS 页面状态静音确认及 QQ `pauseIfPlaying` 安全集合；双向切换实测通过。
-- **macOS 没有复用 Windows 的默认输出音频采样探针**（`pc-driver/mc.exe` 与 PowerShell/SMTC 仅 Windows 使用）。macOS 切换音源前的“静音确认”只做两次官网页面状态读回（间隔 350ms，要求页面已暂停、明确处于安静状态且进度位置不变），返回 `confirmation: 'page-state'`、`systemAudioVerified: false`，`/api/caps` 的 `silenceCheck` 为 `page-state-only`。**这不是 macOS 系统输出音量/音频会话采样，不能表述为“已确认系统静音”或“无重叠音频证据”。** 真实 Mac 上仍需听感或录音确认切换不重叠；Windows 仍保留系统默认输出探针。
+- **macOS 没有复用 Windows 的默认输出音频采样探针**（`pc-driver/mc.exe` 仅 Windows 使用）。macOS 切换音源前的“静音确认”只做两次官网页面状态读回（间隔 350ms，要求页面已暂停、明确处于安静状态且进度位置不变），返回 `confirmation: 'page-state'`、`systemAudioVerified: false`，`/api/caps` 的 `silenceCheck` 为 `page-state-only`。**这不是 macOS 系统输出音量/音频会话采样，不能表述为“已确认系统静音”或“无重叠音频证据”。** 真实 Mac 上仍需听感或录音确认切换不重叠；Windows 仍保留系统默认输出探针。
 - 真机已验证：专用配置路径（`HOME`/用户目录与 `/var`/`/tmp` 符号链接解析）、日志中配置目录不暴露、登录态重启沿用（`chrome-netease` / `chrome-qq`）、网易云与 QQ 账号歌单读取、整张/单曲播放、暂停/续播、上一首/下一首、进度拖动与读回校验、播放模式、队列、音量、双向切源；QQ VIP/试听曲拖动进度按设计返回 `409 seek-unavailable`（提示仅可试听，进度不假成功）。
 
 ## 4. 真机与自动化验证记录

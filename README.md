@@ -1,6 +1,6 @@
 # 局域网音乐遥控
 
-> **版本说明（2026-12-17，macos 分支）：本分支交付 Windows / macOS 双 Chrome 版：启动两个专用 Google Chrome 窗口，分别打开网易云音乐与 QQ 音乐官网，手机连同一 Wi-Fi 后用网页配对遥控。** 默认只需要 **Node.js 18 或更新版本** 与 **Google Chrome**；不需要安装 QQ 音乐 / 网易云音乐桌面客户端、Microsoft Edge 或安卓 App。**已在真实 Intel Mac（macOS 12.6、Node.js v22.24.0、Chrome 116）上完成登录沿用、双站播放/队列/歌单/进度/模式/双向切源验证**；焦点等已知限制与真机记录见 `docs/MACOS.md`。
+> **Windows / macOS 双 Chrome 版。** `main` 只接收已经验收、可以使用的版本。项目启动两个专用 Google Chrome 窗口，分别打开网易云音乐与 QQ 音乐官网，手机连同一 Wi-Fi 后用网页配对遥控。默认只需要 **Node.js 18 或更新版本** 与 **Google Chrome**；不需要安装 QQ 音乐 / 网易云音乐桌面客户端、Microsoft Edge 或安卓 App。**已在真实 Intel Mac（macOS 12.6、Node.js v22.24.0、Chrome 116）上完成登录沿用、双站播放/队列/歌单/进度/模式/双向切源验证**；焦点等已知限制与真机记录见 `docs/MACOS.md`。
 
 Windows 与 macOS 共用 Node.js 18+ 和 Google Chrome；手机与电脑连接同一个 Wi-Fi 后，用浏览器打开终端显示的局域网地址并输入配对码。声音从电脑上的专用 Chrome 播放，不转播、不下载、不做云服务。
 
@@ -8,6 +8,7 @@ Windows 与 macOS 共用 Node.js 18+ 和 Google Chrome；手机与电脑连接�
 
 - 两个专用 Google Chrome 窗口分别打开网易云音乐与 QQ 音乐官网，使用独立项目配置目录；不接管日常 Chrome，不读取、导出或上传账号密码、Cookie、登录会话、令牌或二维码。
 - 手机网页可搜索两站公开歌曲/歌单、打开公开分享链接、查看当前状态，并遥控播放/暂停、上一首/下一首、进度（读回核实；官网试听片段只读）、播放模式、音量、队列与对应窗口重开；具体以 `/api/caps` 和页面可用状态为准。
+- 有时间标记的歌词会随播放自动滚动。想跳到某一句时，把它滑到歌词区中央，再点「跳转」。试听片段的歌词仍可浏览。
 - 首次播放若被浏览器自动播放规则拦截，只在官网出现明确提示时，按受控规则点击准确命中的官方“开始播放/播放”按钮一次；不绕过登录、会员或版权限制，不点其他应用，失败会如实提示并恢复原队列。
 - 两站切换前会先暂停另一音源。Windows 使用默认输出音频探针复核静音；macOS 仅做两次官网页面状态读回（要求已暂停且进度不变，返回 `page-state`，`systemAudioVerified: false`），**不是系统输出音频采样**，真实切换是否重叠需在 Mac 上听感或录音确认。
 - 已有专用配置后的正常启动、输入 `r` 重开和手机端“重开窗口”复用 `--no-startup-window` 后台目标路径；首次启动与重新登录入口以普通可见窗口打开。**macOS 真机实测该路径仍会把当前应用切到 Google Chrome，且专用窗口可能被日常 Chrome 窗口遮挡（页面 `visibilityState=hidden`）；被遮挡时 QQ 官网首播提示点击无法获取用户激活，需让专用窗口可见后重试。不能宣称 macOS 不抢前台。**
@@ -15,10 +16,10 @@ Windows 与 macOS 共用 Node.js 18+ 和 Google Chrome；手机与电脑连接�
 
 ## 从源码运行
 
-先安装 Node.js 18+ 与 Google Chrome，然后取得 `macos` 分支：
+先安装 Node.js 18+ 与 Google Chrome，然后取得 `main` 分支：
 
 ```bash
-git clone -b macos https://github.com/iranolly/lan-music-remote.git
+git clone -b main https://github.com/iranolly/lan-music-remote.git
 cd lan-music-remote
 ```
 
@@ -51,10 +52,6 @@ npm run check:windows-package -- <解压目录>
 
 自动化测试覆盖双 Chrome 适配、公开歌单、手机页面与打包清单，不代表真实 Mac 或真实扬声器验收。Windows 打包脚本会在缺少 `pc-driver/mc.exe` 时先调用 `pc-driver/build.cmd`；检查只核对文件清单和常见私密/测试产物。
 
-## 旧客户端 / 安卓路线（仅作历史）
-
-初始公开快照中的原版 QQ 音乐 / 网易云音乐桌面客户端控制（SMTC、URL Scheme）说明与安卓工程/APK 构建资料仍作为历史文件保留，**不是本分支的默认启动路径，也不代表当前交付**。请按上面的双 Chrome 步骤运行，不要安装旧客户端或按旧说明构建 APK。
-
 ## 安全与隐私边界
 
 - 服务只监听一个局域网 IPv4 地址，不监听公网；`/api` 需要配对码换来的随机令牌，配对码错误尝试有频率限制。
@@ -75,8 +72,7 @@ npm run check:windows-package -- <解压目录>
 
 ## 文档
 
-- [macOS 支持说明与真机验收清单](docs/MACOS.md)：依赖、启动/重新登录、静音边界与真机最短步骤（本分支 macOS 说明以它为准）。
-- 以下为初始公开快照保留的历史资料，可能描述旧客户端路线，与当前双 Chrome 默认入口不一致：[设计说明](docs/DESIGN.md)、[实测记录](docs/TESTLOG.md)、[公开歌单说明](docs/PUBLIC-PLAYLISTS-2026-12-14.md)、[网易云控制补充](docs/SUPPLEMENT-2026-12-13.md)、[网易云前台/后台实验记录](docs/NETEASE-FOREGROUND-2026-12-13.md)。
+- [macOS 支持说明与真机验收清单](docs/MACOS.md)：依赖、启动/重新登录、静音边界与真机最短步骤。
 
 ## 版权
 

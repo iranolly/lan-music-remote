@@ -7,6 +7,8 @@ const manifest = require('../packaging/windows-files.json');
 
 const FORBIDDEN = [
   '.pair-code', '.tokens.json', '.lan-remote-bridge.json', 'server.pid', 'nul',
+  'alger-bridge', 'alger.js', 'patch-alger.cmd', 'restore-alger.cmd',
+  'start-qq-preview.cmd', 'start-qq-web-player.cmd', 'qq-web-preview.js', 'qq-web-visible-player.js',
   'tests', 'android', 'release', 'tmp', 'node_modules', '.playwright-mcp'
 ];
 

@@ -16,7 +16,7 @@ const store = {
   }
 };
 
-const BRIDGED_POLL_MS = 1200;
+const WEB_POLL_MS = 1200;
 const FALLBACK_POLL_MS = 4000;
 
 const PLAY_MODES = {
@@ -60,7 +60,6 @@ let seekCommitSeq = 0;
 let currentDuration = 0;
 let activeView = '';
 let mineRequest = null;
-let bridgeWarned = false;
 let playRequestBusy = false;
 let currentDetailAccount = false;
 let guideSignature = '';
@@ -145,12 +144,6 @@ function platformCaps() {
   return (caps && caps[platform]) || {};
 }
 
-function isBridgedActive() {
-  if (caps && caps.alger && caps.alger.bridged && caps.alger.windowReady) return true;
-  if (lastState && lastState.ne && lastState.ne.bridged && lastState.ne.windowReady !== false) return true;
-  return false;
-}
-
 function isQQWebActive() {
   const q = lastState && lastState.qq;
   if (q && q.web && q.running) return true;
@@ -162,7 +155,7 @@ function schedulePoll() {
   clearTimeout(timer);
   timer = null;
   if (document.hidden || !store.token) return;
-  const interval = isBridgedActive() || isQQWebActive() ? BRIDGED_POLL_MS : FALLBACK_POLL_MS;
+  const interval = isQQWebActive() ? WEB_POLL_MS : FALLBACK_POLL_MS;
   timer = setTimeout(() => {
     tick(false).finally(() => { schedulePoll(); });
   }, interval);
@@ -419,7 +412,7 @@ function renderQQGuide(s, d) {
     details = `
       <p class="guide-lead">QQ 音乐需要登录才能播放歌单和歌曲。只需第一次登录，之后由同一个专用浏览器配置保存，下次启动直接沿用。</p>
       <ol class="guide-steps">
-        <li>在电脑已打开的专用 ${caps?.chrome ? 'Chrome' : 'Edge'} 窗口，点击 QQ 音乐官网的“登录”。</li>
+        <li>在电脑已打开的专用 Chrome 窗口，点击 QQ 音乐官网的“登录”。</li>
         <li>用 QQ 或微信扫码完成登录（二维码只在电脑官网显示，不会发送或保存）。</li>
         <li>登录完成后这里会自动识别，无需重启服务或重新配置。</li>
       </ol>
@@ -857,20 +850,17 @@ function sourceView(source, d) {
     if (d && d.web && (d.loginRequired || d.loggedIn === false || d.code === 'login-required')) {
       return {
         song: '请先登录 QQ 音乐',
-        artist: `在电脑专用 ${caps?.chrome ? 'Chrome' : 'Edge'} 窗口登录后会自动识别`,
+        artist: `在电脑专用 Chrome 窗口登录后会自动识别`,
         badge: '需要登录', badgeClass: 'badge', toggle: '▶', conn: true
       };
     }
     if (!d || !d.ok) {
-      if (d && d.bridgeUnresponsive) {
-        return { song: 'Alger 桥接无响应', artist: '请正常退出并重新打开 Alger', badge: '桥接无响应', badgeClass: 'badge', toggle: '▶', conn: false };
-      }
       if (d && d.web) {
         return { song: 'QQ 网页播放器未就绪', artist: d.error || '请检查专用浏览器设置', badge: qqWebDownBadge(d.code), badgeClass: 'badge', toggle: '▶', conn: false };
       }
       return {
         song: 'QQ 音乐未运行', artist: '',
-        badge: d && d.bridged && d.windowReady === false ? '窗口未就绪' : '离线',
+        badge: '离线',
         badgeClass: 'badge', toggle: '▶', conn: false
       };
     }
@@ -908,21 +898,16 @@ function sourceView(source, d) {
     };
   }
   if (!d || !d.ok) {
-    if (d && d.bridgeUnresponsive) {
-      return { song: 'Alger 桥接无响应', artist: '请正常退出并重新打开 Alger', badge: '桥接无响应', badgeClass: 'badge', toggle: '▶', conn: false };
-    }
     return {
       song: '网易云未运行', artist: '',
-      badge: d && d.bridged && d.windowReady === false ? '窗口未就绪' : '离线',
+      badge: '离线',
       badgeClass: 'badge', toggle: '▶', conn: false
     };
   }
   if (d.known === false) {
     return { song: d.title || '—', artist: d.artist || '', badge: '—', badgeClass: 'badge', toggle: '▶', conn: true };
   }
-  let statusText = d.playing ? '播放中' : '已暂停';
-  if (d.unbridged) statusText += ' · 未桥接';
-  else if (d.bridged && d.loggedIn === false) statusText += ' · 未登录';
+  const statusText = d.playing ? '播放中' : '已暂停';
   return {
     song: d.title || '—', artist: d.artist || '', badge: statusText,
     badgeClass: 'badge' + (d.playing ? ' playing' : ''), toggle: d.playing ? '⏸' : '▶', conn: true
@@ -1034,25 +1019,6 @@ function renderDualDock() {
 function renderDock(s) {
   const source = playTarget;
   if (!source) {
-    const ne = s && s.ne;
-    const qq = s && s.qq;
-    if (ne && ne.bridgeUnresponsive) {
-      renderDockFromView('ne', ne, sourceView('ne', ne));
-      $('playerDock').dataset.source = 'none';
-      $('playerDock').dataset.target = 'none';
-      // 异常提示只读，不把未取得的目标当成播放来源。
-      transportOn = false;
-      updateTransport();
-      return;
-    }
-    if (qq && qq.bridgeUnresponsive) {
-      renderDockFromView('qq', qq, sourceView('qq', qq));
-      $('playerDock').dataset.source = 'none';
-      $('playerDock').dataset.target = 'none';
-      transportOn = false;
-      updateTransport();
-      return;
-    }
     renderDockEmpty();
     return;
   }
@@ -1092,14 +1058,6 @@ function renderState(s) {
   renderSoundSource(s);
   const browseView = sourceView(platform, platform === 'qq' ? qq : ne);
   setConn(Boolean(browseView.conn));
-  if ((platform === 'ne' || playTarget === 'ne') && ne && ne.bridgeUnresponsive) {
-    if (!bridgeWarned) {
-      bridgeWarned = true;
-      toast('Alger 桥接无响应，请重启 Alger');
-    }
-  } else if (!ne || !ne.bridgeUnresponsive) {
-    bridgeWarned = false;
-  }
   renderQQGuide(s, qq);
   renderPlayerReopenState(s);
   if (dualActive) renderDualDock();
@@ -1109,8 +1067,6 @@ function renderState(s) {
 
 function capsNeedSync(s) {
   if (!caps) return true;
-  const a = caps.alger || {};
-  const ne = (s && s.ne) || {};
   const qq = (s && s.qq) || {};
   const qqCaps = caps.qq || {};
   if (Boolean(qqCaps.webPlayer) !== Boolean(qq.web)) return true;
@@ -1119,10 +1075,6 @@ function capsNeedSync(s) {
     const desiredReady = Boolean(qq.web) && qq.ok === true && !notRunning;
     if (Boolean(qqCaps.ready) !== desiredReady) return true;
   }
-  if (Boolean(a.bridged) !== Boolean(ne.bridged)) return true;
-  if (Boolean(a.unbridgedRunning) !== Boolean(ne.unbridged)) return true;
-  if (ne.bridged && Boolean(a.loggedIn) !== Boolean(ne.loggedIn)) return true;
-  if (ne.bridged && ne.windowReady !== undefined && Boolean(a.windowReady) !== Boolean(ne.windowReady)) return true;
   return false;
 }
 
@@ -1535,20 +1487,6 @@ function fmt(n) {
   return String(n);
 }
 
-function isBridgeErrorCode(code) {
-  return code === 'not-bridged' || code === 'bridge-offline' || code === 'bridge-unreachable';
-}
-
-function isBridgeUnresponsiveCode(code) {
-  return code === 'bridge-unresponsive' || code === 'bridge-timeout' || code === 'rpc-timeout';
-}
-
-function bridgeFailureText(r, fallback) {
-  if (r && isBridgeUnresponsiveCode(r.code)) return 'Alger 桥接无响应，请重启 Alger';
-  if (r && isBridgeErrorCode(r.code)) return '未开启 Alger 桥接';
-  return (r && r.error) || fallback;
-}
-
 function qqPlaySuccessText(r, fallback) {
   const notice = r && (r.notice || (r.state && r.state.notice));
   if (notice === 'preview-only') return '当前歌曲仅可试听，电脑正在播放试听片段';
@@ -1565,9 +1503,9 @@ function qqWebControlError(r, fallback) {
   if (r.code === 'preview-only') return r.error || '当前歌曲仅可试听，未开始原曲播放';
   if (r.code === 'player-not-running') return r.error || (caps?.chrome
     ? 'QQ 音乐专用窗口未运行，请在手机点「重开 QQ 音乐窗口」或重新启动电脑入口'
-    : '专用有界面 QQ 播放器未运行，请重新运行 QQ 预览入口打开专用窗口');
-  if (r.code === 'player-profile-mismatch') return r.error || '电脑上的播放器使用了另一个浏览器配置目录，请重新运行 QQ 预览入口';
-  if (r.code === 'player-unauthorized' || r.code === 'player-unreachable') return r.error || '专用播放器未响应，请重新运行 QQ 预览入口';
+    : '专用有界面 QQ 播放器未运行，请重开 QQ 音乐专用 Chrome 窗口打开专用窗口');
+  if (r.code === 'player-profile-mismatch') return r.error || '电脑上的播放器使用了另一个浏览器配置目录，请重开 QQ 音乐专用 Chrome 窗口';
+  if (r.code === 'player-unauthorized' || r.code === 'player-unreachable') return r.error || '专用播放器未响应，请重开 QQ 音乐专用 Chrome 窗口';
   if (r.code === 'mode-not-changed') return r.error || '官网播放模式没有切换成功，请重试';
   if (r.code === 'seek-not-verified') return r.error || '官网进度条没有跳到指定位置，已恢复实际进度，请重试';
   if (r.code === 'seek-unavailable') return r.error || '当前没有可拖动的播放进度';
@@ -1597,7 +1535,7 @@ async function loadMine() {
     return;
   }
   if (platform === 'qq' && !platformCaps().webPlayer) {
-    toast('QQ 个人歌单需要在 QQ 预览模式中登录后使用');
+    toast('QQ 个人歌单需要在电脑专用 QQ 音乐窗口登录后使用');
     return;
   }
   cancelPendingSearch();
@@ -1627,10 +1565,7 @@ async function loadMine() {
       }
       setToolbarActive('');
       results.innerHTML = '';
-      if (r && r.code === 'not-logged-in') toast('请先在电脑端 Alger 登录网易云');
-      else if (r && isBridgeUnresponsiveCode(r.code)) toast('Alger 桥接无响应，请重启 Alger');
-      else if (r && isBridgeErrorCode(r.code)) toast('未开启 Alger 桥接');
-      else toast((r && r.error) || '读取歌单失败');
+      toast(r?.error || '读取歌单失败');
       return;
     }
     const created = Array.isArray(r.created) ? r.created : [];
@@ -1714,7 +1649,7 @@ async function loadQueue() {
   const requestPlatform = platform;
   const isQQ = requestPlatform === 'qq';
   if (isQQ && !platformCaps().webPlayer) {
-    toast('QQ 播放队列需要在 QQ 预览模式中使用');
+    toast('QQ 播放队列需要在 QQ 音乐专用窗口就绪后使用');
     return;
   }
   cancelPendingSearch();
@@ -1732,9 +1667,7 @@ async function loadQueue() {
         const msg = qqWebControlError(r, '播放队列不可用');
         if (r && r.code === 'login-required') await tick(true);
         else toast(msg);
-      } else if (r && isBridgeUnresponsiveCode(r.code)) toast('Alger 桥接无响应，请重启 Alger');
-      else if (r && isBridgeErrorCode(r.code)) toast('未开启 Alger 桥接');
-      else toast((r && r.error) || '播放队列不可用');
+      } else toast(r?.error || '播放队列不可用');
       return;
     }
     $('detail').hidden = true;
@@ -1769,18 +1702,11 @@ async function loadQueue() {
               <div class="q-art">${esc(t.artist || '')}${t.duration ? ' · ' + mmss(t.duration) : ''}</div>
             </span>
           </button>
-          ${isQQ || caps?.chrome ? '' : `<button class="queue-remove" data-index="${i}" aria-label="移出队列" title="移出队列">✕</button>`}
         </li>`).join('')}
       </ul>`;
 
     [...$('results').querySelectorAll('.queue-play')].forEach(el => {
       el.onclick = () => { void queuePlay(Number(el.dataset.index)); };
-    });
-    [...$('results').querySelectorAll('.queue-remove')].forEach(el => {
-      el.onclick = (e) => {
-        e.stopPropagation();
-        void queueRemove(Number(el.dataset.index));
-      };
     });
   } catch (e) {
     if (loadSeq === queueLoadSeq && platform === requestPlatform && searchSeq === viewSeq && activeView === 'queue') {
@@ -1807,7 +1733,7 @@ async function queuePlay(index) {
     r = await api('/api/queue', { method: 'POST', body: JSON.stringify(isQQ ? { platform: 'qq', action: 'play', index } : { action: 'play', index }) });
     if (!r || !r.ok) {
       failed = true;
-      failMsg = isQQ ? qqWebControlError(r, '队列切歌失败') : bridgeFailureText(r, '切歌失败');
+      failMsg = isQQ ? qqWebControlError(r, '队列切歌失败') : (r?.error || '切歌失败');
     } else {
       setPlayTarget(isQQ ? 'qq' : 'ne');
     }
@@ -1824,44 +1750,6 @@ async function queuePlay(index) {
   }
   playRequestBusy = false;
   try { await tick(true); } catch (_) {}
-}
-
-async function queueRemove(index) {
-  if (platform === 'qq') return;
-  try {
-    const r = await api('/api/queue', { method: 'POST', body: JSON.stringify({ action: 'remove', index }) });
-    if (!r || !r.ok) { toast(bridgeFailureText(r, '移出失败')); return; }
-    toast('已移出队列');
-    const keepY = window.scrollY;
-    await loadQueue();
-    await tick(true);
-    window.scrollTo(0, keepY);
-  } catch (e) {
-    toast('移出失败');
-  }
-}
-
-async function addNextTrack(song) {
-  try {
-    const track = {
-      id: song.id,
-      name: song.name,
-      artist: song.artist || '',
-      album: song.album || '',
-      duration: Number(song.dur || song.duration || 0),
-      cover: song.cover || '',
-      source: song.source || 'netease'
-    };
-    const r = await api('/api/queue', { method: 'POST', body: JSON.stringify({ action: 'add-next', track }) });
-    if (!r || !r.ok) {
-      toast(bridgeFailureText(r, '添加失败'));
-      return;
-    }
-    toast('已添加到下一首');
-    await tick(true);
-  } catch (e) {
-    toast('添加失败');
-  }
 }
 
 function detailActionsHtml(id) {
@@ -1928,7 +1816,7 @@ async function playAll(id, index, button) {
     if (!qqStatus) statusEl.textContent = '';
   }
   if (qqStatus) {
-    report(webMode ? '正在电脑 QQ 定位歌曲并确认播放…' : '正在匹配曲目并交给电脑播放…');
+    report('正在电脑 QQ 定位歌曲并确认播放…');
   }
   try {
     const payload = { platform: source, id };
@@ -1949,12 +1837,6 @@ async function playAll(id, index, button) {
         msg = r.error || '无法暂停另一播放器，已取消切换';
       } else if (r && r.source === 'qq-web') {
         msg = qqWebControlError(r, '未能确认原曲开始播放');
-      } else if (r && r.code === 'no-matched-tracks') {
-        msg = `网易云未匹配到曲目（0/${r.total || 0}）`;
-      } else if (r && isBridgeUnresponsiveCode(r.code)) {
-        msg = 'Alger 桥接无响应，请重启 Alger 后重试';
-      } else if (r && isBridgeErrorCode(r.code)) {
-        msg = '未开启 Alger 桥接';
       } else {
         msg = (r && r.error) || '客户端不支持';
       }
@@ -1988,10 +1870,6 @@ async function playAll(id, index, button) {
     if (statusEl) statusEl.classList.remove('has-error');
     if (qqStatus && r.source === 'qq-web') {
       report(qqPlaySuccessText(r, '已在电脑 QQ 开始播放'));
-    } else if (qqStatus && typeof r.matched === 'number' && typeof r.total === 'number') {
-      report(r.unmatchedCount > 0
-        ? `已在 Alger 开播，匹配 ${r.matched}/${r.total} 首（${r.unmatchedCount} 首未匹配）`
-        : `已在 Alger 开播，匹配 ${r.matched}/${r.total} 首`);
     } else {
       toast(r.mode === 'play' ? '已开始播放' : '已在电脑打开');
     }
@@ -2001,7 +1879,7 @@ async function playAll(id, index, button) {
   } catch (e) {
     let msg = '发送失败';
     if (controller?.signal.aborted) {
-      msg = webMode ? '等待电脑响应超时，请查看电脑上的 QQ 音乐后重试' : '等待电脑响应超时，请查看 Alger 后重试';
+      msg = '等待电脑响应超时，请查看电脑上的专用 Chrome 窗口后重试';
     }
     report(msg);
     toast(msg);
@@ -2060,7 +1938,7 @@ async function openPlaylist(id, options = {}) {
     if (!r.ok) {
       const msg = selectedPlatform === 'qq'
         ? qqWebControlError(r, '读取失败')
-        : bridgeFailureText(r, '读取失败');
+        : (r?.error || '读取失败');
       detail.innerHTML = `<button type="button" class="back-btn" id="detailBack" aria-label="返回">← 返回</button><p class="play-status" role="status">${esc(msg)}</p>`;
       bindBack();
       if (selectedPlatform === 'qq' && (r.code === 'login-required' || r.code === 'player-not-running')) {
@@ -2075,7 +1953,6 @@ async function openPlaylist(id, options = {}) {
     const webQq = platform === 'qq' && Boolean(c.webPlayer);
     const qqLoggedOut = webQq && lastState && lastState.qq && (lastState.qq.loginRequired || lastState.qq.loggedIn === false || lastState.qq.code === 'login-required');
     const canPlayTrack = webQq ? (Boolean(c.trackPlay) && !qqLoggedOut) : (platform === 'ne' && Boolean(c.playlistPlay));
-    const canQueueNext = platform === 'ne' && Boolean(c.queue);
     const songs = Array.isArray(p.songs) ? p.songs : [];
     const initialStatus = webQq
       ? (qqLoggedOut
@@ -2103,7 +1980,6 @@ async function openPlaylist(id, options = {}) {
               <div class="a">${esc(s.artist || '')}${s.dur ? ' · ' + mmss(s.dur) : ''}${missingMid ? ' · 缺少官方歌曲标识' : ''}</div>
             </span>
           </button>
-          ${canQueueNext ? `<button class="next-btn" data-index="${i}" aria-label="下一首播放" title="下一首播放">＋</button>` : ''}
         </li>`;
       }).join('')}
       </ul>`;
@@ -2124,15 +2000,6 @@ async function openPlaylist(id, options = {}) {
     if (canPlayTrack) {
       [...$('detail').querySelectorAll('.track-btn')].forEach(el => {
         el.onclick = () => playAll(p.id, Number(el.dataset.index), el);
-      });
-    }
-    if (canQueueNext) {
-      [...$('detail').querySelectorAll('.next-btn')].forEach(el => {
-        el.onclick = (e) => {
-          e.stopPropagation();
-          const s = songs[Number(el.dataset.index)];
-          if (s) addNextTrack(s);
-        };
       });
     }
   } catch (e) {
