@@ -597,7 +597,202 @@ function renderProgress(source, d) {
     if (seek.getAttribute('aria-label') !== '播放进度不可用') seek.setAttribute('aria-label', '播放进度不可用');
     if (seek.title !== '') seek.title = '';
   }
+  renderLyrics(source, d, canSeek);
 }
+
+const lyricScroll = $('lyricsScroll');
+let lyricTrack = null;
+let lyricRequest = null;
+let lyricLines = [];
+let lyricKind = '';
+let lyricBrowsing = false;
+let lyricCurrent = -1;
+let lyricPosition = 0;
+let lyricCanSeek = false;
+let lyricReadOnly = '';
+let lyricSettle = null;
+let lyricJumping = false;
+let lyricFeedback = '';
+
+function resetLyrics(track) {
+  lyricRequest?.abort();
+  lyricRequest = null;
+  clearTimeout(lyricSettle);
+  lyricSettle = null;
+  lyricTrack = track;
+  lyricLines = [];
+  lyricKind = '';
+  lyricFeedback = '';
+  lyricBrowsing = false;
+  lyricJumping = false;
+  lyricCurrent = -1;
+  lyricScroll.replaceChildren();
+  $('lyricsView').hidden = true;
+  $('lyricsFollow').hidden = true;
+  $('lyricsRetry').hidden = true;
+  $('lyricsJump').hidden = true;
+}
+
+async function loadLyrics() {
+  const track = lyricTrack;
+  const epoch = stateEpoch;
+  const request = new AbortController();
+  lyricRequest = request;
+  $('lyricsRetry').hidden = true;
+  $('lyricsStatus').textContent = '正在读取歌词…';
+  try {
+    const data = await api(`/api/lyrics?platform=${track.source}&id=${encodeURIComponent(track.id)}`,
+      { signal: request.signal });
+    if (lyricRequest !== request) return;
+    if (epoch !== stateEpoch) { lyricRequest = null; return; }
+    if (!data.ok || data.source !== track.source || data.id !== track.id) throw new Error(data.error);
+    lyricKind = data.kind;
+    lyricLines = data.lines;
+    lyricScroll.dataset.kind = lyricKind;
+    lyricScroll.replaceChildren(...lyricLines.map(({ text }) => {
+      const line = document.createElement('p');
+      line.className = 'lyrics-line';
+      line.textContent = text;
+      return line;
+    }));
+    $('lyricsView').hidden = !lyricLines.length;
+    $('lyricsStatus').textContent = lyricKind === 'empty' ? '这首歌没有歌词'
+      : lyricKind === 'plain' ? '歌词没有时间标记' : lyricReadOnly;
+    updateCurrentLyric();
+  } catch (_) {
+    if (lyricRequest !== request) return;
+    if (epoch !== stateEpoch) { lyricRequest = null; return; }
+    $('lyricsStatus').textContent = '歌词暂时取不到';
+    $('lyricsRetry').hidden = false;
+  }
+}
+
+function renderLyrics(source, state, canSeek) {
+  const id = source === 'qq' ? state?.mid : state?.id;
+  const available = Boolean(caps?.chrome && id && state?.ok && state.known !== false && !state.loginRequired &&
+    (source !== 'qq' || state.loggedIn === true));
+  $('lyricsToggle').hidden = !available;
+  const changed = !available || lyricTrack?.source !== source || lyricTrack.id !== String(id);
+  if (changed && (available || lyricTrack)) resetLyrics(available ? { source, id: String(id) } : null);
+  const open = available && $('lyricsToggle').getAttribute('aria-expanded') === 'true';
+  $('lyricsPanel').hidden = !open;
+  if (!open) return;
+  lyricPosition = Number(state.position) || 0;
+  const seekChanged = lyricCanSeek !== canSeek;
+  lyricCanSeek = canSeek;
+  lyricReadOnly = canSeek ? '' : state.notice === 'preview-only' ? '试听片段不可跳转' : '当前进度不可跳转';
+  if (changed || !lyricRequest) void loadLyrics();
+  if (lyricKind === 'timed') {
+    const message = lyricFeedback || lyricReadOnly;
+    if ($('lyricsStatus').textContent !== message) $('lyricsStatus').textContent = message;
+    updateCurrentLyric();
+    if (seekChanged && !lyricSettle) selectCenteredLyric();
+    if (!canSeek) $('lyricsJump').hidden = true;
+  }
+}
+
+function centerLyric(index) {
+  const line = lyricScroll.children[index];
+  if (line) lyricScroll.scrollTop = line.offsetTop + (line.offsetHeight - lyricScroll.clientHeight) / 2;
+}
+
+function updateCurrentLyric() {
+  if (lyricKind !== 'timed') return;
+  const index = lyricLines.findLastIndex(line => line.time <= lyricPosition);
+  if (lyricCurrent !== index) {
+    lyricScroll.children[lyricCurrent]?.removeAttribute('aria-current');
+    lyricScroll.children[index]?.setAttribute('aria-current', 'true');
+    lyricCurrent = index;
+  }
+  if (!lyricBrowsing) centerLyric(Math.max(0, index));
+}
+
+function selectCenteredLyric() {
+  if (!lyricBrowsing) return;
+  const center = lyricScroll.scrollTop + lyricScroll.clientHeight / 2;
+  let selected = -1;
+  let distance = Infinity;
+  [...lyricScroll.children].forEach((line, index) => {
+    const delta = Math.abs(line.offsetTop + line.offsetHeight / 2 - center);
+    if (delta < distance) { selected = index; distance = delta; }
+  });
+  lyricScroll.querySelector('.is-selected')?.classList.remove('is-selected');
+  lyricScroll.children[selected]?.classList.add('is-selected');
+  const jump = $('lyricsJump');
+  const line = lyricLines[selected];
+  jump.dataset.index = String(selected);
+  jump.hidden = !line || !lyricCanSeek || line.time >= currentDuration;
+  jump.setAttribute('aria-disabled', String(lyricJumping));
+  if (line) jump.setAttribute('aria-label', `跳到 ${mmss(line.time)}：${line.text}`);
+}
+
+function browseLyrics() {
+  if (lyricKind !== 'timed' || lyricJumping) return;
+  lyricBrowsing = true;
+  $('lyricsFollow').hidden = false;
+  $('lyricsJump').hidden = true;
+  clearTimeout(lyricSettle);
+  lyricSettle = setTimeout(() => {
+    lyricSettle = null;
+    selectCenteredLyric();
+  }, 140);
+}
+
+function followLyrics() {
+  if (document.activeElement === $('lyricsJump') || document.activeElement === $('lyricsFollow')) {
+    lyricScroll.focus({ preventScroll: true });
+  }
+  lyricBrowsing = false;
+  $('lyricsFollow').hidden = true;
+  $('lyricsJump').hidden = true;
+  lyricScroll.querySelector('.is-selected')?.classList.remove('is-selected');
+  updateCurrentLyric();
+}
+
+$('lyricsToggle').onclick = () => {
+  const open = $('lyricsPanel').hidden;
+  $('lyricsToggle').setAttribute('aria-expanded', String(open));
+  if (!open) resetLyrics(lyricTrack);
+  renderProgress(playTarget, lastState?.[playTarget]);
+};
+$('lyricsRetry').onclick = () => {
+  if (lyricTrack) void loadLyrics();
+};
+$('lyricsFollow').onclick = followLyrics;
+lyricScroll.addEventListener('touchmove', browseLyrics, { passive: true });
+lyricScroll.addEventListener('wheel', browseLyrics, { passive: true });
+lyricScroll.addEventListener('scroll', () => { if (lyricBrowsing) browseLyrics(); }, { passive: true });
+lyricScroll.addEventListener('keydown', event => {
+  if (lyricKind !== 'timed' || lyricJumping) return;
+  if (event.key === 'Escape' && lyricBrowsing) {
+    event.stopPropagation();
+    followLyrics();
+    return;
+  }
+  const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+  if (!step) return;
+  event.preventDefault();
+  if (lyricBrowsing) selectCenteredLyric();
+  const index = lyricBrowsing ? Number($('lyricsJump').dataset.index) : Math.max(0, lyricCurrent);
+  browseLyrics();
+  centerLyric(Math.max(0, Math.min(lyricLines.length - 1, index + step)));
+});
+$('lyricsJump').onclick = async () => {
+  const track = lyricTrack;
+  const line = lyricLines[Number($('lyricsJump').dataset.index)];
+  if (!line || !lyricBrowsing || !lyricCanSeek || lyricJumping || seekCommitLock ||
+      busy || playRequestBusy || lastStateEpoch !== stateEpoch || line.time >= currentDuration) return;
+  lyricJumping = true;
+  $('lyricsJump').setAttribute('aria-disabled', 'true');
+  lyricFeedback = $('lyricsStatus').textContent = '正在跳转…';
+  const result = await commitSeek(line.time, track);
+  if (lyricTrack !== track) return;
+  lyricJumping = false;
+  if (result?.ok) followLyrics();
+  else selectCenteredLyric();
+  lyricFeedback = $('lyricsStatus').textContent = result?.ok
+    ? `已跳到 ${mmss(line.time)}` : (result?.error || '进度跳转失败，请重试');
+};
 
 function qqWebDownBadge(code) {
   if (code === 'browser-disconnected' || code === 'browser-start-failed') return '已断开';
@@ -938,7 +1133,7 @@ async function tick(force) {
   stateInFlight += 1;
   stateBusy = true;
   try {
-    const s = await api('/api/state', controller ? { signal: controller.signal } : {});
+    const s = await api(force ? '/api/state?force=1' : '/api/state', controller ? { signal: controller.signal } : {});
     if (stale()) return;
     if (capsNeedSync(s)) {
       await loadCaps();
@@ -953,6 +1148,7 @@ async function tick(force) {
     if (!stateLoaded) {
       renderLoadingDock();
     } else {
+      renderLyrics(null, null, false);
       transportOn = false;
       updateTransport();
       renderMode(0, false, null);
@@ -1009,9 +1205,10 @@ async function pauseSource(source) {
   await actForSource(source, 'pause');
 }
 
-async function commitSeek(rawPos) {
-  if (!stateLoaded || !playTarget || dualActive) return;
+async function commitSeek(rawPos, track) {
+  if (!stateLoaded || !playTarget || dualActive || (!track && lyricJumping)) return;
   const source = playTarget;
+  if (track && (track !== lyricTrack || track.source !== source || $('seek').disabled)) return;
   const isQQWeb = source === 'qq' && Boolean(caps?.qq?.webPlayer);
   if (source !== 'ne' && !isQQWeb) return;
   const maxDur = currentDuration > 0 ? currentDuration : Number($('seek').max || 0);
@@ -1020,14 +1217,17 @@ async function commitSeek(rawPos) {
   stateEpoch += 1;
   seekPending += 1;
   seekCommitLock = true;
-  $('pos').textContent = mmss(pos);
+  if (!track) $('pos').textContent = mmss(pos);
   try {
-    const r = await api('/api/seek', { method: 'POST', body: JSON.stringify({ platform: source, position: pos }) });
-    if (seq === seekCommitSeq && (!r || !r.ok)) {
+    const body = { platform: source, position: pos };
+    if (track) body.trackId = track.id;
+    const r = await api('/api/seek', { method: 'POST', body: JSON.stringify(body) });
+    if (!track && seq === seekCommitSeq && (!r || !r.ok)) {
       toast(isQQWeb ? qqWebControlError(r, '拖动进度失败') : ((r && r.error) || '拖动进度失败'));
     }
+    return r;
   } catch (e) {
-    if (seq === seekCommitSeq) toast('拖动进度失败');
+    if (!track && seq === seekCommitSeq) toast('拖动进度失败');
   } finally {
     seekPending = Math.max(0, seekPending - 1);
     if (seekPending === 0) {

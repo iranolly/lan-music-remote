@@ -459,7 +459,13 @@ function pageOfficialPrompt() {
   };
 }
 
-function pageSeek(position) {
+function pageSeek(position, expectedMid) {
+  if (expectedMid) {
+    const link = document.querySelector('.song_info__name a');
+    if (!link || new URL(link.href, location.href).pathname.split('/').pop() !== expectedMid) {
+      return { ok: false, code: 'track-changed' };
+    }
+  }
   const media = [...document.querySelectorAll('audio,video')];
   if (media.length > 1) return { ok: false, code: 'ambiguous-media' };
   const isVisible = (el) => {
@@ -870,11 +876,11 @@ function selectQueueExpression(origin, queue, targetMid) {
   );
 }
 
-function seekExpression(origin, position) {
+function seekExpression(origin, position, expectedMid = null) {
   return guardExpression(
     origin,
     '/* op:seek */',
-    `/* seek-target:${Number(position)} */ (${pageSeek.toString()})(${JSON.stringify(Number(position))})`
+    `/* seek-target:${Number(position)} */ (${pageSeek.toString()})(${JSON.stringify(Number(position))}, ${JSON.stringify(expectedMid)})`
   );
 }
 
@@ -2738,7 +2744,7 @@ function createQQWebAdapter(options = {}) {
     };
   }
 
-  async function seekLocked(position) {
+  async function seekLocked(position, expectedMid) {
     const target = Number(position);
     if (!enabled) return disabledState({ action: 'seek' });
     if (!Number.isFinite(target) || target < 0) {
@@ -2763,6 +2769,9 @@ function createQQWebAdapter(options = {}) {
       return baseState({ action: 'seek', ok: false, code: 'wrong-page', error: '官网页面跳转到了播放器以外' });
     }
     const beforeState = normalizeState(beforeSnap, { action: 'seek' });
+    if (expectedMid && beforeSnap.mid !== expectedMid) {
+      return { ...beforeState, ok: false, code: 'track-changed', error: '播放的歌曲已变，请刷新后再试' };
+    }
     if (beforeState.loginRequired) return { ...beforeState, ok: false, action: 'seek' };
     if (beforeSnap.flags.restricted || beforeSnap.flags.playbackError) {
       return { ...beforeState, ok: false, action: 'seek' };
@@ -2793,7 +2802,7 @@ function createQQWebAdapter(options = {}) {
     const beforeDoc = beforeSnap.documentId || null;
     let response;
     try {
-      response = await session.evaluate(seekExpression(origin, clamped), {
+      response = await session.evaluate(seekExpression(origin, clamped, expectedMid), {
         awaitPromise: false,
         timeout: evaluateTimeoutMs
       });
@@ -2809,6 +2818,7 @@ function createQQWebAdapter(options = {}) {
     }
     if (!response || response.ok === false) {
       const code = (response && response.code) || 'seek-unavailable';
+      if (code === 'track-changed') return { ...beforeState, ok: false, code, error: '播放的歌曲已变，请刷新后再试' };
       return { ...beforeState, ok: false, action: 'seek', code, error: code === 'seek-unavailable' ? '当前没有可拖动的播放进度' : '官网进度条操作失败' };
     }
     const tolerance = Math.max(2.5, Math.min(5, duration * 0.02));
@@ -2828,6 +2838,9 @@ function createQQWebAdapter(options = {}) {
         continue;
       }
       if (!snap || snap.__wrongPage) continue;
+      if (expectedMid && snap.mid !== expectedMid) {
+        return normalizeState(snap, { action: 'seek', ok: false, code: 'track-changed', error: '播放的歌曲已变，请刷新后再试' });
+      }
       if (beforeDoc && typeof snap.documentId === 'string' && snap.documentId && snap.documentId !== beforeDoc) {
         return baseState({
           action: 'seek',
@@ -2860,7 +2873,7 @@ function createQQWebAdapter(options = {}) {
               verified = true;
               break;
             }
-          } else if (Math.abs(positionNow - clamped) <= tolerance) {
+          } else if ((!expectedMid || !snapPlaybackActive(snap)) && Math.abs(positionNow - clamped) <= tolerance) {
             verified = true;
             break;
           }
@@ -3520,7 +3533,7 @@ function createQQWebAdapter(options = {}) {
     status: () => enqueue(statusLocked),
     act: (action, context = {}) => enqueue(() => actLocked(action, context)),
     officialPromptClickEnabled: () => allowOfficialPromptClick,
-    seek: (position) => enqueue(() => seekLocked(position)),
+    seek: (position, expectedMid) => enqueue(() => seekLocked(position, expectedMid)),
     queue: () => enqueue(queueLocked),
     selectQueueIndex: (index) => enqueue(() => selectQueueIndexLocked(index)),
     queuePlay: (index) => enqueue(() => queuePlayLocked(index)),

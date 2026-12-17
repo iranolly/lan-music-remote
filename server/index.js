@@ -14,7 +14,7 @@ const { isValidMid } = require('./platform/qq-web');
 const { buildQQPlayerQueue } = require('./platform/qq-web-queue');
 const { PlaylistError, playlistNetease, playlistQQ } = require('./playlist');
 const { ShortLinkError, resolveShortLink } = require('./short-link');
-const { findSensitiveLeak } = require('../alger-bridge/sanitize');
+const { findSensitiveLeak, sanitizeText } = require('../alger-bridge/sanitize');
 
 const PKG_ROOT = path.resolve(__dirname, '..');
 const VERSION = require(path.join(PKG_ROOT, 'package.json')).version;
@@ -79,6 +79,40 @@ function mapUpstreamStatus(result, fallback = 500) {
   }
   if (status === 401) return 502;
   return fallback;
+}
+
+function validLineTrack(source, id) {
+  if (typeof id !== 'string') return false;
+  return source === 'qq' ? isValidMid(id) : source === 'ne' && /^[1-9]\d{0,15}$/.test(id);
+}
+
+function parsePlaybackLines(raw, source) {
+  const offset = Number(raw.match(/^\s*\[offset:([+-]?\d{1,7})\]/im)?.[1] || 0);
+  const timed = new Map();
+  const plain = [];
+  for (const row of raw.split(/\r?\n/)) {
+    let content = row.trim();
+    const times = [];
+    for (let tag; (tag = /^\[(\d{1,3}):([0-5]?\d)(?:[.:](\d{1,3}))?\]/.exec(content));) {
+      const [prefix, min, sec, fraction = ''] = tag;
+      times.push(Number(min) * 60000 + Number(sec) * 1000 + Number(fraction.padEnd(3, '0')));
+      content = content.slice(prefix.length).trimStart();
+    }
+    const text = sanitizeText(source === 'qq' ? qqText(content) : content).slice(0, 500);
+    if (!text || /^\[[a-z]+:[^\]]*\]/i.test(text)) continue;
+    if (!times.length) plain.push({ text });
+    for (const time of times) {
+      const ms = Math.max(0, time + offset);
+      if (timed.has(ms)) timed.set(ms, timed.get(ms) + ' / ' + text);
+      else timed.set(ms, text);
+    }
+  }
+  if (timed.size) return {
+    kind: 'timed',
+    lines: [...timed].sort(([a], [b]) => a - b).slice(0, 1000)
+      .map(([ms, text]) => ({ time: ms / 1000, text: text.slice(0, 500) }))
+  };
+  return { kind: plain.length ? 'plain' : 'empty', lines: plain.slice(0, 1000) };
 }
 
 function createServer(options = {}) {
@@ -531,6 +565,16 @@ function createServer(options = {}) {
     return { qq, ne };
   }
 
+  async function isCurrentLineTrack(source, id) {
+    const other = source === 'qq' ? 'ne' : 'qq';
+    const pair = await readSourcePair();
+    const current = pair[source];
+    return current?.ok && current.known !== false && !current.loginRequired && pair[other]?.playing !== true &&
+      (source === 'qq' ? current.loggedIn === true && current.mid === id : String(current.id) === id);
+  }
+
+  const lineTrackChanged = { ok: false, code: 'track-changed', error: '播放的歌曲已变，请刷新后再试' };
+
   function bothSourcesPlaying(pair) {
     return Boolean(pair && pair.qq && pair.ne && pair.qq.playing === true && pair.ne.playing === true);
   }
@@ -658,6 +702,36 @@ function createServer(options = {}) {
       if (p === '/api/state') {
         const force = url.searchParams.get('force') === '1';
         return json(res, await fullState(force));
+      }
+
+      if (p === '/api/lyrics' && req.method === 'GET' && PLATFORM.chrome) {
+        const source = url.searchParams.get('platform');
+        const id = url.searchParams.get('id') || '';
+        if (!validLineTrack(source, id)) {
+          return json(res, { ok: false, code: 'invalid-track', error: '歌曲编号不正确' }, 400);
+        }
+        if (!await isCurrentLineTrack(source, id)) return json(res, lineTrackChanged, 409);
+        let parsed;
+        try {
+          if (source === 'qq') {
+            const data = await fetchJson(
+              `https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${id}&format=json&nobase64=1`,
+              { Referer: 'https://y.qq.com/' }, 8000);
+            if (data?.retcode === 0 && data.code === 0 && typeof data.lyric === 'string') {
+              parsed = parsePlaybackLines(data.lyric, source);
+            }
+          } else {
+            const data = await fetchJson(`https://music.163.com/api/song/lyric?id=${id}&lv=1`,
+              { Referer: 'https://music.163.com/' }, 8000);
+            if (data?.code === 200) {
+              if (data.nolyric || data.uncollected) parsed = { kind: 'empty', lines: [] };
+              else if (typeof data.lrc?.lyric === 'string') parsed = parsePlaybackLines(data.lrc.lyric, source);
+            }
+          }
+        } catch (_) {}
+        if (!await isCurrentLineTrack(source, id)) return json(res, lineTrackChanged, 409);
+        if (!parsed) return json(res, { ok: false, error: '歌词暂时取不到' }, 502);
+        return json(res, { ok: true, source, id, ...parsed });
       }
 
       if (p === '/api/reopen') {
@@ -828,6 +902,19 @@ function createServer(options = {}) {
 
       if (p === '/api/seek' && req.method === 'POST') {
         const b = await readBody(req);
+        if (b.trackId !== undefined) {
+          const { platform: source, trackId: id, position } = b;
+          if (!PLATFORM.chrome || !validLineTrack(source, id) ||
+              typeof position !== 'number' || !Number.isFinite(position) || position < 0) {
+            return json(res, { ok: false, code: 'invalid-position', error: '歌词跳转位置不正确' }, 400);
+          }
+          return await runMediaOp(async () => {
+            if (!await isCurrentLineTrack(source, id)) return json(res, lineTrackChanged, 409);
+            const r = source === 'qq' ? await qqWeb.seek(position, id) : await PLATFORM.seek(source, position, id);
+            stateCache.t = 0;
+            return json(res, r, r?.ok ? 200 : 409);
+          });
+        }
         const platform = b.platform === 'qq' ? 'qq' : 'ne';
         if (platform === 'qq') {
           if (!qqWeb) {

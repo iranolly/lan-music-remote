@@ -550,7 +550,7 @@ function createQQWebService(options = {}) {
     return { ok: true };
   }
 
-  async function seekLocked(position) {
+  async function seekLocked(position, expectedMid) {
     if (closed) return failedState('seek', 'closed');
     const target = Number(position);
     if (!Number.isFinite(target) || target < 0) {
@@ -563,7 +563,7 @@ function createQQWebService(options = {}) {
     }
     let raw;
     try {
-      raw = await adapter.seek(target);
+      raw = await adapter.seek(target, expectedMid);
     } catch (error) {
       raw = {
         ok: false,
@@ -939,7 +939,7 @@ function createQQWebService(options = {}) {
     selectTrack: (mid, context = {}) => enqueue(() => selectLocked(mid, context)),
     act: (action, context = {}) => enqueue(() => actLocked(String(action || ''), context || {})),
     officialPromptClickEnabled: () => Boolean(officialPromptClick && adapter && ((typeof adapter.officialPromptClickEnabled === 'function' && adapter.officialPromptClickEnabled() === true) || adapter.officialPromptClickEnabled === true)),
-    seek: (position) => enqueue(() => seekLocked(position)),
+    seek: (position, expectedMid) => enqueue(() => seekLocked(position, expectedMid)),
     queue: () => enqueue(queueLocked),
     queuePlay: (index) => enqueue(() => queuePlayLocked(index)),
     accountPlaylists: () => enqueue(accountPlaylistsLocked),

@@ -182,11 +182,13 @@ function pageOperation(operation, input) {
   }
 
   if (operation === 'seek' || operation === 'volume') {
+    if (operation === 'seek' && input?.id &&
+      (idOf(activeTrack) !== input.id || preview || restricted || loggedIn === false || playing !== input.playing)) return false;
     const box = operation === 'seek' ? bar.querySelector('.m-pbar .barbg') : volumeBar;
     const rect = box?.getBoundingClientRect();
     if (!rect?.width || !rect?.height) return false;
     // These events stay inside the official document. They never target the OS.
-    const x = operation === 'seek' ? rect.x + rect.width * input : rect.x + rect.width / 2;
+    const x = operation === 'seek' ? rect.x + rect.width * (input?.ratio ?? input) : rect.x + rect.width / 2;
     const y = operation === 'volume' ? rect.bottom - rect.height * input : rect.y + rect.height / 2;
     for (const type of ['mousedown', 'mouseup', 'click']) {
       box.dispatchEvent(new MouseEvent(type, {
@@ -549,13 +551,18 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
     return verifyPlayback(track.id, before, blocks);
   }
 
-  async function seek(platform, position) {
+  async function seek(platform, position, expectedId) {
     const before = await status();
     if (!before.ok) return before;
+    if (expectedId && before.id !== expectedId) return fail('track-changed', '播放的歌曲已变，请刷新后再试');
     if (!before.seekable) return fail('seek-unavailable', before.preview ? '试听片段无法拖动' : '当前歌曲无法拖动进度');
-    const target = Math.max(0, Math.min(before.duration, position));
-    if (!await page('seek', target / before.duration)) return fail('seek-unavailable', '网易云进度控件不可用');
-    const changed = await waitFor(status, state => state.id === before.id && Math.abs(state.position - target) <= 2, 1500);
+    const target = Math.max(0, Math.min(expectedId ? before.duration - 0.1 : before.duration, position));
+    const ratio = target / before.duration;
+    if (!await page('seek', expectedId ? { ratio, id: expectedId, playing: before.playing } : ratio)) {
+      return fail('seek-unavailable', '网易云当前进度无法跳转，请刷新后再试');
+    }
+    const changed = await waitFor(status, state => state.ok && state.id === before.id &&
+      (!expectedId || state.playing === before.playing) && Math.abs(state.position - target) <= 2, 1500);
     return changed || fail('seek-not-verified', '网易云音乐未确认进度已跳转');
   }
 

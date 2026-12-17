@@ -1,0 +1,160 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createServer } = require('../server/index');
+const { findEdgeBinary, launchEdgeCdp } = require('./edge-cdp-helper');
+
+test('手机歌词：触摸浏览、跳转读回、失败、换曲与换源、试听只读', { timeout: 45000 }, async (t) => {
+  if (!findEdgeBinary()) { t.skip('Edge/Chrome unavailable'); return; }
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lmr-lyrics-test-'));
+  const ne = { ok: true, known: true, transport: true, id: '123', title: '纸风车', position: 0, duration: 100, seekable: true, playing: true };
+  const qq = {
+    ok: true, web: true, known: true, running: true, loggedIn: true, transport: true, mid: '002cZQWJ4cEjkr',
+    title: '空港', position: 0, duration: 100, seekable: true, playing: false
+  };
+  const seekCalls = [];
+  let seekFails = false;
+  let releaseSlow;
+  let readSlow;
+  const slowStarted = new Promise(resolve => { readSlow = resolve; });
+  const slow = new Promise(resolve => { releaseSlow = resolve; });
+  const lrc = ['纸片穿过风', '灯影停在岸边', '窗沿落下一粒星', '白雾向南', '路牌转了身', '微光收进信封', '旧纸慢慢摊开']
+    .map((text, i) => '[0' + Math.floor(i / 6) + ':' + ((i % 6) * 10 || '00') + '.250]' + text).join('\n');
+  const app = createServer({
+    root, port: 0, pairCode: '246810',
+    // 开发机可用真实 WLAN IP 验证正常入口，CI 默认使用回环。
+    host: process.env.LMR_LYRICS_TEST_HOST || '127.0.0.1',
+    defaultStateTtlMs: 0, bridgedStateTtlMs: 0, sourceWatch: false,
+    platform: {
+      chrome: true, neStatus: async () => ({ ...ne }), getNeSource: () => 'chrome',
+      caps: async () => ({ chrome: true, ne: { webPlayer: true, seek: true }, qq: {} }),
+      seek: async (source, position, id) => {
+        seekCalls.push({ source, position, id });
+        if (seekFails) return { ok: false, error: '网易云音乐未确认进度已跳转' };
+        ne.position = position;
+        return { ...ne };
+      }
+    },
+    qqWeb: {
+      status: async () => ({ ...qq }),
+      caps: async () => ({ ready: true, capabilities: {}, playerMode: 'visible' }),
+      seek: async (position, id) => {
+        seekCalls.push({ source: 'qq', position, id });
+        qq.position = position;
+        return { ...qq, verified: true };
+      }
+    },
+    fetchJson: async (url) => {
+      const id = new URL(url).searchParams.get('id');
+      if (id === '124') {
+        readSlow();
+        await slow;
+        return { code: 200, lrc: { lyric: '[00:05.75]旧请求里的风声' } };
+      }
+      if (id === '125') return { code: 200, lrc: { lyric: '窗前一盏小灯' } };
+      if (id === '126') return { code: 200, nolyric: true };
+      if (id === '127') throw new Error('timeout');
+      if (!id) return { code: 0, retcode: 0, lyric: '[offset:-250]\n' + lrc.replace('纸片穿过风', '远处微光') };
+      return { code: 200, lrc: { lyric: lrc } };
+    }
+  });
+  let browser;
+  t.after(async () => {
+    releaseSlow();
+    await browser?.close();
+    await app.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const { host, port } = await app.start();
+  const url = 'http://' + host + ':' + port + '/';
+  t.diagnostic('控制页 ' + url + '，触屏 320×568');
+  browser = await launchEdgeCdp(url, { touch: true });
+  await browser.setViewport(320, 568, true);
+  const js = browser.evalJs;
+  const wait = browser.waitFor;
+  const touch = (type, touchPoints) => browser.send('Input.dispatchTouchEvent', { type, touchPoints });
+  const tap = async id => {
+    const point = await js('(() => { const r = $(' + JSON.stringify(id) + ').getBoundingClientRect();' +
+      'return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()');
+    await touch('touchStart', [point]);
+    await touch('touchEnd', []);
+  };
+  await wait("!$('pair').hidden");
+  await js("$('code').value = '246810'; $('pairBtn').click()");
+  await wait("$('pair').hidden && !$('lyricsToggle').hidden");
+  await tap('lyricsToggle');
+  await wait("$('lyricsScroll').children.length === 7");
+  assert.equal(await js("Boolean(document.querySelector('.lyrics-line[aria-current]'))"), false);
+  ne.position = 0.25;
+  await js('tick(true)');
+  await wait("document.querySelector('.lyrics-line[aria-current]')?.textContent === '纸片穿过风'");
+
+  const { x, y } = await js("(() => { const r = $('lyricsScroll').getBoundingClientRect(); return { x: r.x + 38, y: r.bottom - 16 }; })()");
+  await touch('touchStart', [{ x, y }]);
+  for (const dy of [14, 29, 45, 62, 78, 94]) await touch('touchMove', [{ x, y: y - dy }]);
+  await touch('touchEnd', []);
+  await wait("!$('lyricsJump').hidden && document.querySelector('.lyrics-line.is-selected') !== $('lyricsScroll').firstChild");
+  assert.equal(seekCalls.length, 0);
+  assert.equal(await js("document.documentElement.scrollWidth === innerWidth && $('toggle').getBoundingClientRect().bottom <= innerHeight"), true);
+  const index = await js("Number($('lyricsJump').dataset.index)");
+  assert.equal(await js("$('lyricsJump').getBoundingClientRect().height >= 44 && $('lyricsJump').getAttribute('aria-label').includes('跳到')"), true);
+  await tap('lyricsJump');
+  await wait("$('lyricsStatus').textContent.startsWith('已跳到') && $('lyricsFollow').hidden");
+  assert.deepEqual(seekCalls, [{ source: 'ne', position: index * 10 + 0.25, id: '123' }]);
+  assert.equal(ne.playing, true);
+  t.diagnostic('网易云滑动请求数 0，点击后读回 ' + ne.position + ' 秒，保持播放');
+
+  ne.playing = false;
+  seekFails = true;
+  await js("tick(true).then(() => $('lyricsScroll').focus())");
+  await browser.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowUp', code: 'ArrowUp' });
+  await wait("!$('lyricsJump').hidden");
+  await js("$('lyricsJump').focus()");
+  await browser.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+  await browser.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+  await wait("$('lyricsStatus').textContent === '网易云音乐未确认进度已跳转'");
+  assert.equal(ne.position, index * 10 + 0.25);
+  assert.equal(ne.playing, false);
+  await tap('lyricsFollow');
+  assert.equal(await js("$('lyricsJump').hidden"), true);
+
+  ne.id = '124';
+  await js('tick(true)');
+  await slowStarted;
+  assert.equal(await js("$('lyricsScroll').children.length"), 0);
+  Object.assign(qq, { playing: true, seekable: false, notice: 'preview-only' });
+  await js('tick(true)');
+  await wait("document.querySelector('.lyrics-line[aria-current]')?.textContent === '远处微光'");
+  releaseSlow();
+  await js('tick(true)');
+  assert.equal(await js("$('lyricsScroll').textContent.includes('旧请求里的风声')"), false);
+  assert.equal(await js("$('lyricsStatus').textContent"), '试听片段不可跳转');
+  await js("$('lyricsScroll').focus()");
+  await browser.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowDown', code: 'ArrowDown' });
+  await wait("Boolean(document.querySelector('.lyrics-line.is-selected'))");
+  assert.equal(await js("$('lyricsJump').hidden && $('seek').disabled"), true);
+  assert.equal(seekCalls.length, 2);
+  const rejected = await js("api('/api/seek',{ method:'POST', body:JSON.stringify({platform:'ne',trackId:'124',position:12}) })");
+  assert.equal(rejected.code, 'track-changed');
+  Object.assign(qq, { playing: false, seekable: true, notice: null });
+  await js('tick(true)');
+  await wait("!$('lyricsJump').hidden");
+  await tap('lyricsJump');
+  await wait("$('lyricsStatus').textContent.startsWith('已跳到') && $('lyricsFollow').hidden");
+  assert.deepEqual(seekCalls.at(-1), { source: 'qq', position: 10, id: qq.mid });
+  assert.equal(qq.playing, false);
+  t.diagnostic('QQ 试听时没有跳转，恢复可拖状态后读回 ' + qq.position + ' 秒，保持暂停');
+  ne.playing = true;
+  for (const [id, message] of [['125', '歌词没有时间标记'], ['126', '这首歌没有歌词'], ['127', '歌词暂时取不到']]) {
+    ne.id = id;
+    await js('tick(true)');
+    await wait("$('lyricsStatus').textContent === " + JSON.stringify(message));
+    assert.equal(await js("$('lyricsJump').hidden"), true);
+  }
+  assert.equal(seekCalls.length, 3);
+  assert.deepEqual(browser.pageErrors, []);
+});

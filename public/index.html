@@ -55,7 +55,19 @@
         <div class="artist" id="artist">请稍候…</div>
       </div>
       <button class="fav-btn" id="fav" aria-label="喜欢当前歌曲" hidden>♡</button>
+      <button class="lyrics-btn" id="lyricsToggle" type="button" aria-controls="lyricsPanel" aria-expanded="false" hidden>歌词</button>
     </div>
+    <section class="lyrics-panel" id="lyricsPanel" aria-label="当前歌曲歌词" hidden>
+      <div class="lyrics-head">
+        <p id="lyricsStatus" role="status"></p>
+        <button class="lyrics-btn" id="lyricsRetry" type="button" hidden>重试</button>
+        <button class="lyrics-btn" id="lyricsFollow" type="button" hidden>回到当前句</button>
+      </div>
+      <div class="lyrics-view" id="lyricsView" hidden>
+        <div class="lyrics-scroll" id="lyricsScroll" tabindex="0" role="region" aria-label="歌词，按上下方向键浏览"></div>
+        <button class="lyrics-btn lyrics-jump" id="lyricsJump" type="button" hidden>跳转</button>
+      </div>
+    </section>
     <div class="dock-controls" id="dockControls">
       <div class="progress">
         <span id="pos">--:--</span>
