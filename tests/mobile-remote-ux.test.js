@@ -676,6 +676,34 @@ test('搜索与队列：最后搜索获胜、慢搜索不覆盖浏览、队列�
     await browser.evalJs(`document.querySelector('#results .queue-item[data-index="24"]').scrollIntoView({ block: 'center' })`);
     await sleep(120);
     const scroll25 = await browser.evalJs('window.scrollY');
+    const stickyHeader = await browser.evalJs(`(() => {
+      const top = document.querySelector('.top');
+      const r = top.getBoundingClientRect();
+      const tabs = document.getElementById('tabs').getBoundingClientRect();
+      const mine = document.getElementById('mine').getBoundingClientRect();
+      const queue = document.getElementById('queue').getBoundingClientRect();
+      const tabEl = document.querySelector('.tab.on');
+      const tr = tabEl.getBoundingClientRect();
+      const hitTab = document.elementFromPoint(tr.left + tr.width / 2, tr.top + tr.height / 2);
+      const hitMine = document.elementFromPoint(mine.left + mine.width / 2, mine.top + mine.height / 2);
+      return {
+        scrollY: window.scrollY,
+        position: getComputedStyle(top).position,
+        top: r.top, bottom: r.bottom,
+        tabsTop: tabs.top, tabsBottom: tabs.bottom,
+        mineTop: mine.top, mineBottom: mine.bottom,
+        queueTop: queue.top, queueBottom: queue.bottom,
+        tabHit: Boolean(hitTab && (hitTab === tabEl || tabEl.contains(hitTab) || hitTab.closest('.tab') === tabEl)),
+        mineHit: Boolean(hitMine && (hitMine === document.getElementById('mine') || hitMine.closest('#mine') === document.getElementById('mine')))
+      };
+    })()`);
+    assert.ok(stickyHeader.scrollY > 100, `应先向下滚动查看队列：${JSON.stringify(stickyHeader)}`);
+    assert.equal(stickyHeader.position, 'sticky');
+    assert.ok(Math.abs(stickyHeader.top) <= 1, `滚动后首行应冻结在屏幕上方：${JSON.stringify(stickyHeader)}`);
+    assert.ok(stickyHeader.tabsTop >= 0 && stickyHeader.tabsBottom <= stickyHeader.bottom, `来源切换应在冻结区域内可见：${JSON.stringify(stickyHeader)}`);
+    assert.ok(stickyHeader.mineTop >= 0 && stickyHeader.mineBottom <= stickyHeader.bottom && stickyHeader.queueBottom <= stickyHeader.bottom, `我的歌单和播放列表应在冻结区域内可见：${JSON.stringify(stickyHeader)}`);
+    assert.equal(stickyHeader.tabHit, true, '冻结的首行应仍能点按来源切换');
+    assert.equal(stickyHeader.mineHit, true, '冻结的首行应仍能点按我的歌单');
     await browser.evalJs(`document.querySelector('#results .queue-play[data-index="24"]').focus({ preventScroll: true })`);
     await browser.evalJs(`document.querySelector('#results .queue-play[data-index="24"]').click()`);
     await browser.waitFor("document.querySelector('#results .queue-item.current')?.dataset.index === '24' && document.getElementById('song').textContent.includes('模拟曲目 25')", 5000);

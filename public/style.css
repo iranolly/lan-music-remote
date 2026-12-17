@@ -52,6 +52,18 @@ button:active:not(:disabled):not(.lyrics-jump):not(.dock-handle):not(.mode-btn) 
   padding-bottom: var(--dock-clear);
 }
 .top { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; min-width: 0; }
+/* 手机向下滚动查看歌单、队列或详情时，顶部来源切换和两个入口按钮一直留在屏幕上方。 */
+@media (max-width: 899px) {
+  #app { padding-top: 0; }
+  .top {
+    position: sticky; top: env(safe-area-inset-top, 0px); z-index: 30;
+    margin: 0 -16px; padding: 12px 16px 10px; background: var(--bg);
+  }
+}
+/* 横屏矮窗（如 568×320）展开歌词后，吸顶首行会把可视区域占满并盖住末行，此时随页面滚走。 */
+@media (max-width: 899px) and (max-height: 480px) {
+  .top { position: static; }
+}
 .tabs {
   display: grid; grid-template-columns: 1fr 1fr; gap: 4px; flex: 1; min-width: 0;
   background: var(--card); border: 1px solid var(--line); border-radius: 15px; padding: 4px;
@@ -263,7 +275,7 @@ button:active:not(:disabled):not(.lyrics-jump):not(.dock-handle):not(.mode-btn) 
 }
 .dock-handle {
   position: absolute; top: 0; left: 50%; transform: translateX(-50%);
-  width: 88px; height: 44px; padding: 0; border: 0; border-radius: 0 0 16px 16px;
+  width: 176px; height: 44px; padding: 0; border: 0; border-radius: 0 0 16px 16px;
   display: flex; align-items: flex-start; justify-content: center;
   background: transparent; color: inherit; cursor: grab; touch-action: none; z-index: 5;
   -webkit-user-select: none; user-select: none;

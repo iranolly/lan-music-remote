@@ -192,7 +192,7 @@ test('歌词卡横条：上下拖动可直接展开或收起歌词，歌词换�
     })()`);
     assert.equal(handleInfo.tag, 'BUTTON');
     assert.equal(handleInfo.hidden, false);
-    assert.ok(handleInfo.w >= 44 && handleInfo.h >= 44, `横条触控范围不足：${JSON.stringify(handleInfo)}`);
+    assert.ok(handleInfo.w >= 150 && handleInfo.h >= 44, `横条触控范围不足：${JSON.stringify(handleInfo)}`);
     assert.ok(handleInfo.barW >= 32 && handleInfo.barH >= 2 && handleInfo.barH <= 6, `横条外观异常：${JSON.stringify(handleInfo)}`);
     assert.ok(handleInfo.centerDelta <= 2, `横条未居中：${JSON.stringify(handleInfo)}`);
     assert.ok(Math.abs(handleInfo.topOffset) <= 1, `横条应在卡片顶部：${JSON.stringify(handleInfo)}`);
