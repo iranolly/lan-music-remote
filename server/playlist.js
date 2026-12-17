@@ -65,6 +65,7 @@ async function playlistNetease(rawId, deps = {}) {
       const s = map.get(sid);
       if (!s || typeof s.name !== 'string' || !s.name) throw incomplete();
       songs.push({
+        id: sid,
         name: s.name,
         artist: (s.artists || []).map(a => a.name).filter(Boolean).join(' / '),
         album: (s.album && s.album.name) || '',
@@ -110,14 +111,19 @@ async function playlistQQ(rawId, deps = {}) {
 
   const songs = r.songlist.map(s => {
     if (!s || typeof s.name !== 'string' || !s.name) throw incomplete();
+    const rawMid = typeof s.mid === 'string' ? s.mid : (typeof s.songmid === 'string' ? s.songmid : '');
     return {
       name: s.name,
       artist: (s.singer || []).map(x => x.name).filter(Boolean).join(' / '),
       album: (s.album && s.album.name) || '',
-      dur: Number(s.interval) || 0
+      dur: Number(s.interval) || 0,
+      mid: /^[0-9A-Za-z]{14}$/.test(rawMid) ? rawMid : ''
     };
   });
-  return { id: String(dir.id), name: dir.title, count: songs.length, creator: dir.host_nick || '', songs };
+  const result = { id: String(dir.id), name: dir.title, count: songs.length, creator: dir.host_nick || '', songs };
+  // 仅供本机可见播放器构造官网队列使用；不可枚举，因此不会进入 /api/playlist 响应。
+  Object.defineProperty(result, 'rawSongs', { value: r.songlist, enumerable: false });
+  return result;
 }
 
 module.exports = { PlaylistError, normalizeId, playlistNetease, playlistQQ, MAX_TRACKS };

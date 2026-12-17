@@ -8,14 +8,29 @@ const os = require('os');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 
-const ROOT = path.resolve(__dirname, '..');
-const VERSION = require(path.join(ROOT, 'package.json')).version;
-const PORT = Number(process.env.PORT || 8787);
+const createPlatform = require('./platform');
+const { createQQWebService } = require('./qq-web-service');
+const { isValidMid } = require('./platform/qq-web');
+const { buildQQPlayerQueue } = require('./platform/qq-web-queue');
+const { PlaylistError, playlistNetease, playlistQQ } = require('./playlist');
+const { ShortLinkError, resolveShortLink } = require('./short-link');
+const { findSensitiveLeak } = require('../alger-bridge/sanitize');
 
-const CONFIG_FILE = path.join(ROOT, 'server-config.json');
-function lanIPv4() {
+const PKG_ROOT = path.resolve(__dirname, '..');
+const VERSION = require(path.join(PKG_ROOT, 'package.json')).version;
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json; charset=utf-8'
+};
+
+function lanIPv4(configFile = path.join(PKG_ROOT, 'server-config.json')) {
   try {
-    const cfg = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+    const cfg = JSON.parse(fs.readFileSync(configFile, 'utf8'));
     if (cfg && /^\d+\.\d+\.\d+\.\d+$/.test(cfg.host || '')) return cfg.host;
   } catch (_) {}
   const ifs = os.networkInterfaces();
@@ -26,269 +41,1457 @@ function lanIPv4() {
     }
   }
   const skip = /vEthernet|Tailscale|aTrust|Loopback|WSL|Default Switch|VPN|utun|awdl|llw|anpi|bridge/i;
-  const real = out.filter(x => !skip.test(x.name) && !/^169\.254\./.test(x.address));
-  const pick = real.find(x => /^192\.168\./.test(x.address)) || real.find(x => /^10\./.test(x.address))
-    || real.find(x => /^172\.(1[6-9]|2\d|3[01])\./.test(x.address)) || real[0];
+  const real = out.filter((x) => !skip.test(x.name) && !/^169\.254\./.test(x.address));
+  const pick =
+    real.find((x) => /^192\.168\./.test(x.address)) ||
+    real.find((x) => /^10\./.test(x.address)) ||
+    real.find((x) => /^172\.(1[6-9]|2\d|3[01])\./.test(x.address)) ||
+    real[0];
   return pick ? pick.address : '127.0.0.1';
 }
-const BIND_HOST = process.env.BIND_HOST || lanIPv4();
 
-// ---------- 配对码 ----------
-const CODE_FILE = path.join(ROOT, '.pair-code');
-function loadCode() {
-  try {
-    const s = fs.readFileSync(CODE_FILE, 'utf8').trim();
-    if (/^\d{6}$/.test(s)) return s;
-  } catch (_) {}
-  const c = String(crypto.randomInt(100000, 999999));
-  try { fs.writeFileSync(CODE_FILE, c, { flag: 'wx' }); return c; } catch (_) { return fs.readFileSync(CODE_FILE, 'utf8').trim(); }
-}
-const PAIR_CODE = loadCode();
-const TOKEN_FILE = path.join(ROOT, '.tokens.json');
-const tokens = new Set();
-try { (JSON.parse(fs.readFileSync(TOKEN_FILE, 'utf8')).tokens || []).forEach(t => tokens.add(t)); } catch (_) {}
-function saveTokens() { try { fs.writeFileSync(TOKEN_FILE, JSON.stringify({ tokens: [...tokens] })); } catch (_) {} }
-
-// 配对码尝试限速：同一来源 10 分钟内最多 10 次失败。
-const pairFails = new Map();
-function pairBlocked(ip) {
-  const now = Date.now();
-  const a = (pairFails.get(ip) || []).filter(t => now - t < 600000);
-  pairFails.set(ip, a);
-  return a.length >= 10;
-}
-function pairFail(ip) {
-  const a = pairFails.get(ip) || [];
-  a.push(Date.now());
-  pairFails.set(ip, a);
-}
-
-// ---------- 进程调用（串行队列，避免多个驱动进程并发争抢） ----------
-let queue = Promise.resolve();
-function serial(fn) {
-  const p = queue.then(fn, fn);
-  queue = p.catch(() => {});
-  return p;
-}
-function run(cmd, args, timeout = 60000, encoding = 'utf8') {
-  return new Promise(resolve => {
-    execFile(cmd, args, { timeout, windowsHide: true, encoding, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
-      resolve({ err, stdout: stdout || '', stderr: stderr || '' });
-    });
-  });
-}
-const createPlatform = require('./platform');
-const PLATFORM = createPlatform({ root: ROOT, serial, run, env: process.env, osPlatform: process.platform });
-const { PlaylistError, playlistNetease, playlistQQ } = require('./playlist');
-// ---------- 公开歌单（官方公开接口，无需登录） ----------
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
-async function fetchJson(url, headers = {}, timeout = 15000) {
-  const res = await fetch(url, { headers: { 'User-Agent': UA, ...headers }, signal: AbortSignal.timeout(timeout) });
-  const txt = await res.text();
-  try { return JSON.parse(txt); } catch { return null; }
-}
-async function searchNetease(q) {
-  const u = `https://music.163.com/api/search/get/web?csrf_token=&s=${encodeURIComponent(q)}&type=1000&offset=0&total=true&limit=20`;
-  const d = await fetchJson(u, { Referer: 'https://music.163.com/' });
-  const list = (d && d.result && d.result.playlists) || [];
-  return list.map(p => ({
-    id: String(p.id), name: p.name, count: p.trackCount || 0,
-    play: p.playCount || 0, creator: (p.creator && p.creator.nickname) || '', pic: p.coverImgUrl || ''
-  }));
-}
 function qqText(v) {
   return String(v == null ? '' : v)
     .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
     .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-    .replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>');
 }
 
-// QQ 官方公开歌单搜索：不需要登录/cookie，不点击客户端。
-// 返回的是公开索引结果；不保证收录全部公开歌单。
-async function searchQQOfficial(q) {
-  const u = `https://c.y.qq.com/soso/fcgi-bin/client_music_search_songlist?query=${encodeURIComponent(q)}&page_no=0&num_per_page=20&format=json&remoteplace=txt.yqq.playlist&flag_qc=0`;
-  const d = await fetchJson(u, { Referer: 'https://y.qq.com/portal/search.html' }, 8000);
-  const list = d && d.data && d.data.list;
-  if (!Array.isArray(list)) return [];
-  return list.map(p => ({
-    id: String(p.dissid),
-    name: qqText(p.dissname),
-    count: Number(p.song_count || 0),
-    play: Number(p.listennum || 0),
-    creator: qqText(p.creator && p.creator.name),
-    pic: p.imgurl || ''
-  }));
+async function defaultFetchJson(url, headers = {}, timeout = 15000) {
+  const res = await fetch(url, { headers: { 'User-Agent': UA, ...headers }, signal: AbortSignal.timeout(timeout) });
+  const txt = await res.text();
+  try {
+    return JSON.parse(txt);
+  } catch {
+    return null;
+  }
 }
 
-// 保留原有官方分类页作为补充：只筛前 180 个，按标题包含关系匹配。
-async function searchQQCategory(q) {
-  const out = [];
-  for (let page = 0; page < 3; page++) {
-    const sin = page * 100, ein = sin + 99;
-    const u = `https://c.y.qq.com/splcloud/fcgi-bin/fcg_get_diss_by_tag.fcg?picmid=1&rnd=0.1&gtk=5381&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0&categoryId=10000000&sortId=5&sin=${sin}&ein=${ein}`;
-    const d = await fetchJson(u, { Referer: 'https://y.qq.com/' });
-    const list = (d && d.data && d.data.list) || [];
-    for (const p of list) out.push({
+function mapUpstreamStatus(result, fallback = 500) {
+  if (result && result.code === 'not-logged-in') return 409;
+  const status = Number(result && (result.status || result.code));
+  if (Number.isInteger(status) && status >= 400 && status < 600 && status !== 401) {
+    return status;
+  }
+  if (status === 401) return 502;
+  return fallback;
+}
+
+function createServer(options = {}) {
+  const root = options.root || PKG_ROOT;
+  const publicRoot = options.publicRoot || path.join(PKG_ROOT, 'public');
+  const port = options.port !== undefined ? Number(options.port) : Number(process.env.PORT || 8787);
+  const configFile = path.join(root, 'server-config.json');
+  const bindHost = options.host || process.env.BIND_HOST || lanIPv4(configFile);
+  const bridgedStateTtlMs = Number(options.bridgedStateTtlMs ?? 800);
+  const defaultStateTtlMs = Number(options.defaultStateTtlMs ?? 3000);
+  const fetchJson = options.fetchJson || defaultFetchJson;
+  const fetchFn = options.fetch || fetch;
+
+  // ---------- 配对码 ----------
+  const codeFile = path.join(root, '.pair-code');
+  function loadCode() {
+    if (options.pairCode && /^\d{6}$/.test(String(options.pairCode))) {
+      return String(options.pairCode);
+    }
+    try {
+      const s = fs.readFileSync(codeFile, 'utf8').trim();
+      if (/^\d{6}$/.test(s)) return s;
+    } catch (_) {}
+    const c = String(crypto.randomInt(100000, 999999));
+    try {
+      fs.writeFileSync(codeFile, c, { flag: 'wx' });
+      return c;
+    } catch (_) {
+      return fs.readFileSync(codeFile, 'utf8').trim();
+    }
+  }
+  const PAIR_CODE = loadCode();
+  const tokenFile = path.join(root, '.tokens.json');
+  const tokens = new Set();
+  try {
+    (JSON.parse(fs.readFileSync(tokenFile, 'utf8')).tokens || []).forEach((t) => tokens.add(t));
+  } catch (_) {}
+  function saveTokens() {
+    try {
+      fs.writeFileSync(tokenFile, JSON.stringify({ tokens: [...tokens] }));
+    } catch (_) {}
+  }
+
+  // 配对码尝试限速：同一来源 10 分钟内最多 10 次失败。
+  const pairFails = new Map();
+  function pairBlocked(ip) {
+    const now = Date.now();
+    const a = (pairFails.get(ip) || []).filter((t) => now - t < 600000);
+    pairFails.set(ip, a);
+    return a.length >= 10;
+  }
+  function pairFail(ip) {
+    const a = pairFails.get(ip) || [];
+    a.push(Date.now());
+    pairFails.set(ip, a);
+  }
+
+  // ---------- 进程调用（串行队列，避免多个驱动进程并发争抢） ----------
+  let queue = Promise.resolve();
+  function serial(fn) {
+    const p = queue.then(fn, fn);
+    queue = p.catch(() => {});
+    return p;
+  }
+  function run(cmd, args, timeout = 60000, encoding = 'utf8') {
+    return new Promise((resolve) => {
+      execFile(cmd, args, { timeout, windowsHide: true, encoding, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
+        resolve({ err, stdout: stdout || '', stderr: stderr || '' });
+      });
+    });
+  }
+
+  const PLATFORM =
+    options.platform ||
+    createPlatform({
+      root: PKG_ROOT,
+      serial,
+      run,
+      env: options.env || process.env,
+      osPlatform: options.osPlatform || process.platform,
+      alger: options.alger,
+      algerOptions: options.algerOptions
+    });
+
+  const qqWeb = options.qqWeb !== undefined
+    ? options.qqWeb
+    : createQQWebService({
+        env: options.env || process.env,
+        enabled: options.qqWebEnabled,
+        profileDir: options.qqWebProfileDir,
+        adapter: options.qqWebAdapter,
+        muteAudio: options.qqWebMuteAudio,
+        platform: options.osPlatform || process.platform,
+        adapterOptions: options.qqWebAdapterOptions,
+        officialPromptClick: options.qqWebOfficialPromptClick === true
+      });
+
+  function qqWebErrorStatus(result) {
+    const code = result && result.code;
+    if ([
+      'profile-required', 'unsafe-profile', 'browser-not-found', 'profile-invalid',
+      'profile-unavailable', 'browser-disconnected', 'browser-start-failed', 'closed', 'invalid-origin',
+      'player-not-running', 'player-profile-mismatch', 'player-unauthorized', 'player-unreachable', 'player-start-failed'
+    ].includes(code)) return 503;
+    if ([
+      'needs-user-gesture', 'login-required', 'playback-restricted', 'preview-only', 'playback-error',
+      'pause-other-source-failed', 'other-source-audible', 'other-source-unresponsive', 'other-source-unavailable', 'other-source-unverified',
+      'single-track-page', 'document-reloaded', 'document-changed', 'target-changed',
+      'first-play-track-mismatch', 'playback-stopped',
+      'mode-not-changed', 'seek-not-verified', 'seek-unavailable', 'queue-unavailable', 'no-track'
+    ].includes(code)) return 409;
+    if (code === 'missing-mid') return 422;
+    if (code === 'invalid-mid' || code === 'invalid-index' || code === 'invalid-position' || code === 'invalid-id' || code === 'queue-index-invalid') return 400;
+    return 502;
+  }
+
+  function qqWebPlayErrorText(code, fallback) {
+    switch (code) {
+      case 'needs-user-gesture': return '首次播放尚未激活，所选歌曲未开始；请先在电脑专用 QQ 音乐窗口点一次播放，激活后回到手机重新选择歌曲';
+      case 'login-required': return '请先在电脑专用 QQ 音乐窗口登录；登录完成后会自动识别，手机无需重复登录';
+      case 'mode-not-changed': return '官网播放模式没有切换成功，请重试';
+      case 'seek-not-verified': return '官网进度条没有跳到指定位置，已恢复实际进度，请重试';
+      case 'invalid-position': return '播放进度位置不正确';
+      case 'queue-unavailable': return '官网队列尚未加载，请先在电脑官网播放器打开歌单';
+      case 'queue-index-invalid': return '队列位置不正确，请刷新队列后重试';
+      case 'account-playlists-unavailable': return '无法读取个人歌单，请确认电脑 QQ 音乐已登录后重试';
+      case 'playlist-unavailable': return '无法读取这个 QQ 歌单，请确认歌单可访问或稍后重试';
+      case 'playback-restricted': return '当前歌曲受版权或会员限制，无法播放';
+      case 'preview-only': return '当前歌曲仅可试听，未开始原曲播放';
+      case 'playback-error': return '官网播放器提示播放失败';
+      case 'media-error': return '当前歌曲媒体播放出错';
+      case 'ambiguous-media': return '页面存在多个媒体播放器，无法安全播放';
+      case 'player-not-running': return '专用有界面 QQ 播放器未运行，请重新运行 QQ 预览入口打开专用窗口后再试';
+      case 'player-profile-mismatch': return '电脑上的专用播放器使用了另一个浏览器配置目录';
+      case 'player-unauthorized': return '专用播放器本地认证失败，请重新启动电脑上的播放器';
+      case 'player-unreachable': return '专用有界面 QQ 播放器未响应，请重新启动电脑上的播放器';
+      case 'single-track-page': return '当前电脑播放器页面是单曲模式，请重新启动专用播放器后再试';
+      case 'queue-required':
+      case 'queue-empty': return '切歌需要公开歌单队列信息，请从公开歌单重新点播';
+      case 'song-not-in-queue': return '目标歌曲不在本次官网队列中';
+      case 'storage-unavailable':
+      case 'storage-write-failed': return '官网页面没有接受队列切换，未刷新页面，请重试或重新启动播放器';
+      case 'document-reloaded': return '切换歌曲时页面发生刷新，未保留原播放环境';
+      case 'document-changed':
+      case 'target-changed': return '页面文档或页面目标发生变化，已取消操作';
+      default: return fallback || '未能确认原曲开始播放';
+    }
+  }
+
+  async function waitOtherSourceSilent(source, opts = {}) {
+    if (!PLATFORM || typeof PLATFORM.waitForSourceSilent !== 'function') {
+      return { ok: true, skipped: true };
+    }
+    try {
+      const result = await PLATFORM.waitForSourceSilent(source, opts);
+      if (!result || result.ok !== true) {
+        return {
+          ok: false,
+          code: 'other-source-audible',
+          error: (result && result.error) || '前一音源暂停后仍有声音输出，已取消切换'
+        };
+      }
+      return result;
+    } catch (_) {
+      return { ok: false, code: 'other-source-audible', error: '无法确认前一音源已停止出声，已取消切换' };
+    }
+  }
+
+  async function pauseNeteaseForQQ() {
+    let st;
+    try {
+      st = await PLATFORM.neStatus();
+    } catch (_) {
+      return { ok: false, code: 'other-source-unavailable', error: '无法确认网易云播放状态，已取消切换' };
+    }
+    if (st && st.bridgeUnresponsive) {
+      return {
+        ok: false,
+        code: 'other-source-unresponsive',
+        error: 'Alger 桥接无响应，无法确认网易云是否在播放，已取消切换'
+      };
+    }
+    if (!st) return { ok: true, paused: false };
+    if (st.known === false && (st.running || st.unbridged)) {
+      return {
+        ok: false,
+        code: 'other-source-unverified',
+        error: '无法确认网易云是否在播放，请先在电脑上暂停网易云再切换'
+      };
+    }
+    if (!st.playing) return PLATFORM.chrome ? waitOtherSourceSilent('ne') : { ok: true, paused: false };
+    let paused;
+    try {
+      paused = await PLATFORM.neAct('pause');
+    } catch (_) {
+      return { ok: false, code: 'pause-other-source-failed', error: '无法暂停网易云播放，已取消切换' };
+    }
+    if (!paused || !paused.ok) {
+      return { ok: false, code: 'pause-other-source-failed', error: '无法暂停网易云播放，已取消切换' };
+    }
+    let after;
+    try {
+      after = await PLATFORM.neStatus();
+    } catch (_) {
+      return { ok: false, code: 'other-source-unverified', error: '无法确认网易云已暂停，已取消切换' };
+    }
+    if (after && after.playing) {
+      return { ok: false, code: 'pause-other-source-failed', error: '网易云仍在播放，已取消切换' };
+    }
+    if (PLATFORM.chrome && !after?.known) {
+      return { ok: false, code: 'other-source-unverified', error: '无法确认网易云已暂停，已取消切换' };
+    }
+    const quiet = await waitOtherSourceSilent('ne', { timeoutMs: 1200 });
+    if (!quiet.ok) return quiet;
+    return { ok: true, paused: true };
+  }
+
+  async function pauseQQForNetease() {
+    if (!qqWeb) return { ok: true, paused: false };
+    let result;
+    try {
+      result = await qqWeb.pauseIfPlaying();
+    } catch (_) {
+      return { ok: false, code: 'pause-other-source-failed', error: '无法暂停电脑 QQ 网页播放器，已取消切换' };
+    }
+    if (!result || !result.ok) {
+      return {
+        ok: false,
+        code: 'pause-other-source-failed',
+        error: '无法暂停电脑 QQ 网页播放器，已取消切换'
+      };
+    }
+    if (result.wasPlaying || PLATFORM.chrome) {
+      let rootPid = null;
+      try {
+        const diag = typeof qqWeb.diagnostics === 'function' ? qqWeb.diagnostics() : null;
+        rootPid = diag && (diag.hostPid || diag.pid) ? Number(diag.hostPid || diag.pid) : null;
+      } catch (_) {}
+      const quiet = await waitOtherSourceSilent('qq', { rootPid, timeoutMs: 1200 });
+      if (!quiet.ok) return quiet;
+    }
+    return { ok: true, paused: Boolean(result.wasPlaying) };
+  }
+
+  async function recoverChromeSwitch(target, previous) {
+    if (!PLATFORM.chrome) return;
+    const targetQuiet = target === 'qq' ? await pauseQQForNetease() : await pauseNeteaseForQQ();
+    if (!targetQuiet.ok || !previous?.paused) return;
+    if (target === 'qq') await PLATFORM.neAct('play');
+    else await qqWeb.act('play');
+  }
+
+  // ---------- 公开歌单（官方公开接口，无需登录） ----------
+  async function searchNetease(q) {
+    const u = `https://music.163.com/api/search/get/web?csrf_token=&s=${encodeURIComponent(q)}&type=1000&offset=0&total=true&limit=20`;
+    const d = await fetchJson(u, { Referer: 'https://music.163.com/' });
+    const list = (d && d.result && d.result.playlists) || [];
+    return list.map((p) => ({
+      id: String(p.id),
+      name: p.name,
+      count: p.trackCount || 0,
+      play: p.playCount || 0,
+      creator: (p.creator && p.creator.nickname) || '',
+      pic: p.coverImgUrl || ''
+    }));
+  }
+
+  async function searchQQOfficial(q) {
+    const u = `https://c.y.qq.com/soso/fcgi-bin/client_music_search_songlist?query=${encodeURIComponent(q)}&page_no=0&num_per_page=20&format=json&remoteplace=txt.yqq.playlist&flag_qc=0`;
+    const d = await fetchJson(u, { Referer: 'https://y.qq.com/portal/search.html' }, 8000);
+    const list = d && d.data && d.data.list;
+    if (!Array.isArray(list)) return [];
+    return list.map((p) => ({
       id: String(p.dissid),
       name: qqText(p.dissname),
       count: Number(p.song_count || 0),
       play: Number(p.listennum || 0),
       creator: qqText(p.creator && p.creator.name),
       pic: p.imgurl || ''
-    });
-  }
-  const kw = (q || '').trim().toLowerCase();
-  if (!kw) return out.slice(0, 20);
-  return out.filter(p => String(p.name).toLowerCase().includes(kw)).slice(0, 20);
-}
-
-async function searchQQ(q) {
-  const kw = (q || '').trim();
-  if (!kw) return searchQQCategory('');
-  const [official, category] = await Promise.all([
-    searchQQOfficial(kw).catch(() => []),
-    searchQQCategory(kw).catch(() => [])
-  ]);
-  // 官方公开搜索优先，分类页补充；只按歌单 id 去重，避免同名却被误合并。
-  const merged = [];
-  const seen = new Set();
-  for (const p of [...official, ...category]) {
-    const id = String(p.id || '');
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    merged.push(p);
-    if (merged.length >= 20) break;
-  }
-  return merged;
-}
-// ---------- HTTP ----------
-function json(res, obj, code = 200) {
-  const body = JSON.stringify(obj);
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-  res.end(body);
-}
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json; charset=utf-8' };
-
-function readBody(req) {
-  return new Promise(resolve => {
-    let b = '';
-    req.on('data', c => { b += c; if (b.length > 1e6) req.destroy(); });
-    req.on('end', () => { try { resolve(JSON.parse(b || '{}')); } catch { resolve({}); } });
-  });
-}
-
-let stateCache = { t: 0, data: null };
-let statePending = null;
-async function fullState(force) {
-  if (!force && Date.now() - stateCache.t < 3000) return stateCache.data;
-  if (statePending) return statePending;
-  statePending = (async () => {
-    try {
-      const [qq, ne] = await Promise.all([PLATFORM.qqStatus(), PLATFORM.neStatus()]);
-      const data = { qq, ne, at: Date.now() };
-      stateCache = { t: Date.now(), data };
-      return data;
-    } finally { statePending = null; }
-  })();
-  return statePending;
-}
-
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'local'}`);
-  const p = url.pathname;
-
-  // 静态文件
-  if (req.method === 'GET' && (p === '/' || p === '/index.html' || p === '/app.js' || p === '/share-link.js' || p === '/style.css' || p === '/manifest.json')) {
-    const f = p === '/' ? 'index.html' : p.slice(1);
-    const full = path.join(ROOT, 'public', f);
-    if (!full.startsWith(path.join(ROOT, 'public'))) { res.writeHead(403); return res.end(); }
-    fs.readFile(full, (e, buf) => {
-      if (e) { res.writeHead(404); return res.end('not found'); }
-      res.writeHead(200, { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
-      res.end(buf);
-    });
-    return;
-  }
-  if (!p.startsWith('/api/')) { res.writeHead(404); return res.end('not found'); }
-
-  // 配对
-  if (p === '/api/pair' && req.method === 'POST') {
-    const ip = (req.socket && req.socket.remoteAddress) || 'unknown';
-    if (pairBlocked(ip)) return json(res, { ok: false, error: '尝试次数过多，请稍后再试' }, 429);
-    const body = await readBody(req);
-    if (String(body.code || '') !== PAIR_CODE) {
-      pairFail(ip);
-      return json(res, { ok: false, error: '配对码不正确' }, 401);
-    }
-    pairFails.delete(ip);
-    const tok = crypto.randomBytes(16).toString('hex');
-    tokens.add(tok); saveTokens();
-    return json(res, { ok: true, token: tok });
+    }));
   }
 
-  const tok = req.headers['x-token'] || url.searchParams.get('token') || '';
-  if (!tokens.has(tok)) return json(res, { ok: false, error: '需要配对' }, 401);
-
-  try {
-    if (p === '/api/state') return json(res, await fullState(false));
-
-    if (p === '/api/seek' && req.method === 'POST') {
-      // 实测：QQ 的 SMTC 跳转调用返回成功，但位置不变；网易云没有时间线。不提供假成功。
-      return json(res, { ok: false, error: '不支持拖动进度：QQ 客户端不执行系统媒体跳转（实测返回成功但位置不变），网易云没有可读时间线。' }, 501);
-    }
-
-    if (p === '/api/caps') {
-      return json(res, { ok: true, ...(await PLATFORM.caps()) });
-    }
-
-    if (p === '/api/act' && req.method === 'POST') {
-      const b = await readBody(req);
-      const platform = b.platform === 'ne' ? 'ne' : 'qq';
-      const action = String(b.action || '');
-      const r = platform === 'qq' ? await PLATFORM.qqAct(action) : await PLATFORM.neAct(action);
-      stateCache.t = 0;
-      return json(res, r);
-    }
-
-    if (p === '/api/search') {
-      const platform = url.searchParams.get('platform') === 'ne' ? 'ne' : 'qq';
-      const q = url.searchParams.get('q') || '';
-      const list = platform === 'ne' ? await searchNetease(q) : await searchQQ(q);
-      return json(res, { ok: true, list, note: platform === 'qq' ? 'QQ 使用官方公开歌单搜索，并用“歌单分类”前 180 个补充、按 id 去重；公开搜索不保证收录全部公开歌单。' : '' });
-    }
-
-    if (p === '/api/playlist') {
-      const platform = url.searchParams.get('platform') === 'ne' ? 'ne' : 'qq';
-      const id = url.searchParams.get('id') || '';
-      try {
-        const pl = platform === 'ne'
-          ? await playlistNetease(id, { fetchJson })
-          : await playlistQQ(id, { fetchJson });
-        return json(res, { ok: true, playlist: pl });
-      } catch (e) {
-        if (e instanceof PlaylistError) {
-          return json(res, { ok: false, error: e.message, code: e.code }, e.status);
-        }
-        throw e;
+  async function searchQQCategory(q) {
+    const out = [];
+    for (let page = 0; page < 3; page++) {
+      const sin = page * 100;
+      const ein = sin + 99;
+      const u = `https://c.y.qq.com/splcloud/fcgi-bin/fcg_get_diss_by_tag.fcg?picmid=1&rnd=0.1&gtk=5381&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0&categoryId=10000000&sortId=5&sin=${sin}&ein=${ein}`;
+      const d = await fetchJson(u, { Referer: 'https://y.qq.com/' });
+      const list = (d && d.data && d.data.list) || [];
+      for (const p of list) {
+        out.push({
+          id: String(p.dissid),
+          name: qqText(p.dissname),
+          count: Number(p.song_count || 0),
+          play: Number(p.listennum || 0),
+          creator: qqText(p.creator && p.creator.name),
+          pic: p.imgurl || ''
+        });
       }
     }
+    const kw = (q || '').trim().toLowerCase();
+    if (!kw) return out.slice(0, 20);
+    return out.filter((p) => String(p.name).toLowerCase().includes(kw)).slice(0, 20);
+  }
 
-    if (p === '/api/play' && req.method === 'POST') {
-      const b = await readBody(req);
-      const platform = b.platform === 'ne' ? 'ne' : 'qq';
-      const id = String(b.id || '');
-      const r = await PLATFORM.playPlaylist(platform, id);
-      return json(res, r, r.ok ? 200 : (r.code || 501));
+  async function searchQQ(q) {
+    const kw = (q || '').trim();
+    if (!kw) return searchQQCategory('');
+    const [official, category] = await Promise.all([
+      searchQQOfficial(kw).catch(() => []),
+      searchQQCategory(kw).catch(() => [])
+    ]);
+    const merged = [];
+    const seen = new Set();
+    for (const p of [...official, ...category]) {
+      const id = String(p.id || '');
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      merged.push(p);
+      if (merged.length >= 20) break;
+    }
+    return merged;
+  }
+
+  async function searchTracks(platform, q) {
+    if (!q) return [];
+    if (platform === 'ne') {
+      const data = await fetchJson(`https://music.163.com/api/search/get/web?s=${encodeURIComponent(q)}&type=1&offset=0&limit=20`,
+        { Referer: 'https://music.163.com/' });
+      if (!Array.isArray(data?.result?.songs)) return [];
+      return data.result.songs.map(song => ({
+        id: String(song.id), name: song.name, artist: (song.artists || []).map(artist => artist.name).join(' / ')
+      })).filter(song => /^\d+$/.test(song.id) && song.name);
+    }
+    const query = {
+      comm: { ct: 19, cv: 1859, uin: 0 },
+      req_1: {
+        module: 'music.search.SearchCgiService', method: 'DoSearchForQQMusicDesktop',
+        param: { query: q, search_type: 0, page_num: 1, num_per_page: 20, grp: 1 }
+      }
+    };
+    let songs = null;
+    try {
+      const data = await fetchJson(`https://u.y.qq.com/cgi-bin/musicu.fcg?data=${encodeURIComponent(JSON.stringify(query))}`,
+        { Referer: 'https://y.qq.com/' });
+      songs = data?.req_1?.data?.body?.song?.list;
+    } catch (_) {}
+    if (!Array.isArray(songs) || !songs.length) {
+      // Official legacy search endpoint stays available when the desktop search module returns an empty list.
+      try {
+        const fallback = await fetchJson(
+          `https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&new_json=1&aggr=1&cr=1&lossless=0&p=1&n=20&w=${encodeURIComponent(q)}`,
+          { Referer: 'https://y.qq.com/' }
+        );
+        songs = fallback?.data?.song?.list;
+      } catch (_) {}
+    }
+    if (!Array.isArray(songs)) return [];
+    return songs.filter(song => isValidMid(song.mid)).map(song => ({
+      id: song.mid, name: qqText(song.name || song.title),
+      artist: (song.singer || []).map(artist => qqText(artist.name)).join(' / ')
+    }));
+  }
+
+  async function lookupQQTrack(mid) {
+    const query = {
+      detail: {
+        module: 'music.pf_song_detail_svr', method: 'get_song_detail_yqq',
+        param: { song_mid: mid }
+      }
+    };
+    const data = await fetchJson(`https://u.y.qq.com/cgi-bin/musicu.fcg?data=${encodeURIComponent(JSON.stringify(query))}`,
+      { Referer: 'https://y.qq.com/' });
+    const track = data?.detail?.data?.track_info;
+    return track?.mid === mid ? track : null;
+  }
+
+  // ---------- HTTP ----------
+  function json(res, obj, code = 200, { skipLeakCheck = false } = {}) {
+    if (!skipLeakCheck) {
+      const leak = findSensitiveLeak(obj);
+      if (leak) {
+        const blocked = JSON.stringify({
+          ok: false,
+          code: 'sanitization-blocked',
+          error: '响应包含受限敏感字段，已拦截'
+        });
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(blocked);
+        return;
+      }
+    }
+    const body = JSON.stringify(obj);
+    res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(body);
+  }
+
+  function readBody(req) {
+    return new Promise((resolve) => {
+      let b = '';
+      req.on('data', (c) => {
+        b += c;
+        if (b.length > 1e6) req.destroy();
+      });
+      req.on('end', () => {
+        try {
+          resolve(JSON.parse(b || '{}'));
+        } catch {
+          resolve({});
+        }
+      });
+    });
+  }
+
+  let stateCache = { t: 0, data: null };
+  let statePending = null;
+  let mediaOpQueue = Promise.resolve();
+  let lastSourcePlaying = { qq: false, ne: false };
+  function runMediaOp(fn) {
+    const p = mediaOpQueue.then(fn, fn);
+    mediaOpQueue = p.then(() => {}, () => {});
+    return p;
+  }
+  function currentStateTtlMs() {
+    const bridgedNow =
+      (typeof PLATFORM.isBridged === 'function' && PLATFORM.isBridged()) ||
+      Boolean(stateCache.data && stateCache.data.ne && stateCache.data.ne.bridged);
+    const qqWebActive = Boolean(
+      qqWeb && stateCache.data && stateCache.data.qq && stateCache.data.qq.web &&
+      stateCache.data.qq.running
+    );
+    return bridgedNow || qqWebActive ? bridgedStateTtlMs : defaultStateTtlMs;
+  }
+
+  async function readSourcePair() {
+    const qqPromise = qqWeb
+      ? qqWeb.status().catch(() => ({
+          ok: false,
+          web: true,
+          running: false,
+          known: false,
+          transport: false,
+          playing: false,
+          code: 'status-failed',
+          error: '读取 QQ 网页播放器状态失败'
+        }))
+      : PLATFORM.qqStatus();
+    const [qq, ne] = await Promise.all([qqPromise, PLATFORM.neStatus()]);
+    return { qq, ne };
+  }
+
+  function bothSourcesPlaying(pair) {
+    return Boolean(pair && pair.qq && pair.ne && pair.qq.playing === true && pair.ne.playing === true);
+  }
+
+  function neteaseUnverifiable(st) {
+    return Boolean(st && (st.bridgeUnresponsive || (st.known === false && (st.running || st.unbridged))));
+  }
+
+  async function reconcileSourcesLocked() {
+    let pair = await readSourcePair();
+    // QQ 刚开始播放，但网易云状态无法确认（桥接无响应等）：不能确认原音源已停时，
+    // 先暂停 QQ，保留原音源，避免实际仍在响的网易云与新开始的 QQ 双响。
+    if (pair && pair.qq && pair.qq.playing === true && neteaseUnverifiable(pair.ne)) {
+      if (lastSourcePlaying.qq !== true) {
+        try { await pauseQQForNetease(); } catch (_) {}
+        return await readSourcePair();
+      }
+      return pair;
+    }
+    if (!bothSourcesPlaying(pair)) return pair;
+    // 用户可能在官网窗口自然点播，绕过接口先暂停另一音源；状态读回发现两边同时播放时，
+    // 保留“新开始/最近使用”的一边：默认保留 QQ（自然首播），若网易云是刚在 QQ 播放后
+    // 外部开始的一边则保留网易云。若优先暂停失败，再尝试暂停另一边，宁可回到原音源也不双响。
+    const keepQq = !(lastSourcePlaying.qq === true && lastSourcePlaying.ne !== true);
+    const pauseOrder = keepQq
+      ? [pauseNeteaseForQQ, pauseQQForNetease]
+      : [pauseQQForNetease, pauseNeteaseForQQ];
+    for (let i = 0; i < pauseOrder.length; i++) {
+      let result = null;
+      try { result = await pauseOrder[i](); } catch (_) { result = { ok: false }; }
+      pair = await readSourcePair();
+      if (!bothSourcesPlaying(pair)) return pair;
+      // 已确认暂停成功后不再强制停掉另一边，避免状态短暂滞后导致两边都被停掉。
+      if (result && result.ok === true && i === 0) return pair;
+    }
+    return pair;
+  }
+
+  function needsSourceReconcile(pair) {
+    if (!pair || !pair.qq) return false;
+    if (bothSourcesPlaying(pair)) return true;
+    if (pair.qq.playing === true && neteaseUnverifiable(pair.ne) && lastSourcePlaying.qq !== true) return true;
+    return false;
+  }
+
+  async function fullState(force) {
+    const ttl = currentStateTtlMs();
+    if (!force && stateCache.data && Date.now() - stateCache.t < ttl) {
+      return stateCache.data;
+    }
+    if (statePending) return statePending;
+    statePending = (async () => {
+      try {
+        let pair = await readSourcePair();
+        if (needsSourceReconcile(pair)) {
+          pair = await runMediaOp(reconcileSourcesLocked);
+        }
+        const data = { qq: pair.qq, ne: pair.ne, at: Date.now() };
+        stateCache = { t: Date.now(), data };
+        lastSourcePlaying = {
+          qq: Boolean(data.qq && data.qq.playing === true),
+          ne: Boolean(data.ne && data.ne.playing === true)
+        };
+        return data;
+      } finally {
+        statePending = null;
+      }
+    })();
+    return statePending;
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, `http://${req.headers.host || 'local'}`);
+    const p = url.pathname;
+
+    // 静态文件
+    if (
+      req.method === 'GET' &&
+      (p === '/' || p === '/index.html' || p === '/app.js' || p === '/share-link.js' || p === '/style.css' || p === '/manifest.json')
+    ) {
+      const f = p === '/' ? 'index.html' : p.slice(1);
+      const full = path.join(publicRoot, f);
+      if (!full.startsWith(publicRoot)) {
+        res.writeHead(403);
+        return res.end();
+      }
+      fs.readFile(full, (e, buf) => {
+        if (e) {
+          res.writeHead(404);
+          return res.end('not found');
+        }
+        res.writeHead(200, {
+          'Content-Type': MIME[path.extname(full)] || 'application/octet-stream',
+          'Cache-Control': 'no-cache'
+        });
+        res.end(buf);
+      });
+      return;
+    }
+    if (!p.startsWith('/api/')) {
+      res.writeHead(404);
+      return res.end('not found');
     }
 
-    if (p === '/api/health') return json(res, { ok: true, version: VERSION, host: BIND_HOST, port: PORT, os: PLATFORM.id, platform: PLATFORM.label });
-    res.writeHead(404); res.end('not found');
-  } catch (e) {
-    json(res, { ok: false, error: String(e && e.message || e) }, 500);
-  }
-});
+    // 配对
+    if (p === '/api/pair' && req.method === 'POST') {
+      const ip = (req.socket && req.socket.remoteAddress) || 'unknown';
+      if (pairBlocked(ip)) return json(res, { ok: false, error: '尝试次数过多，请稍后再试' }, 429, { skipLeakCheck: true });
+      const body = await readBody(req);
+      if (String(body.code || '') !== PAIR_CODE) {
+        pairFail(ip);
+        return json(res, { ok: false, error: '配对码不正确' }, 401, { skipLeakCheck: true });
+      }
+      pairFails.delete(ip);
+      const tok = crypto.randomBytes(16).toString('hex');
+      tokens.add(tok);
+      saveTokens();
+      return json(res, { ok: true, token: tok }, 200, { skipLeakCheck: true });
+    }
 
-server.listen(PORT, BIND_HOST, () => {
-  console.log(`\n局域网音乐遥控已启动（${PLATFORM.label}，v${VERSION}）\n  电脑访问: http://${BIND_HOST}:${PORT}/\n  手机访问: http://${BIND_HOST}:${PORT}/  （同一 Wi-Fi）\n  配对码: ${PAIR_CODE}\n`);
-});
+    const tok = req.headers['x-token'] || url.searchParams.get('token') || '';
+    if (!tokens.has(tok)) return json(res, { ok: false, error: '需要配对' }, 401, { skipLeakCheck: true });
+
+    try {
+      if (p === '/api/state') {
+        const force = url.searchParams.get('force') === '1';
+        return json(res, await fullState(force));
+      }
+
+      if (p === '/api/reopen') {
+        if (req.method !== 'POST') {
+          return json(res, { ok: false, code: 'method-not-allowed', error: '重开操作只接受 POST 请求' }, 405);
+        }
+        if (!(PLATFORM && PLATFORM.chrome === true && typeof PLATFORM.reopenPlayer === 'function')) {
+          return json(res, { ok: false, code: 'unsupported', error: '当前播放器不支持从手机重开专用窗口' }, 501);
+        }
+        const fetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+        if (fetchSite && fetchSite !== 'same-origin') {
+          return json(res, { ok: false, code: 'cross-site-request', error: '已拒绝跨站重开请求' }, 403);
+        }
+        const originHeader = req.headers.origin;
+        if (originHeader !== undefined) {
+          let originOk = false;
+          try {
+            const parsed = new URL(String(originHeader));
+            // 本机服务只提供 HTTP 局域网页面；Origin 必须与请求 Host 同协议、同主机、同端口。
+            originOk = parsed.protocol === 'http:' &&
+              !parsed.username && !parsed.password &&
+              parsed.host.toLowerCase() === String(req.headers.host || '').toLowerCase();
+          } catch {}
+          if (!originOk) return json(res, { ok: false, code: 'cross-site-request', error: '已拒绝跨站重开请求' }, 403);
+        }
+        const contentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+        if (contentType !== 'application/json') {
+          return json(res, { ok: false, code: 'invalid-content-type', error: '重开请求需要 JSON 格式' }, 415);
+        }
+        const body = await readBody(req);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return json(res, { ok: false, code: 'invalid-request', error: '重开请求格式不正确' }, 400);
+        }
+        const keys = Object.keys(body);
+        if (keys.length !== 1 || keys[0] !== 'source') {
+          return json(res, { ok: false, code: 'invalid-request', error: '只允许指定要重开的音乐来源' }, 400);
+        }
+        const source = body.source;
+        if (source !== 'netease' && source !== 'qq') {
+          return json(res, { ok: false, code: 'invalid-source', error: '只允许重开网易云或 QQ 音乐专用窗口' }, 400);
+        }
+        const result = await PLATFORM.reopenPlayer(source);
+        stateCache.t = 0;
+        if (!result || result.ok !== true) {
+          const code = (result && result.code) || 'reopen-failed';
+          const status = code === 'closed' ? 503 : (code === 'profile-required' ? 409 : 502);
+          return json(res, {
+            ok: false,
+            source,
+            code,
+            error: (result && result.error) || '专用窗口重开失败，请稍后重试'
+          }, status);
+        }
+        return json(res, {
+          ok: true,
+          source,
+          reused: Boolean(result.reused),
+          opened: result.reused !== true
+        });
+      }
+
+      if (p === '/api/caps') {
+        const base = await PLATFORM.caps();
+        const reopenSupported = Boolean(PLATFORM && PLATFORM.chrome === true && typeof PLATFORM.reopenPlayer === 'function');
+        const reopen = { supported: reopenSupported, sources: reopenSupported ? ['netease', 'qq'] : [] };
+        if (!qqWeb) return json(res, { ok: true, ...base, reopen });
+        const web = await qqWeb.caps();
+        const ready = Boolean(web && web.ready && web.capabilities);
+        const visible = Boolean(web && web.playerMode === 'visible');
+        const qq = {
+          ...(base.qq || {}),
+          transport: false,
+          status: Boolean(ready),
+          timeline: Boolean(ready),
+          seek: Boolean(ready),
+          queue: Boolean(ready),
+          mode: Boolean(ready),
+          trackPlay: ready,
+          webPlayer: true,
+          webConfigured: ready,
+          requiresUserGesture: true,
+          playlistPlay: ready,
+          playlistOpen: ready,
+          accountPlaylists: ready,
+          login: (web && web.login) || 'unknown',
+          playViaAlger: false
+        };
+        const notes = {
+          ...(base.notes || {}),
+          qqWeb: ready
+            ? (visible
+              ? 'QQ 音乐专用有界面播放器已连接：登录由同一个专用浏览器配置保存，后续启动自动复用；未登录时手机页和电脑入口都会给出登录引导。首次播放若被浏览器拦截，请在电脑专用窗口手动点一次播放；之后手机可暂停、续播、切歌、拖进度、切模式和点队列。'
+              : 'QQ 音乐官网后台控制已启用：登录由专用浏览器配置保存；歌单选曲按官方歌曲标识交给电脑专用浏览器，状态与进度以实际读回为准，未确认播放不报成功。')
+            : (visible
+              ? 'QQ 音乐官网控制已开启，但电脑上的专用有界面播放器尚未运行：请重新运行 QQ 预览入口打开专用窗口；未就绪时不回落旧路径。'
+              : 'QQ 音乐官网后台控制已开启但配置未就绪：请检查专用浏览器目录与 Edge/Chrome 安装；未就绪时不回落旧路径。')
+        };
+        return json(res, { ok: true, ...base, qq, qqWeb: web, notes, reopen });
+      }
+
+      if (p === '/api/client' && req.method === 'POST') {
+        const b = await readBody(req);
+        const mode = String(b.neSource || b.mode || '');
+        const r = PLATFORM.setNeSource(mode);
+        stateCache.t = 0;
+        return json(res, r, r.ok ? 200 : mapUpstreamStatus(r, 400));
+      }
+
+      if (p === '/api/act' && req.method === 'POST') {
+        const b = await readBody(req);
+        const platform = b.platform === 'ne' ? 'ne' : 'qq';
+        const action = String(b.action || '');
+        const playbackAction = ['toggle', 'play', 'next', 'prev'].includes(action);
+        const modeAction = action === 'mode';
+        const execute = async () => {
+          let previous;
+          if (platform === 'qq' && qqWeb) {
+            if (playbackAction) {
+              const gate = typeof qqWeb.controlGate === 'function'
+                ? await qqWeb.controlGate()
+                : await qqWeb.preflight();
+              if (!gate.ok) {
+                stateCache.t = 0;
+                return json(res, {
+                  ok: false,
+                  action,
+                  code: gate.code,
+                  error: qqWebPlayErrorText(gate.code, gate.error)
+                }, qqWebErrorStatus(gate));
+              }
+              if (qqWeb.hasActiveTrack() && !(PLATFORM.chrome && action === 'toggle' && gate.state?.playing)) {
+                const other = await pauseNeteaseForQQ();
+                if (!other.ok) {
+                  stateCache.t = 0;
+                  return json(res, { ok: false, code: other.code, error: other.error }, 409);
+                }
+                previous = other;
+              }
+            }
+            const r = await qqWeb.act(action);
+            if (previous && !r?.ok) await recoverChromeSwitch('qq', previous);
+            stateCache.t = 0;
+            const status = r && r.ok ? 200 : r && r.status ? mapUpstreamStatus(r, 200) : 200;
+            return json(res, r, status);
+          }
+          if (platform === 'ne' && qqWeb && playbackAction) {
+            const gate = PLATFORM.nePlaybackGate ? await PLATFORM.nePlaybackGate(action) : { ok: true };
+            if (!gate.ok) return json(res, gate, mapUpstreamStatus(gate, 409));
+            if (!gate.pauses) {
+              const other = await pauseQQForNetease();
+              stateCache.t = 0;
+              if (!other.ok) return json(res, other, 409);
+              previous = other;
+            }
+          }
+          const r = platform === 'qq' ? await PLATFORM.qqAct(action) : await PLATFORM.neAct(action);
+          if (previous && !r?.ok) await recoverChromeSwitch('ne', previous);
+          stateCache.t = 0;
+          const status = r && r.ok ? 200 : r && r.status ? mapUpstreamStatus(r, 200) : 200;
+          return json(res, r, status);
+        };
+        if (qqWeb && ((platform === 'qq' && (playbackAction || modeAction)) || (platform === 'ne' && playbackAction))) {
+          await runMediaOp(execute);
+          return;
+        }
+        return execute();
+      }
+
+      if (p === '/api/seek' && req.method === 'POST') {
+        const b = await readBody(req);
+        const platform = b.platform === 'qq' ? 'qq' : 'ne';
+        if (platform === 'qq') {
+          if (!qqWeb) {
+            return json(
+              res,
+              { ok: false, code: 'unsupported', error: 'QQ 客户端不执行系统媒体跳转（实测返回成功但位置不变），不支持拖动进度。QQ 网页预览模式支持拖动进度。' },
+              501
+            );
+          }
+          const position = b.position;
+          if (typeof position !== 'number' || !Number.isFinite(position) || position < 0) {
+            return json(res, { ok: false, code: 'invalid-position', error: 'position 必须是非负有限数字' }, 400);
+          }
+          const r = await qqWeb.seek(position);
+          stateCache.t = 0;
+          return json(res, r, r && r.ok ? 200 : qqWebErrorStatus(r));
+        }
+        if (!PLATFORM.chrome && typeof PLATFORM.isBridged === 'function' && !PLATFORM.isBridged()) {
+          return json(res, { ok: false, code: 'not-bridged', error: '未开启 Alger 桥接，不支持拖动进度。' }, 501);
+        }
+        const position = b.position;
+        if (typeof position !== 'number' || !Number.isFinite(position) || position < 0) {
+          return json(res, { ok: false, code: 'invalid-position', error: 'position 必须是非负有限数字' }, 400);
+        }
+        const r = await PLATFORM.seek(platform, position);
+        if (r && r.ok) stateCache.t = 0;
+        return json(res, r, r && r.ok ? 200 : mapUpstreamStatus(r, 501));
+      }
+
+      if (p === '/api/queue' && req.method === 'GET') {
+        if (url.searchParams.get('platform') === 'qq') {
+          if (!qqWeb) {
+            return json(res, { ok: false, code: 'unsupported', error: 'QQ 播放队列需要在 QQ 预览模式中登录后使用' }, 501);
+          }
+          const r = await qqWeb.queue();
+          return json(res, r, r && r.ok ? 200 : qqWebErrorStatus(r));
+        }
+        const offset = url.searchParams.get('offset');
+        const limit = url.searchParams.get('limit');
+        const r = await PLATFORM.getQueue({
+          offset: offset !== null ? Number(offset) : undefined,
+          limit: limit !== null ? Number(limit) : undefined
+        });
+        return json(res, r, r && r.ok ? 200 : mapUpstreamStatus(r, 501));
+      }
+
+      if (p === '/api/queue' && req.method === 'POST') {
+        const b = await readBody(req);
+        const action = String(b.action || '');
+        if (!['play', 'add-next', 'remove'].includes(action)) {
+          return json(res, { ok: false, code: 'invalid-action', error: '队列 action 必须是 play、add-next 或 remove' }, 400);
+        }
+        if (b.platform === 'qq') {
+          if (!qqWeb) {
+            return json(res, { ok: false, code: 'unsupported', error: 'QQ 播放队列需要在 QQ 预览模式中登录后使用' }, 501);
+          }
+          if (action !== 'play') {
+            return json(res, { ok: false, code: 'unsupported', error: 'QQ 队列仅支持点播，暂不支持添加下一首或移出' }, 400);
+          }
+          const index = Number(b.index);
+          if (!Number.isInteger(index) || index < 0) {
+            return json(res, { ok: false, code: 'queue-index-invalid', error: '队列位置不正确' }, 400);
+          }
+          const gate = typeof qqWeb.selectionGate === 'function'
+            ? await qqWeb.selectionGate()
+            : (typeof qqWeb.controlGate === 'function' ? await qqWeb.controlGate() : await qqWeb.preflight());
+          if (!gate.ok) {
+            const firstPlay = gate.code === 'needs-user-gesture';
+            return json(res, {
+              ok: false,
+              action: 'queue-play',
+              selected: false,
+              playerRunning: gate.code !== 'player-not-running',
+              code: gate.code,
+              error: firstPlay
+                ? '首次播放尚未激活，所选歌曲未开始；请先在电脑专用 QQ 音乐窗口点一次播放，激活后回到手机重新选择歌曲'
+                : qqWebPlayErrorText(gate.code, gate.error),
+              requiresRetry: firstPlay,
+              ...(firstPlay ? { firstPlayPending: true } : {}),
+              ...(gate.state ? { state: gate.state } : {})
+            }, qqWebErrorStatus(gate));
+          }
+          await runMediaOp(async () => {
+            const other = await pauseNeteaseForQQ();
+            if (!other.ok) {
+              stateCache.t = 0;
+              return json(res, { ok: false, action: 'queue-play', selected: false, code: other.code, error: other.error }, 409);
+            }
+            const r = await qqWeb.queuePlay(index);
+            if (!r?.ok) await recoverChromeSwitch('qq', other);
+            stateCache.t = 0;
+            return json(res, r, r && r.ok ? 200 : qqWebErrorStatus(r));
+          });
+          return;
+        }
+        const execute = async () => {
+          let previous;
+          if (action === 'play' && qqWeb) {
+            const gate = PLATFORM.nePlaybackGate ? await PLATFORM.nePlaybackGate(action) : { ok: true };
+            if (!gate.ok) return json(res, gate, mapUpstreamStatus(gate, 409));
+            const other = await pauseQQForNetease();
+            stateCache.t = 0;
+            if (!other.ok) return json(res, other, 409);
+            previous = other;
+          }
+          const r = await PLATFORM.actQueue(action, b);
+          if (previous && !r?.ok) await recoverChromeSwitch('ne', previous);
+          if (r && r.ok) stateCache.t = 0;
+          return json(res, r, r && r.ok ? 200 : mapUpstreamStatus(r, 400));
+        };
+        if (action === 'play' && qqWeb) {
+          await runMediaOp(execute);
+          return;
+        }
+        return execute();
+      }
+
+      if (p === '/api/mine' && req.method === 'GET') {
+        const platform = url.searchParams.get('platform') === 'qq' ? 'qq' : 'ne';
+        if (platform === 'qq') {
+          if (!qqWeb) {
+            return json(res, { ok: false, code: 'unsupported', error: 'QQ 个人歌单需要在 QQ 预览模式中登录后使用；默认模式可在 QQ 页搜索公开歌单' }, 501);
+          }
+          const r = await qqWeb.accountPlaylists();
+          return json(res, r, r && r.ok ? 200 : qqWebErrorStatus(r));
+        }
+        const r = await PLATFORM.getMine('ne');
+        return json(res, r, r && r.ok ? 200 : mapUpstreamStatus(r, 501));
+      }
+
+      if (p === '/api/search') {
+        const platform = url.searchParams.get('platform') === 'ne' ? 'ne' : 'qq';
+        const q = url.searchParams.get('q') || '';
+        const [list, tracks] = await Promise.all([
+          platform === 'ne' ? searchNetease(q) : searchQQ(q),
+          PLATFORM.chrome ? searchTracks(platform, q).catch(() => null) : undefined
+        ]);
+        return json(res, {
+          ok: true,
+          list,
+          tracks,
+          note:
+            platform === 'qq'
+              ? 'QQ 使用官方公开歌单搜索，并用“歌单分类”前 180 个补充、按 id 去重；公开搜索不保证收录全部公开歌单。'
+              : ''
+        });
+      }
+
+      if (p === '/api/share' && req.method === 'POST') {
+        const b = await readBody(req);
+        try {
+          const link = await resolveShortLink(b.url, { fetch: fetchFn });
+          return json(res, { ok: true, platform: link.platform, id: link.id });
+        } catch (e) {
+          if (e instanceof ShortLinkError) {
+            return json(res, { ok: false, error: e.message, code: e.code }, e.status);
+          }
+          throw e;
+        }
+      }
+
+      if (p === '/api/playlist') {
+        const platform = url.searchParams.get('platform') === 'ne' ? 'ne' : 'qq';
+        const id = url.searchParams.get('id') || '';
+        const account = url.searchParams.get('account') === '1' || url.searchParams.get('account') === 'true';
+
+        if (platform === 'qq' && account) {
+          if (!qqWeb) {
+            return json(res, { ok: false, code: 'unsupported', error: 'QQ 个人歌单需要在 QQ 预览模式中登录后查看' }, 501);
+          }
+          const r = await qqWeb.accountPlaylist(id);
+          if (!r || !r.ok) {
+            return json(res, {
+              ok: false,
+              source: 'qq-web',
+              account: true,
+              code: (r && r.code) || 'playlist-unavailable',
+              error: (r && r.error) || '无法读取这个 QQ 歌单'
+            }, qqWebErrorStatus(r || {}));
+          }
+          return json(res, { ok: true, source: 'qq-web', account: true, playlist: r.playlist });
+        }
+
+        if (platform === 'ne') {
+          if (!/^[1-9]\d{0,18}$/.test(String(id))) {
+            return json(res, { ok: false, error: '歌单编号不合法', code: 'invalid-id' }, 400);
+          }
+          const bridgedPl = await PLATFORM.getPlaylist('ne', id, { account });
+          if (bridgedPl && bridgedPl.ok) {
+            const pl = bridgedPl.playlist || {};
+            const tracks = Array.isArray(bridgedPl.tracks) && (!PLATFORM.chrome || !Array.isArray(pl.songs))
+              ? bridgedPl.tracks : (Array.isArray(pl.songs) ? pl.songs : []);
+            return json(res, {
+              ok: true,
+              source: PLATFORM.chrome ? 'netease-web' : 'alger',
+              playlist: {
+                id: pl.id || String(id),
+                name: pl.name || '',
+                cover: pl.cover || '',
+                count: Number(pl.count ?? tracks.length),
+                creator: pl.creator || '',
+                songs: tracks.map((t) => ({
+                  id: t.id,
+                  trackKey: t.trackKey,
+                  name: t.name,
+                  artist: t.artist,
+                  album: t.album,
+                  dur: Number(t.dur ?? t.duration ?? 0),
+                  duration: Number(t.duration ?? t.dur ?? 0),
+                  cover: t.cover || '',
+                  source: t.source || 'netease'
+                }))
+              }
+            });
+          }
+          if (bridgedPl && !bridgedPl.fallbackToPublic) {
+            return json(res, bridgedPl, mapUpstreamStatus(bridgedPl, 404));
+          }
+        }
+
+        try {
+          const pl = platform === 'ne' ? await playlistNetease(id, { fetchJson }) : await playlistQQ(id, { fetchJson });
+          return json(res, { ok: true, playlist: pl });
+        } catch (e) {
+          if (e instanceof PlaylistError) {
+            return json(res, { ok: false, error: e.message, code: e.code }, e.status);
+          }
+          throw e;
+        }
+      }
+
+      if (p === '/api/play' && req.method === 'POST') {
+        const b = await readBody(req);
+        const platform = b.platform === 'ne' ? 'ne' : 'qq';
+        const id = String(b.id || '');
+        const index = b.index !== undefined ? Math.max(0, Math.trunc(Number(b.index) || 0)) : 0;
+        const account = b.account === true || b.account === 1 || b.account === '1';
+        const singleTrack = PLATFORM.chrome && b.kind === 'song';
+
+        const execute = async () => {
+        if (platform === 'qq' && qqWeb) {
+          let pl;
+          if (singleTrack) {
+            if (!isValidMid(id)) return json(res, { ok: false, code: 'invalid-mid', error: 'QQ 曲目编号不正确' }, 400);
+            const track = await lookupQQTrack(id);
+            if (!track) return json(res, { ok: false, code: 'track-unavailable', error: 'QQ 官网无法确认此曲目' }, 404);
+            pl = {
+              songs: [{ mid: track.mid, name: track.name, artist: (track.singer || []).map(artist => artist.name).join(' / '), dur: track.interval }],
+              rawSongs: [track]
+            };
+          } else if (account) {
+            const accountPl = await qqWeb.accountPlaylist(id);
+            if (!accountPl || !accountPl.ok) {
+              const code = accountPl && accountPl.code ? accountPl.code : 'playlist-unavailable';
+              return json(res, {
+                ok: false,
+                mode: 'play',
+                platform: 'qq',
+                source: 'qq-web',
+                account: true,
+                selected: false,
+                playing: false,
+                code,
+                error: qqWebPlayErrorText(code, (accountPl && accountPl.error) || '无法读取这个 QQ 个人歌单')
+              }, qqWebErrorStatus({ code }));
+            }
+            pl = accountPl.playlist;
+          } else {
+            try {
+              pl = await playlistQQ(id, { fetchJson });
+            } catch (e) {
+              if (e instanceof PlaylistError) {
+                return json(res, { ok: false, error: e.message, code: e.code }, e.status);
+              }
+              throw e;
+            }
+          }
+          const songs = Array.isArray(pl.songs) ? pl.songs : [];
+          if (songs.length === 0) {
+            return json(res, { ok: false, source: 'qq-web', code: 'empty-playlist', error: '歌单没有可播放曲目', matched: 0, total: 0, unmatchedCount: 0 }, 404);
+          }
+          const track = songs[index];
+          if (!track) {
+            return json(res, {
+              ok: false, mode: 'play', platform: 'qq', source: 'qq-web', selected: false, playing: false,
+              code: 'invalid-index', error: '歌曲序号超出歌单范围', index
+            }, 400);
+          }
+          if (!isValidMid(track.mid)) {
+            return json(res, {
+              ok: false, mode: 'play', platform: 'qq', source: 'qq-web', selected: false, playing: false,
+              code: 'missing-mid', error: '这首歌缺少官方歌曲标识，暂时不能交给电脑播放', index
+            }, 422);
+          }
+          const trackInfo = {
+            index,
+            mid: track.mid,
+            name: track.name || '',
+            artist: track.artist || '',
+            album: track.album || '',
+            dur: Number(track.dur || 0)
+          };
+          const officialPromptClick = typeof qqWeb.officialPromptClickEnabled === 'function' && qqWeb.officialPromptClickEnabled() === true;
+          const pre = typeof qqWeb.selectionGate === 'function'
+            ? await qqWeb.selectionGate({ officialPromptClick })
+            : (typeof qqWeb.controlGate === 'function' ? await qqWeb.controlGate() : await qqWeb.preflight());
+          if (!pre.ok) {
+            const firstPlay = pre.code === 'needs-user-gesture';
+            return json(res, {
+              ok: false, mode: 'play', platform: 'qq', source: 'qq-web', selected: false, playing: false,
+              verified: false, transport: false,
+              code: pre.code,
+              error: firstPlay
+                ? '首次播放尚未激活，所选歌曲未开始；请先在电脑专用 QQ 音乐窗口点一次播放，激活后回到手机重新选择歌曲'
+                : qqWebPlayErrorText(pre.code, pre.error),
+              requiresRetry: firstPlay,
+              ...(firstPlay ? { firstPlayPending: true } : {}),
+              track: trackInfo,
+              ...(pre.state ? { state: pre.state } : {})
+            }, qqWebErrorStatus(pre));
+          }
+          const other = await pauseNeteaseForQQ();
+          if (!other.ok) {
+            stateCache.t = 0;
+            return json(res, {
+              ok: false, mode: 'play', platform: 'qq', source: 'qq-web', selected: false, playing: false,
+              code: other.code, error: other.error, track: trackInfo
+            }, 409);
+          }
+          const selectContext = {};
+          if (officialPromptClick) selectContext.officialPromptClick = true;
+          if (Array.isArray(pl.rawSongs)) {
+            try {
+              const built = buildQQPlayerQueue(pl.rawSongs, track.mid);
+              if (built && Array.isArray(built.queue)) selectContext.queue = built.queue;
+            } catch (_) {}
+          }
+          let selected;
+          try {
+            selected = await qqWeb.select(track.mid, selectContext);
+          } finally {
+            stateCache.t = 0;
+          }
+          if (!selected || !selected.ok || selected.mid !== track.mid) {
+            await recoverChromeSwitch('qq', other);
+            const code = selected && selected.code ? selected.code : (!selected || !selected.ok ? 'select-failed' : 'track-mismatch');
+            const error = qqWebPlayErrorText(code, (selected && selected.error) || '未能定位到指定歌曲');
+            return json(res, {
+              ok: false, mode: 'play', platform: 'qq', source: 'qq-web',
+              selected: Boolean(selected && selected.selected), playing: false, verified: false, transport: false,
+              code, error, index, mid: track.mid, track: trackInfo, state: selected
+            }, qqWebErrorStatus({ code }));
+          }
+          if (selected.code && !(officialPromptClick && selected.code === 'needs-user-gesture' && selected.selected === true && selected.mid === track.mid)) {
+            await recoverChromeSwitch('qq', other);
+            const code = selected.code;
+            const error = qqWebPlayErrorText(code, selected.error);
+            return json(res, {
+              ok: false, mode: 'play', platform: 'qq', source: 'qq-web',
+              selected: true, playing: false, verified: false, transport: false,
+              code, error,
+              title: selected.title || track.name,
+              artist: selected.artist || track.artist,
+              album: selected.album || track.album,
+              mid: selected.mid || track.mid,
+              index,
+              position: selected.position,
+              duration: selected.duration,
+              status: selected.status,
+              track: trackInfo,
+              state: selected
+            }, qqWebErrorStatus({ code }));
+          }
+          let played;
+          try {
+            const actContext = officialPromptClick
+              ? { officialPromptClick: true, expectedMid: track.mid, originalQueue: Array.isArray(selectContext.queue) ? selectContext.queue : null }
+              : {};
+            played = await qqWeb.act('play', actContext);
+          } finally {
+            stateCache.t = 0;
+          }
+          const playingOk = Boolean(played && played.ok && played.playing === true && played.verified === true);
+          if (!playingOk) {
+            await recoverChromeSwitch('qq', other);
+            const code = played && played.code ? played.code : 'playback-not-verified';
+            const error = qqWebPlayErrorText(code, (played && played.error) || '未能确认原曲开始播放');
+            return json(res, {
+              ok: false, mode: 'play', platform: 'qq', source: 'qq-web',
+              selected: Boolean(played && played.selected !== false && played.mid === track.mid),
+              playing: false, verified: false, transport: false,
+              code, error,
+              title: (played && played.title) || selected.title || track.name,
+              artist: (played && played.artist) || selected.artist || track.artist,
+              album: (played && played.album) || selected.album || track.album,
+              mid: (played && played.mid) || selected.mid || track.mid,
+              index,
+              position: played && played.position,
+              duration: (played && played.duration) || selected.duration,
+              status: (played && played.status) || selected.status,
+              track: trackInfo,
+              state: played
+            }, qqWebErrorStatus({ code }));
+          }
+          return json(res, {
+            ok: true, mode: 'play', platform: 'qq', source: 'qq-web',
+            selected: true, playing: true, verified: true,
+            title: played.title || selected.title || track.name,
+            artist: played.artist || selected.artist || track.artist,
+            album: played.album || selected.album || track.album,
+            mid: played.mid || selected.mid || track.mid,
+            index,
+            position: played.position,
+            duration: played.duration,
+            status: played.status || 'Playing',
+            transport: Boolean(played.transport),
+            notice: played.notice || null,
+            track: trackInfo,
+            state: played
+          }, 200);
+        }
+
+        if (platform === 'qq') {
+          const isBridgedNow = typeof PLATFORM.isBridged === 'function' && PLATFORM.isBridged();
+          if (!isBridgedNow) {
+            const r = await PLATFORM.playPlaylist('qq', id, { index });
+            return json(res, r, r.ok ? 200 : mapUpstreamStatus(r, 501));
+          }
+
+          let pl;
+          try {
+            pl = await playlistQQ(id, { fetchJson });
+          } catch (e) {
+            if (e instanceof PlaylistError) {
+              return json(res, { ok: false, error: e.message, code: e.code }, e.status);
+            }
+            throw e;
+          }
+
+          const tracks = (pl.songs || []).map((s) => ({
+            name: s.name,
+            artist: s.artist,
+            album: s.album,
+            dur: Number(s.dur || 0)
+          }));
+          if (tracks.length === 0) {
+            return json(res, { ok: false, code: 'empty-playlist', error: '歌单没有可播放曲目', matched: 0, total: 0, unmatchedCount: 0 }, 404);
+          }
+
+          const r = await PLATFORM.playPlaylist('qq', id, { tracks, index });
+          if (r && r.ok) stateCache.t = 0;
+          return json(res, r, r && r.ok ? 200 : mapUpstreamStatus(r, 501));
+        }
+
+        let previous;
+        if (qqWeb) {
+          const gate = PLATFORM.nePlaybackGate ? await PLATFORM.nePlaybackGate('play') : { ok: true };
+          if (!gate.ok) return json(res, gate, mapUpstreamStatus(gate, 409));
+          const other = await pauseQQForNetease();
+          stateCache.t = 0;
+          if (!other.ok) return json(res, other, 409);
+          previous = other;
+        }
+        let r;
+        try {
+          r = singleTrack
+            ? { ...await PLATFORM.playTrack(id), mode: 'play', source: 'netease-web' }
+            : await PLATFORM.playPlaylist(platform, id, { index: PLATFORM.chrome && b.index === undefined ? undefined : index, account });
+        } catch (error) {
+          if (previous) await recoverChromeSwitch('ne', previous);
+          if (error instanceof PlaylistError) return json(res, { ok: false, code: error.code, error: error.message }, error.status);
+          throw error;
+        }
+        if (previous && !r?.ok) await recoverChromeSwitch('ne', previous);
+        if (r && r.ok) stateCache.t = 0;
+        return json(res, r, r && r.ok ? 200 : mapUpstreamStatus(r, 501));
+        };
+        if (qqWeb) {
+          await runMediaOp(execute);
+          return;
+        }
+        return execute();
+      }
+
+      if ((p === '/api/import' || p === '/api/playlist/import') && req.method === 'POST') {
+        if (PLATFORM.chrome) return json(res, { ok: false, error: '请在 QQ 音乐中播放 QQ 歌单' }, 404);
+        const b = await readBody(req);
+        const platform = b.platform ? String(b.platform) : 'qq';
+        if (platform !== 'qq') {
+          return json(res, { ok: false, code: 'unsupported-platform', error: '仅支持将 QQ 公开歌单导入到网易云' }, 400);
+        }
+        if (typeof PLATFORM.isBridged === 'function' && !PLATFORM.isBridged()) {
+          return json(res, { ok: false, code: 'not-bridged', error: '未开启 Alger 桥接，无法导入歌单到网易云' }, 501);
+        }
+
+        let pl;
+        try {
+          pl = await playlistQQ(String(b.id || ''), { fetchJson });
+        } catch (e) {
+          if (e instanceof PlaylistError) {
+            return json(res, { ok: false, error: e.message, code: e.code }, e.status);
+          }
+          throw e;
+        }
+
+        const tracks = (pl.songs || []).map((s) => ({
+          name: s.name,
+          artist: s.artist,
+          album: s.album
+        }));
+        const playlistName =
+          typeof b.playlistName === 'string' && b.playlistName.trim() ? b.playlistName.trim() : pl.name;
+        const r = await PLATFORM.importPlaylist({
+          tracks,
+          playlistName,
+          importStarPlaylist: Boolean(b.importStarPlaylist)
+        });
+        if (!r || !r.ok) {
+          return json(res, r || { ok: false, error: '导入失败' }, mapUpstreamStatus(r, 502));
+        }
+        return json(res, {
+          ok: true,
+          taskId: r.taskId,
+          status: r.status || 'pending',
+          playlistName,
+          total: tracks.length
+        });
+      }
+
+      if ((p === '/api/import' || p === '/api/playlist/import') && req.method === 'GET') {
+        if (PLATFORM.chrome) return json(res, { ok: false, error: '请在 QQ 音乐中播放 QQ 歌单' }, 404);
+        const taskId = url.searchParams.get('taskId') || '';
+        const r = await PLATFORM.getImportStatus(taskId);
+        return json(res, r, r && r.ok ? 200 : mapUpstreamStatus(r, 501));
+      }
+
+      if (p === '/api/health') {
+        return json(res, {
+          ok: true,
+          version: VERSION,
+          host: bindHost,
+          port,
+          os: PLATFORM.id,
+          platform: PLATFORM.label,
+          bridged: typeof PLATFORM.isBridged === 'function' ? PLATFORM.isBridged() : false
+        });
+      }
+
+      res.writeHead(404);
+      res.end('not found');
+    } catch (e) {
+      json(res, { ok: false, error: String((e && e.message) || e) }, 500);
+    }
+  });
+
+  let sourceWatchTimer = null;
+  let sourceWatchBusy = false;
+  let sourceWatchClosed = false;
+
+  function startSourceWatch() {
+    if (!qqWeb || sourceWatchTimer || sourceWatchClosed || options.sourceWatch === false) return;
+    if (!(qqWeb.mode === 'visible' || options.sourceWatch === true)) return;
+    const intervalMs = Number.isFinite(Number(options.sourceWatchIntervalMs))
+      ? Math.max(250, Number(options.sourceWatchIntervalMs))
+      : 1000;
+    sourceWatchTimer = setInterval(async () => {
+      if (sourceWatchBusy || sourceWatchClosed) return;
+      sourceWatchBusy = true;
+      try {
+        await fullState(true);
+      } catch (_) {} finally {
+        sourceWatchBusy = false;
+      }
+    }, intervalMs);
+    if (sourceWatchTimer.unref) sourceWatchTimer.unref();
+  }
+
+  function start() {
+    return new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, bindHost, () => {
+        server.removeListener('error', reject);
+        startSourceWatch();
+        const addr = server.address();
+        const actualPort = addr && typeof addr === 'object' ? addr.port : port;
+        resolve({ host: bindHost, port: actualPort, pairCode: PAIR_CODE, server });
+      });
+    });
+  }
+
+  async function close() {
+    sourceWatchClosed = true;
+    if (sourceWatchTimer) {
+      clearInterval(sourceWatchTimer);
+      sourceWatchTimer = null;
+    }
+    await new Promise((resolve) => {
+      if (!server.listening) {
+        resolve();
+        return;
+      }
+      server.close(() => resolve());
+    });
+    if (qqWeb && typeof qqWeb.close === 'function') {
+      try {
+        await qqWeb.close();
+      } catch (_) {}
+    }
+  }
+
+  return {
+    server,
+    platform: PLATFORM,
+    qqWeb,
+    pairCode: PAIR_CODE,
+    start,
+    close
+  };
+}
+
+if (require.main === module) {
+  const port = Number(process.env.PORT || 8787);
+  const app = createServer({ port });
+  app.start().then(({ host, port: boundPort, pairCode }) => {
+    console.log(
+      `\n局域网音乐遥控已启动（${app.platform.label}，v${VERSION}）\n  电脑访问: http://${host}:${boundPort}/\n  手机访问: http://${host}:${boundPort}/  （同一 Wi-Fi）\n  配对码: ${pairCode}\n`
+    );
+    if (app.qqWeb) console.log('  QQ 网页后台控制: 已开启（项目专用浏览器，默认关闭）\n');
+    console.log('提示：电脑和手机需连同一个 Wi-Fi；首次手机连不上可用管理员运行 allow-firewall.cmd。');
+    console.log('提示：默认启动不启用 QQ 预览；想试用 QQ 音乐网页预览请双击 start-qq-preview.cmd。');
+  }).catch((error) => {
+    if (error && error.code === 'EADDRINUSE') {
+      console.error(`启动失败：端口 ${port} 已被占用，可能是已有服务仍在运行。\n本程序不会关闭或干扰现有服务；请先关闭占用该端口的服务窗口再重新启动。\n想试用 QQ 预览请双击 start-qq-preview.cmd；恢复默认请先退出原预览。`);
+    } else {
+      console.error(`服务启动失败：${(error && error.message) || error}`);
+    }
+    // 启动失败时没有可监听的服务，但 stdin 的退出指令监听仍会保持事件循环；
+    // 必须直接结束进程，批处理外壳才能继续显示“按任意键关闭”并返回失败退出码。
+    process.exit(1);
+  });
+  const shutdown = () => {
+    app.close().finally(() => process.exit(0));
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+  if (process.stdin && !process.stdin.destroyed) {
+    try {
+      process.stdin.setEncoding('utf8');
+      let buf = '';
+      process.stdin.on('data', (chunk) => {
+        buf += chunk;
+        let idx;
+        while ((idx = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, idx).trim().toLowerCase();
+          buf = buf.slice(idx + 1);
+          if (line === 'q' || line === 'quit' || line === 'exit') shutdown();
+        }
+      });
+      process.stdin.on('error', () => {});
+    } catch {}
+  }
+}
+
+module.exports = {
+  createServer,
+  lanIPv4
+};

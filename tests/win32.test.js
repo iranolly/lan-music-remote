@@ -9,9 +9,9 @@ const NE_SESSION = {
   position: 0, duration: 0, seekable: false
 };
 
-function harness(handler) {
+function harness(handler, win32Options = {}) {
   const calls = [];
-  const state = { windows: [], audio: [] };
+  const state = { windows: [], audio: [], pids: [] };
   const run = async (cmd, args) => {
     calls.push({ cmd, args });
     if (/powershell\.exe$/i.test(cmd)) {
@@ -22,9 +22,14 @@ function harness(handler) {
     }
     if (args[0] === 'windows') return { stdout: JSON.stringify(state.windows), stderr: '' };
     if (args[0] === 'audio') return { stdout: JSON.stringify(state.audio), stderr: '' };
+    if (args[0] === 'pids') {
+      const root = Number(args[1]);
+      const list = Array.isArray(state.pids) && state.pids.length ? state.pids : [];
+      return { stdout: JSON.stringify(list.includes(root) ? list : [root, ...list.filter((x) => Number(x) !== root)]), stderr: '' };
+    }
     return { stdout: '', stderr: '' };
   };
-  return { platform: createWin32({ root: 'D:/fake', serial: fn => fn(), run }), calls, state };
+  return { platform: createWin32({ root: 'D:/fake', serial: fn => fn(), run, ...win32Options }), calls, state };
 }
 
 function smtcFilters(calls) {
@@ -106,4 +111,55 @@ test('Windows：无会话且无窗口时报告未运行，不伪造控制', asyn
   assert.equal(s.transport, false);
   const r = await h.platform.neAct('toggle');
   assert.equal(r.ok, false);
+});
+
+
+test('Windows：暂停后等待目标进程树实际输出静音，忽略其它进程的音频会话', async () => {
+  const h = harness(() => NO_SESSION);
+  h.state.pids = [10, 11, 12];
+  h.state.audio = [
+    { pid: 999, state: 1, peak: 0.5 },
+    { pid: 12, state: 1, peak: 0 }
+  ];
+  const r = await h.platform.waitForSourceSilent('qq', {
+    rootPid: 10, minSettleMs: 0, intervalMs: 10, timeoutMs: 200
+  });
+  assert.equal(r.ok, true);
+  assert.equal(r.silent, true);
+  assert.equal(r.rootPid, 10);
+  assert.equal(r.peak, 0);
+  assert.ok(h.calls.some((c) => c.args[0] === 'pids' && c.args[1] === '10'));
+  assert.equal(h.calls.filter((c) => c.args[0] === 'audio').length >= 2, true);
+});
+
+test('Windows：暂停后目标进程仍有可听输出时报告 audio-not-silent，不放行切换', async () => {
+  const h = harness(() => NO_SESSION);
+  h.state.pids = [10, 11, 12];
+  h.state.audio = [{ pid: 12, state: 1, peak: 0.153 }];
+  const r = await h.platform.waitForSourceSilent('qq', {
+    rootPid: 10, minSettleMs: 0, intervalMs: 10, timeoutMs: 40
+  });
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'audio-not-silent');
+  assert.equal(r.peak, 0.153);
+  assert.match(r.error, /仍有声音输出/);
+});
+
+test('Windows：无法定位 QQ 进程时拒绝声称已静音', async () => {
+  const h = harness(() => NO_SESSION);
+  const r = await h.platform.waitForSourceSilent('qq', {});
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'audio-unverified');
+  assert.equal(h.calls.length, 0);
+});
+
+test('Windows：网易云默认用桥接发现里的进程作为静音验证根进程', async () => {
+  const h = harness(() => NO_SESSION, { alger: { discover: () => ({ pid: 10, port: 1, secret: 'x' }) } });
+  h.state.pids = [10, 11, 12];
+  h.state.audio = [{ pid: 12, state: 1, peak: 0 }, { pid: 999, state: 1, peak: 0.4 }];
+  const r = await h.platform.waitForSourceSilent('ne', { minSettleMs: 0, intervalMs: 10, timeoutMs: 120 });
+  assert.equal(r.ok, true);
+  assert.equal(r.source, 'ne');
+  assert.equal(r.rootPid, 10);
+  assert.ok(h.calls.some((c) => c.args[0] === 'pids' && c.args[1] === '10'));
 });

@@ -6,7 +6,7 @@ const path = require('path');
 const manifest = require('../packaging/windows-files.json');
 
 const FORBIDDEN = [
-  '.pair-code', '.tokens.json', 'server.pid', 'nul',
+  '.pair-code', '.tokens.json', '.lan-remote-bridge.json', 'server.pid', 'nul',
   'tests', 'android', 'release', 'tmp', 'node_modules', '.playwright-mcp'
 ];
 

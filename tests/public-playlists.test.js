@@ -1,8 +1,9 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { parseOfficialShareLink } = require('../public/share-link');
+const { parseOfficialShareLink, parseOfficialShortLink } = require('../public/share-link');
 const { PlaylistError, playlistNetease, playlistQQ } = require('../server/playlist');
+const { ShortLinkError, resolveShortLink } = require('../server/short-link');
 
 function mockFetch(handler) {
   const calls = [];
@@ -56,10 +57,82 @@ test('分享链接：任意地址、非官方格式、歧义编号一律拒绝',
     'https://y.qq.com/n/ryqq/playlist/7091034030#x',
     'https://y.qq.com/n/ryqq/playlist/7091034030?id=1',
     'https://y.qq.com/n/ryqq/playlist/7091034030/extra',
-    'https://163cn.tv/abcd',
     'https://music.163.com:444/playlist?id=8303896102'
   ];
   for (const url of rejected) assert.equal(parseOfficialShareLink(url), null, url);
+});
+
+test('官方短链：只识别明确的主机和路径，HTTP 只升级为 HTTPS', () => {
+  const cases = [
+    ['https://163cn.tv/4JGIGal', { platform: 'ne', url: 'https://163cn.tv/4JGIGal' }],
+    ['http://163cn.tv/4JGIGal?x=1', { platform: 'ne', url: 'https://163cn.tv/4JGIGal' }],
+    ['https://c6.y.qq.com/base/fcgi-bin/u?__=Klaxbc6Bz4vF',
+      { platform: 'qq', url: 'https://c6.y.qq.com/base/fcgi-bin/u?__=Klaxbc6Bz4vF' }],
+    ['https://c6.y.qq.com/base/fcgi-bin/u?__=Klaxbc6Bz4vF&from=singlemessage',
+      { platform: 'qq', url: 'https://c6.y.qq.com/base/fcgi-bin/u?__=Klaxbc6Bz4vF' }]
+  ];
+  for (const [url, expected] of cases) assert.deepEqual(parseOfficialShortLink(url), expected, url);
+
+  const rejected = [
+    'https://163cn.tv/', 'https://163cn.tv/abc/def', 'https://163cn.tv/abc#x',
+    'https://163cn.tv/abc:444', 'https://evil.example/abc',
+    'https://c6.y.qq.com/base/fcgi-bin/x?__=abc',
+    'https://c6.y.qq.com/base/fcgi-bin/u',
+    'https://c6.y.qq.com/base/fcgi-bin/u?__=abc&__=def',
+    'https://c6.y.qq.com.evil.example/base/fcgi-bin/u?__=abc'
+  ];
+  for (const url of rejected) assert.equal(parseOfficialShortLink(url), null, url);
+  assert.equal(parseOfficialShortLink('8303896102'), null);
+});
+
+test('官方短链：只手动跟随官方跳转，目标必须是公开歌单路径', async () => {
+  const calls = [];
+  const fetchFn = async (url, opt) => {
+    calls.push({ url, opt });
+    if (url === 'https://163cn.tv/4JGIGal') {
+      return { status: 302, headers: { get: name => name.toLowerCase() === 'location'
+        ? 'https://music.163.com/m/playlist?app_version=9.4.85&id=3893496&userid=3040883&dlt=0846&creatorId=3040883' : null } };
+    }
+    throw new Error('unexpected fetch ' + url);
+  };
+  assert.deepEqual(await resolveShortLink('https://163cn.tv/4JGIGal', { fetch: fetchFn }), { platform: 'ne', id: '3893496' });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].opt.redirect, 'manual');
+
+  const qqCalls = [];
+  const qqFetch = async (url, opt) => {
+    qqCalls.push({ url, opt });
+    if (url === 'https://c6.y.qq.com/base/fcgi-bin/u?__=Klaxbc6Bz4vF') {
+      return { status: 302, headers: { get: name => name.toLowerCase() === 'location'
+        ? 'https://i.y.qq.com/n2/m/share/details/taoge.html?ADTAG=pc_v17&channelId=10036163&id=9415338764&openinqqmusic=1' : null } };
+    }
+    throw new Error('unexpected fetch ' + url);
+  };
+  assert.deepEqual(await resolveShortLink('https://c6.y.qq.com/base/fcgi-bin/u?__=Klaxbc6Bz4vF', { fetch: qqFetch }), { platform: 'qq', id: '9415338764' });
+  assert.equal(qqCalls.length, 1);
+});
+
+test('官方短链：非官方跳转、非歌单目标、HTTP 跳转和非法短链都拒绝', async () => {
+  const base = 'https://163cn.tv/4JGIGal';
+  async function reject(location, status = 302) {
+    let calls = 0;
+    const fetchFn = async () => {
+      calls++;
+      return { status, headers: { get: name => name.toLowerCase() === 'location' ? location : null } };
+    };
+    await assert.rejects(() => resolveShortLink(base, { fetch: fetchFn }), e => e instanceof ShortLinkError);
+    assert.equal(calls, 1, location || String(status));
+  }
+  await reject('https://evil.example/playlist?id=1');
+  await reject('https://music.163.com/song?id=1');
+  await reject('http://music.163.com/playlist?id=1');
+  await reject('https://y.qq.com/n/ryqq/playlist/1');
+  await reject(null);
+  await reject('https://music.163.com/playlist?id=1', 200);
+
+  let calls = 0;
+  await assert.rejects(() => resolveShortLink('https://evil.example/abc', { fetch: async () => { calls++; } }), e => e instanceof ShortLinkError && e.status === 400);
+  assert.equal(calls, 0);
 });
 
 test('网易云：公开详情取完整曲目并保持顺序', async () => {
@@ -127,8 +200,8 @@ test('QQ：公开详情取完整曲目；隐藏 dir_show 2 拒绝且无备用查
     req_1: { code: 0, data: {
       dirinfo: { id: 7091034030, title: 'Public sample', host_nick: 'creator', songnum: 2, dir_show: 1 },
       songlist: [
-        { name: 'First', singer: [{ name: 'A' }], album: { name: 'AA' }, interval: 100 },
-        { name: 'Second', singer: [{ name: 'B' }], album: { name: 'AB' }, interval: 200 }
+        { name: 'First', singer: [{ name: 'A' }], album: { name: 'AA' }, interval: 100, mid: '002cZQWJ4cEjkr' },
+        { name: 'Second', singer: [{ name: 'B' }], album: { name: 'AB' }, interval: 200, mid: 'bad!' }
       ]
     } }
   };
@@ -136,6 +209,7 @@ test('QQ：公开详情取完整曲目；隐藏 dir_show 2 拒绝且无备用查
   const p = await playlistQQ('7091034030', { fetchJson: h.fetchJson });
   assert.equal(p.count, 2);
   assert.deepEqual(p.songs.map(s => s.name), ['First', 'Second']);
+  assert.deepEqual(p.songs.map(s => s.mid), ['002cZQWJ4cEjkr', '']);
   assert.equal(h.calls.length, 1);
   assert.ok(h.calls[0].url.startsWith('https://u.y.qq.com/'));
 

@@ -1,0 +1,623 @@
+'use strict';
+
+const { setTimeout: delay } = require('node:timers/promises');
+const { normalizeId } = require('../playlist');
+const { sanitizeCoverUrl } = require('../../alger-bridge/sanitize');
+
+function normalizeMineCover(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  let resolved;
+  try {
+    const parsed = new URL(trimmed, 'https://music.163.com/');
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    resolved = parsed.href;
+  } catch {
+    return '';
+  }
+  return sanitizeCoverUrl(resolved);
+}
+
+function normalizeMineLists(lists) {
+  if (!lists || typeof lists !== 'object') return lists;
+  const normalize = items => (Array.isArray(items)
+    ? items.map(item => (item && typeof item === 'object' ? { ...item, cover: normalizeMineCover(item.cover) } : item))
+    : items);
+  return { ...lists, created: normalize(lists.created), subscribed: normalize(lists.subscribed) };
+}
+
+// Run in the official top-level document. Return only music and playback fields.
+function pageOperation(operation, input) {
+  if (location.origin !== 'https://music.163.com') return null;
+  const bar = document.querySelector('.m-playbar');
+  if (!bar) return null;
+  if (!window.__lmrAutoplay) {
+    const observation = window.__lmrAutoplay = { blocked: 0, attempted: 0 };
+    const playMedia = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function (...args) {
+      observation.attempted++;
+      const result = Reflect.apply(playMedia, this, args);
+      result?.catch(error => { if (error?.name === 'NotAllowedError') observation.blocked++; });
+      return result;
+    };
+  }
+  const frame = document.querySelector('#g_iframe');
+  // 播放队列面板展开后，列表行也带 data-action="play"；播放栏控件只从队列面板之外找。
+  const control = action => {
+    if (typeof bar.querySelectorAll === 'function') {
+      const outside = [...bar.querySelectorAll(`[data-action="${action}"]`)]
+        .find(el => !(el.closest && el.closest('#g_playlist')));
+      if (outside) return outside;
+    }
+    const fallback = bar.querySelector(`[data-action="${action}"]`);
+    return fallback && !(fallback.closest && fallback.closest('#g_playlist')) ? fallback : null;
+  };
+  const text = el => String(el?.textContent || '').trim().slice(0, 200);
+  const idOf = el => el?.getAttribute('href')?.match(/\/song\?id=(\d+)/)?.[1] || '';
+  const time = value => value.split(':').reduce((total, part) => total * 60 + Number(part), 0) || 0;
+  const volumeBar = bar.querySelector('.m-vol .vbg');
+  const volumeFill = volumeBar?.querySelector('.curr');
+  const activeTrack = bar.querySelector('.words a[href*="/song?id="]');
+  const play = control('pause') || control('play') || bar.querySelector('.btns .ply, .btns .pas');
+  const mode = control('mode');
+  const top = document.querySelector('.m-tophead');
+  const loggedIn = top?.querySelector('[data-action="logout"], a[href*="/user/home"], .head img') ? true
+    : /登录/.test(text(top)) ? false : null;
+  const position = text(bar.querySelector('.time')).split('/').map(part => time(part.trim()));
+  const dialogs = [...document.querySelectorAll('.z-show, .m-layer')].filter(el => el.getClientRects().length);
+  const tips = [...document.querySelectorAll('.m-playbar .tip, .m-tip')].filter(el => el.getClientRects().length);
+  const restricted = [...dialogs, ...tips].some(el => /版权|暂无音源|无法播放|VIP专享|会员专享|无音源/.test(text(el)));
+  const autoplayBlocked = dialogs.some(el => /无法自动播放|请手动播放|请点击播放/.test(text(el)));
+  const preview = dialogs.some(el => /试听/.test(text(el))) ||
+    /试听/.test(text(bar.querySelector('.words')));
+  const activated = Boolean(navigator.userActivation?.hasBeenActive);
+  const playIntent = Boolean(play && (play.classList.contains('pas') || play.dataset.action === 'pause'));
+  // A rejected programmatic play can still flip the playbar button to the pause icon.
+  // Without a real user gesture that optimistic state must not be reported as playing.
+  const playbackBlocked = window.__lmrAutoplay.blocked > 0 && !activated;
+  const playing = playIntent && !playbackBlocked;
+
+  if (operation === 'status') {
+    const fill = volumeFill?.style.height || '';
+    const volume = volumeBar?.clientHeight && fill
+      ? Math.max(0, Math.min(1, parseFloat(fill) / (fill.endsWith('%') ? 100 : volumeBar.clientHeight))) : null;
+    return {
+      known: Boolean(play), loggedIn, id: idOf(activeTrack), title: text(activeTrack),
+      artist: text(bar.querySelector('.words .by')), playing, playIntent, restricted, preview, autoplayBlocked, playbackBlocked,
+      autoplayBlocks: window.__lmrAutoplay.blocked, autoplayAttempts: window.__lmrAutoplay.attempted,
+      position: position[0] || 0, duration: position[1] || 0,
+      playMode: mode?.classList.contains('icn-loop') ? 0
+        : mode?.classList.contains('icn-shuffle') ? 2
+        : mode?.classList.contains('icn-one') ? 1 : null,
+      volume, activated,
+      focused: document.hasFocus()
+    };
+  }
+
+  if (operation === 'act') {
+    if (input === 'pause' && !playing || input === 'play' && playing) return true;
+    const button = input === 'play' || input === 'pause' ? play : control(input);
+    if (!button) return false;
+    button.click();
+    return true;
+  }
+
+  if (operation === 'browse') {
+    if (!frame) return false;
+    if (location.hash !== '#/' + input) location.hash = '#/' + input;
+    return true;
+  }
+
+  if (operation === 'play-item') {
+    try {
+      if (frame.contentWindow.location.origin !== location.origin ||
+          frame.contentWindow.location.pathname !== '/' + input.kind ||
+          new URLSearchParams(frame.contentWindow.location.search).get('id') !== input.id) return false;
+      if (!frame.contentDocument || frame.contentDocument.readyState !== 'complete') return false;
+      const button = frame.contentDocument.querySelector(
+        `[data-res-action="play"][data-res-id="${input.id}"][data-res-type="${input.kind === 'song' ? '18' : '13'}"]`
+      );
+      if (!button) return false;
+      button.click();
+      return true;
+    } catch { return false; }
+  }
+
+  if (operation === 'play-button') {
+    // 只定位所选目标自己的官方“播放”按钮，返回页面内坐标供 CDP 定向输入；
+    // 这里不改页面状态，不点击旧当前曲或通用播放键。
+    try {
+      if (location.origin !== 'https://music.163.com') return { ok: false, code: 'wrong-origin' };
+      if (document.visibilityState && document.visibilityState !== 'visible') return { ok: false, code: 'page-hidden' };
+      const win = frame?.contentWindow;
+      const doc = frame?.contentDocument;
+      if (!frame || !win || !doc) return { ok: false, code: 'frame-missing' };
+      if (win.location.origin !== location.origin) return { ok: false, code: 'wrong-frame-origin' };
+      if (win.location.pathname !== '/' + input.kind ||
+          new URLSearchParams(win.location.search).get('id') !== input.id) return { ok: false, code: 'frame-not-ready' };
+      if (doc.readyState !== 'complete') return { ok: false, code: 'frame-not-ready' };
+      const button = doc.querySelector(
+        `[data-res-action="play"][data-res-id="${input.id}"][data-res-type="${input.kind === 'song' ? '18' : '13'}"]`
+      );
+      if (!button) return { ok: false, code: 'button-missing' };
+      const label = String(button.getAttribute('title') || '') + ' ' + text(button);
+      if (!/播放/.test(label) || /暂停/.test(label)) return { ok: false, code: 'button-not-play' };
+      const rect = button.getBoundingClientRect();
+      const frameRect = frame.getBoundingClientRect();
+      const vw = win.innerWidth || doc.documentElement?.clientWidth || 0;
+      const vh = win.innerHeight || doc.documentElement?.clientHeight || 0;
+      if (!(rect.width > 0 && rect.height > 0 && frameRect.width > 0 && frameRect.height > 0)) {
+        return { ok: false, code: 'button-offscreen' };
+      }
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      if (!(cx > 0 && cy > 0 && cx < vw && cy < vh)) return { ok: false, code: 'button-offscreen' };
+      const style = win.getComputedStyle(button);
+      if (style.visibility === 'hidden' || style.display === 'none' || style.pointerEvents === 'none') {
+        return { ok: false, code: 'button-obscured' };
+      }
+      const hit = doc.elementFromPoint(cx, cy);
+      const hitButton = hit && hit.closest ? hit.closest('[data-res-action="play"]') : null;
+      if (!(hit && (hit === button || button.contains(hit)) && (!hitButton || hitButton === button))) {
+        return { ok: false, code: 'button-obscured' };
+      }
+      const x = frameRect.left + (frame.clientLeft || 0) + cx;
+      const y = frameRect.top + (frame.clientTop || 0) + cy;
+      const topVw = window.innerWidth || document.documentElement?.clientWidth || 0;
+      const topVh = window.innerHeight || document.documentElement?.clientHeight || 0;
+      if (!(x > 0 && y > 0 && x < topVw && y < topVh)) return { ok: false, code: 'button-offscreen' };
+      const topHit = document.elementFromPoint(x, y);
+      if (!(topHit === frame || (topHit && frame.contains && frame.contains(topHit)))) {
+        return { ok: false, code: 'button-obscured' };
+      }
+      return {
+        ok: true, x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100,
+        buttonId: String(button.dataset.resId || ''), buttonType: String(button.dataset.resType || ''),
+        buttonText: text(button), framePath: win.location.pathname,
+        frameId: new URLSearchParams(win.location.search).get('id') || '',
+        barActiveId: idOf(activeTrack)
+      };
+    } catch { return { ok: false, code: 'button-probe-failed' }; }
+  }
+
+  if (operation === 'seek' || operation === 'volume') {
+    const box = operation === 'seek' ? bar.querySelector('.m-pbar .barbg') : volumeBar;
+    const rect = box?.getBoundingClientRect();
+    if (!rect?.width || !rect?.height) return false;
+    // These events stay inside the official document. They never target the OS.
+    const x = operation === 'seek' ? rect.x + rect.width * input : rect.x + rect.width / 2;
+    const y = operation === 'volume' ? rect.bottom - rect.height * input : rect.y + rect.height / 2;
+    for (const type of ['mousedown', 'mouseup', 'click']) {
+      box.dispatchEvent(new MouseEvent(type, {
+        bubbles: true, cancelable: true, clientX: x, clientY: y, buttons: type === 'mousedown' ? 1 : 0
+      }));
+    }
+    return true;
+  }
+
+  if (operation === 'queue' || operation === 'queue-play') {
+    if (!document.getElementById('g_playlist')) control('panel')?.click();
+    const rows = [...document.querySelectorAll('#g_playlist li[data-action="play"][data-id]')];
+    if (operation === 'queue-play') {
+      const row = rows.find(candidate => candidate.dataset.id === input);
+      if (!row) return false;
+      row.click();
+      return true;
+    }
+    return {
+      total: rows.length, currentIndex: rows.findIndex(row => row.classList.contains('z-sel')),
+      list: rows.slice(0, 1000).map(row => ({
+        id: row.dataset.id, name: text(row.querySelector('.col-2')), artist: text(row.querySelector('.col-4')),
+        duration: time(text(row.querySelector('.col-5')))
+      }))
+    };
+  }
+
+  if (operation === 'mine') {
+    try {
+      const content = frame.contentDocument;
+      const created = [];
+      const subscribed = [];
+      const seen = new Set();
+      const coverOf = el => {
+        const img = el.querySelector('img');
+        if (!img) return '';
+        for (const attr of ['src', 'data-src']) {
+          const raw = img.getAttribute(attr);
+          if (typeof raw !== 'string') continue;
+          const value = raw.trim();
+          if (value && !/^data:/i.test(value)) return value;
+        }
+        return '';
+      };
+      for (const item of content.querySelectorAll('.n-minelst li')) {
+        const link = item.querySelector('a[href*="playlist?id="], a[data-id]');
+        const id = link?.getAttribute('href')?.match(/playlist\?id=(\d+)/)?.[1] ||
+          item.dataset.resId || item.dataset.id || link?.dataset.id || item.dataset.matcher?.match(/^playlist-(\d+)$/)?.[1];
+        const name = text(item.querySelector('.name')) || text(link);
+        if (!/^\d+$/.test(id || '') || !name || seen.has(id)) continue;
+        seen.add(id);
+        const group = item.closest('.n-minelst')?.querySelector('h2, h3, .f-ff1');
+        const count = Number(text(item.querySelector('.s-fc4')).match(/\d+/)?.[0] || 0);
+        (/收藏/.test(text(group)) ? subscribed : created).push({ id, name, count, cover: coverOf(item), account: true });
+      }
+      const hasItems = Boolean(content.querySelector('.n-minelst li'));
+      return content.querySelector('.n-minelst') && (!hasItems || seen.size) ? { created, subscribed } : null;
+    } catch { return null; }
+  }
+
+  if (operation === 'playlist') {
+    return fetch('/api/v6/playlist/detail?id=' + encodeURIComponent(input) + '&n=1000', {
+      signal: AbortSignal.timeout(6000)
+    }).then(response => response.json()).then(result => {
+      const list = result?.playlist;
+      if (result?.code !== 200 || String(list?.id) !== input || !Array.isArray(list?.trackIds) ||
+          !Number.isInteger(list.trackCount) || list.trackIds.length !== list.trackCount) return null;
+      const songs = new Map((list.tracks || []).map(song => [String(song.id), song]));
+      const ids = list.trackIds.map(song => String(song.id));
+      if (ids.some(id => !/^\d+$/.test(id)) || ids.length > 10000) return null;
+      return { id: input, name: String(list.name || '').slice(0, 200), count: list.trackCount,
+        songs: ids.map(id => {
+          const song = songs.get(id);
+          return song ? {
+            id, name: song.name, artist: (song.ar || []).map(artist => artist.name).join(' / '),
+            album: song.al?.name || '', dur: Math.round((song.dt || 0) / 1000)
+          } : { id };
+        }) };
+    }).catch(() => null);
+  }
+
+  if (operation === 'favorite-add') {
+    const entry = document.querySelector(`.m-favgd li[data-id="${input}"]:not(.dis)`);
+    if (!entry) return false;
+    entry.click();
+    return true;
+  }
+
+  if (operation === 'favorite-remove') {
+    try {
+      const content = frame.contentDocument;
+      const row = content.querySelector(`.n-minelst li.z-selected[data-matcher="playlist-${input.list}"]`);
+      if (!row) return false;
+      const remove = content.querySelector(`[data-res-action="delete"][data-res-id="${input.song}"]`);
+      if (!remove) return false;
+      remove.click();
+      return true;
+    } catch { return false; }
+  }
+  return null;
+}
+
+function fail(code, error, status = 409, state = {}) {
+  return { ...state, ok: false, code, error, status };
+}
+
+function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirstPlayClick = false } = {}) {
+  let likedTracks = null;
+  async function page(operation, input) {
+    const session = getSession();
+    if (!session?.isAlive()) return null;
+    return session.evaluate(
+      `(${pageOperation.toString()})(${JSON.stringify(operation)}, ${JSON.stringify(input)})`,
+      { awaitPromise: operation === 'playlist' }
+    );
+  }
+
+  async function status() {
+    try {
+      const raw = await page('status');
+      if (raw?.known) {
+        const loginRequired = raw.loggedIn === false;
+        const needsGesture = !loginRequired && !raw.playing && Boolean(raw.autoplayBlocked || raw.playbackBlocked);
+        return {
+          ...raw, running: true, web: true, client: 'netease-web', ok: !loginRequired,
+          favorite: likedTracks && raw.id ? likedTracks.has(raw.id) : null,
+          loginRequired, transport: !loginRequired && Boolean(raw.id),
+          seekable: raw.duration > 0 && !raw.preview, firstPlayRequired: needsGesture,
+          code: loginRequired ? 'login-required' : needsGesture ? 'needs-user-gesture' : null,
+          error: loginRequired ? '请在电脑专用 Chrome 的网易云音乐窗口扫码登录'
+            : needsGesture ? 'Chrome 拦截了自动播放，请在电脑网易云音乐窗口点一次播放，再回手机重试' : null,
+          status: raw.playing ? 'Playing' : (needsGesture ? 'Blocked' : (raw.id ? 'Paused' : 'Stopped'))
+        };
+      }
+    } catch {}
+    return fail('player-not-running', '请打开电脑上的网易云音乐专用 Chrome 窗口', 503, {
+      running: Boolean(getSession()?.isAlive()), known: false, playing: false, web: true
+    });
+  }
+
+  async function waitFor(read, matches, timeout = verifyMs) {
+    const end = Date.now() + timeout;
+    let value;
+    do {
+      value = await read();
+      if (matches(value)) return value;
+      await delay(pollMs);
+    } while (Date.now() < end);
+    return null;
+  }
+
+  function playbackGate(state) {
+    if (!state.ok) return state;
+    return state.loggedIn === true ? { ok: true }
+      : fail('login-state-pending', '网易云音乐正在确认登录状态，请稍后重试', 503, state);
+  }
+
+  async function verifyPlayback(expectedId, before, blocks, changed = false) {
+    let previous;
+    const observed = await waitFor(status, state => {
+      if (state.restricted || state.preview || state.loginRequired || state.autoplayBlocked || state.code === 'needs-user-gesture') return true;
+      const match = state.playing && state.id && (!expectedId || state.id === expectedId) &&
+        (!changed || before.id !== state.id);
+      const advanced = match && previous?.id === state.id && state.position > previous.position;
+      previous = match ? state : null;
+      return advanced;
+    });
+    if (observed?.loginRequired) return observed;
+    if (observed?.restricted) return fail('playback-restricted', '网易云音乐提示当前曲目受限', 409, observed);
+    if (observed?.preview) return fail('preview-only', '网易云音乐提示当前曲目仅可试听', 409, observed);
+    const after = observed || await status();
+    if (after.code === 'needs-user-gesture' || after.autoplayBlocked || after.playbackBlocked ||
+        (!observed && (after.autoplayBlocks > before.autoplayBlocks ||
+          (getSession()?.info?.().autoplayBlocks ?? 0) > (blocks ?? 0)))) {
+      return fail('needs-user-gesture', 'Chrome 拦截了自动播放，请在电脑网易云音乐窗口点一次播放，再回手机重试', 409,
+        { ...after, playing: false, playIntent: false, transport: false, status: 'Blocked' });
+    }
+    return observed ? { ...observed, verified: true, selected: true }
+      : fail('playback-not-verified', '未能确认网易云原曲持续播放', 409, after || before);
+  }
+
+  async function act(action) {
+    const before = await status();
+    const requested = action === 'toggle' ? (before.playing ? 'pause' : 'play') : action;
+    if (!before.known) return before;
+    if (requested === 'pause') {
+      if (!before.playing) return { ...before, ok: true };
+      await page('act', 'pause');
+      const paused = await waitFor(status, state => state.known && !state.playing);
+      return paused ? { ...paused, ok: true } : fail('pause-not-verified', '未能确认网易云音乐已暂停');
+    }
+    const gate = ['play', 'next', 'prev'].includes(requested) ? playbackGate(before) : before;
+    if (!gate.ok) return gate;
+    if (requested === 'volumeUp' || requested === 'volumeDown') {
+      const baseVolume = Number.isFinite(before.volume) ? before.volume : 1;
+      const volume = Math.max(0, Math.min(1, baseVolume + (requested === 'volumeUp' ? 0.1 : -0.1)));
+      let coord = volume;
+      let previousVolume = before.volume;
+      let last = before;
+      const points = [];
+      for (let attempt = 0; attempt < 5; attempt++) {
+        if (!await page('volume', coord)) return fail('volume-not-verified', '网易云音乐未确认音量已改变', 409, last);
+        let current = last;
+        const settleEnd = Date.now() + 900;
+        do {
+          await delay(120);
+          current = await status();
+          if (current.volume !== null && (previousVolume === null || Math.abs(current.volume - previousVolume) > 0.0005)) break;
+        } while (Date.now() < settleEnd);
+        last = current;
+        if (current.volume === null) return fail('volume-not-verified', '网易云音乐未确认音量已改变', 409, current);
+        points.push({ c: coord, v: current.volume });
+        if (Math.abs(current.volume - volume) <= 0.009) return { ...current, ok: true, verified: true };
+        previousVolume = current.volume;
+        let next;
+        if (points.length >= 2) {
+          const a = points[points.length - 2];
+          const b = points[points.length - 1];
+          const dc = b.c - a.c;
+          const dv = b.v - a.v;
+          if (Math.abs(dc) > 0.0001 && Math.abs(dv) > 0.01) next = b.c + (volume - b.v) / (dv / dc);
+        }
+        if (!Number.isFinite(next)) next = coord + (volume - current.volume);
+        next = Math.max(0, Math.min(1, next));
+        if (Math.abs(next - coord) < 0.004) next = Math.max(0, Math.min(1, coord + (volume > current.volume ? 0.02 : -0.02)));
+        coord = next;
+      }
+      if (last.volume !== null && Math.abs(last.volume - volume) <= 0.02) return { ...last, ok: true };
+      return fail('volume-not-verified', '网易云音乐未确认音量已改变', 409, last);
+    }
+    if (requested === 'mode') {
+      await page('act', 'mode');
+      const changed = await waitFor(status, state => state.playMode !== null && state.playMode !== before.playMode, 1500);
+      return changed || fail('mode-not-changed', '网易云音乐未确认播放模式已改变');
+    }
+    if (requested === 'favorite') return browse(() => favorite(before));
+    if (!['play', 'next', 'prev'].includes(requested)) return fail('unsupported', '网易云网页未提供可确认的此项操作', 501);
+    const blocks = getSession()?.info().autoplayBlocks;
+    if (!await page('act', requested)) return fail('control-unavailable', '网易云音乐播放控件不可用');
+    return verifyPlayback(requested === 'play' ? before.id : '', before, blocks, requested !== 'play');
+  }
+
+  async function clickFirstPlay(kind, id, before, blocks, blocked) {
+    if (!allowFirstPlayClick || !blocked || blocked.code !== 'needs-user-gesture' || blocked.loginRequired || blocked.activated === true) {
+      return blocked;
+    }
+    const session = getSession();
+    if (!session || !session.isAlive() || typeof session.clickAt !== 'function') return blocked;
+    const current = await status();
+    if (!current.ok) return current.loginRequired ? fail('login-required', current.error || '请在电脑专用 Chrome 的网易云音乐窗口扫码登录', 409, current) : current;
+    if (current.playing || current.activated === true || current.restricted || current.preview) return blocked;
+    if (kind === 'song' && current.id !== id) return blocked;
+    const probe = await page('play-button', { kind, id });
+    if (!probe || probe.ok !== true || probe.buttonId !== id) return blocked;
+    const clickMeta = { officialPlayClick: true, clickCount: 1 };
+    try {
+      await session.clickAt(probe.x, probe.y);
+    } catch (error) {
+      const code = error && error.code;
+      if (code === 'input-click-disabled') return blocked;
+      if (code === 'browser-disconnected' || code === 'page-closed') {
+        return fail('browser-disconnected', '电脑上的网易云专用窗口已断开，请重开窗口后重试', 503, {
+          ...current, ...clickMeta, officialPlayClick: false, clickCount: 0
+        });
+      }
+      return fail('needs-user-gesture', '自动点击官网播放按钮超时或失败，请在电脑网易云音乐窗口点一次播放', 409, {
+        ...current, playing: false, playIntent: false, transport: false, status: 'Blocked',
+        ...clickMeta, officialPlayClick: false, clickCount: 0
+      });
+    }
+    const expectedId = kind === 'song' ? id : '';
+    const deadline = Date.now() + verifyMs;
+    let previous = null;
+    let last = current;
+    while (Date.now() < deadline) {
+      await delay(150);
+      const state = await status();
+      last = state;
+      if (!state || !state.ok) {
+        if (state && state.loginRequired) {
+          return fail('login-required', state.error || '请在电脑专用 Chrome 的网易云音乐窗口扫码登录', 409, { ...state, ...clickMeta });
+        }
+        return fail('player-not-running', (state && state.error) || '电脑上的网易云专用窗口已断开，请重开窗口后重试', 503, { ...(state || {}), ...clickMeta });
+      }
+      if (state.loginRequired) {
+        return fail('login-required', state.error || '请在电脑专用 Chrome 的网易云音乐窗口扫码登录', 409, { ...state, ...clickMeta });
+      }
+      if (state.restricted) return fail('playback-restricted', '网易云音乐提示当前曲目受限', 409, { ...state, ...clickMeta });
+      if (state.preview) return fail('preview-only', '网易云音乐提示当前曲目仅可试听', 409, { ...state, ...clickMeta });
+      if (expectedId && state.id && state.id !== expectedId) {
+        try { await page('act', 'pause'); } catch {}
+        return fail('first-play-track-mismatch', '官网自动播放了与所选目标不一致的曲目，已立即停止', 409, {
+          ...state, playing: false, playIntent: false, transport: false, ...clickMeta
+        });
+      }
+      const match = state.playing && state.id && (!expectedId || state.id === expectedId);
+      if (match) {
+        if (previous && previous.id === state.id && state.position > previous.position) {
+          return { ...state, verified: true, selected: true, ...clickMeta };
+        }
+        previous = state;
+      } else {
+        previous = null;
+      }
+    }
+    if (last && (last.code === 'needs-user-gesture' || last.autoplayBlocked || last.playbackBlocked)) {
+      return fail('needs-user-gesture', '自动点击官网播放按钮后仍未开始播放，请在电脑网易云音乐窗口点一次播放', 409, {
+        ...last, playing: false, playIntent: false, transport: false, status: 'Blocked', ...clickMeta
+      });
+    }
+    return fail('playback-not-verified', '自动点击官网播放按钮后未能确认原曲持续播放', 409, {
+      ...(last || before), playing: false, transport: false, ...clickMeta
+    });
+  }
+
+  async function playItem(kind, rawId) {
+    const id = normalizeId(rawId);
+    if (!id) return fail('invalid-id', '网易云音乐编号不正确', 400);
+    const before = await status();
+    const gate = playbackGate(before);
+    if (!gate.ok) return gate;
+    if (!await page('browse', `${kind}?id=${id}`)) return fail('page-not-ready', '网易云音乐内容页不可用');
+    const blocks = getSession()?.info().autoplayBlocks;
+    let clicked = false;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const ready = await waitFor(async () => Boolean(await page('play-item', { kind, id })), Boolean, attempt === 0 ? 7000 : 1200);
+      if (!ready) { await delay(350); continue; }
+      clicked = true;
+      await delay(220);
+      // The detail page can render its play button before its click handler is ready.
+      // Treat a click as effective only once the playbar/observer reacts; otherwise retry the same button.
+      const reacted = await waitFor(status, state =>
+        state.code === 'needs-user-gesture' || state.autoplayBlocked || state.playing ||
+        (state.id === id && before.id !== id) ||
+        (state.autoplayAttempts ?? 0) > (before.autoplayAttempts ?? 0), 1000);
+      if (reacted) break;
+      await delay(300);
+    }
+    if (!clicked) return fail('playback-restricted', '网易云官网未提供该内容的播放入口');
+    const verified = await verifyPlayback(kind === 'song' ? id : '', before, blocks);
+    return clickFirstPlay(kind, id, before, blocks, verified);
+  }
+
+  async function queue() {
+    const state = await status();
+    if (!state.ok) return state;
+    const result = await page('queue');
+    return result ? { ok: true, ...result } : fail('queue-unavailable', '网易云播放队列不可用');
+  }
+
+  async function queuePlay(index) {
+    const before = await status();
+    const gate = playbackGate(before);
+    if (!gate.ok) return gate;
+    const result = await queue();
+    const track = result.list?.[index];
+    if (!track) return fail('queue-index-invalid', '队列位置不正确，请刷新后重试', 400);
+    const blocks = getSession()?.info().autoplayBlocks;
+    if (!await page('queue-play', track.id)) return fail('queue-unavailable', '网易云队列已经改变，请刷新后重试');
+    return verifyPlayback(track.id, before, blocks);
+  }
+
+  async function seek(platform, position) {
+    const before = await status();
+    if (!before.ok) return before;
+    if (!before.seekable) return fail('seek-unavailable', before.preview ? '试听片段无法拖动' : '当前歌曲无法拖动进度');
+    const target = Math.max(0, Math.min(before.duration, position));
+    if (!await page('seek', target / before.duration)) return fail('seek-unavailable', '网易云进度控件不可用');
+    const changed = await waitFor(status, state => state.id === before.id && Math.abs(state.position - target) <= 2, 1500);
+    return changed || fail('seek-not-verified', '网易云音乐未确认进度已跳转');
+  }
+
+  async function mine() {
+    const state = await waitFor(status, result => !result.running || result.loggedIn !== null);
+    if (!state) return fail('login-state-pending', '网易云音乐正在确认登录状态，请稍后重试', 503);
+    if (!state.ok) return state;
+    const existing = await page('mine');
+    if (existing) return { ok: true, ...normalizeMineLists(existing) };
+    await page('browse', 'my/');
+    const lists = await waitFor(() => page('mine'), Boolean);
+    return lists ? { ok: true, ...normalizeMineLists(lists) } : fail('account-playlists-unavailable', '网易云官网没有返回个人歌单，请确认登录状态');
+  }
+
+  async function playlist(rawId) {
+    const id = normalizeId(rawId);
+    if (!id) return fail('invalid-id', '网易云歌单编号不正确', 400);
+    const state = await status();
+    if (!state.ok) return state;
+    const detail = await page('playlist', id);
+    return detail && detail.songs.every(song => song.name)
+      ? { ok: true, playlist: detail } : fail('playlist-unavailable', '无法从网易云官网确认完整歌单');
+  }
+
+  async function favorite(before) {
+    if (!before.id) return fail('no-track', '请先选择网易云歌曲');
+    const lists = await mine();
+    const liked = lists.created?.find(item => item.name === '我喜欢的音乐');
+    if (!liked) return fail('favorite-unavailable', '网易云官网未返回「我喜欢的音乐」歌单');
+    const current = await page('playlist', liked.id);
+    if (!current) return fail('favorite-unavailable', '无法读取网易云喜欢状态');
+    const wasLiked = current.songs.some(song => song.id === before.id);
+    likedTracks = new Set(current.songs.map(song => song.id));
+    if ((await status()).id !== before.id) return fail('track-mismatch', '当前曲目已经改变，请重试');
+    if (wasLiked) {
+      await page('browse', `my/m/music/playlist?id=${liked.id}`);
+      if (!await waitFor(() => page('favorite-remove', { list: liked.id, song: before.id }), Boolean)) {
+        return fail('favorite-unavailable', '网易云官网没有提供当前歌曲的取消喜欢控件');
+      }
+    } else if (!await page('act', 'like') || !await waitFor(() => page('favorite-add', liked.id), Boolean)) {
+      return fail('favorite-unavailable', '网易云官网没有提供当前歌曲的喜欢控件');
+    }
+    const changed = await waitFor(() => page('playlist', liked.id), result =>
+      result && result.songs.some(song => song.id === before.id) !== wasLiked, 2500);
+    if (!changed) return fail('favorite-not-verified', '网易云官网未确认喜欢状态已改变');
+    likedTracks = new Set(changed.songs.map(song => song.id));
+    return { ...await status(), isFavorite: !wasLiked };
+  }
+
+  let browsing = Promise.resolve();
+  function browse(fn) {
+    const result = browsing.then(fn, fn);
+    browsing = result.catch(() => {});
+    return result;
+  }
+
+  return {
+    status, act, seek, queue, queuePlay, playbackGate,
+    playItem: (kind, id) => browse(() => playItem(kind, id)),
+    mine: () => browse(mine),
+    playlist: id => browse(() => playlist(id))
+  };
+}
+
+module.exports = { createNeteaseWeb, pageOperation };

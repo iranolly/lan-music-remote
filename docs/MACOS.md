@@ -1,162 +1,54 @@
-# macOS 支持说明与验证清单
+# macOS 支持说明与真机验收清单
 
-状态（2026-12-13）：**代码已接入，未在真实 Mac 上验证，不算 macOS 验收通过。**
-当前可用的测试机只有本机 Windows；没有可访问的 Mac。
-主人已明确无法提供 Mac 测试机，本项目不再请求提供；macOS 保持未验证。
-本文件把已查到的公开入口、已实现的部分、未验证项和真机步骤分开写，避免把 Windows
-模拟测试或试用路径当成 Mac 实测。
+状态（2026-12-17）：**macOS 双 Chrome 适配代码与脚本已完成，并通过本机 Windows 上的自动化、脚本和模拟检查；尚未在真实 Mac 上验证，不算 macOS 验收通过。** 本机没有真实 Mac，不能把 Windows 模拟测试或 Windows 真机音频采样当作 macOS 证据。
 
-## 1. 公开资料结论
+## 1. 依赖与入口
 
-### 网易云音乐 Mac
+macOS 默认入口只需要：
 
-- Bundle ID：`com.netease.163music`；官方 App 为 `NeteaseMusic.app`（Homebrew cask
-  `neteasemusic` 的卸载项和公开 Info.plist 都使用这个 ID）。
-- 官方客户端注册了 `orpheus` URL Scheme；公开的 2.3.8 Info.plist 中
-  `CFBundleURLTypes` 明确有 `orpheus`。当前 3.x 是否仍注册，需要在 Mac 上读取
-  `Info.plist` 确认；本程序不会假设，检测不到就不启用。
-- 公开的 `ncm-cli` 实现（`Davied-H/ncm-cli`）的 `internal/desktop/orpheus.go` 给出了 macOS
-  桌面端的调用方式：`orpheus://` + base64(JSON)，payload 为
-  `{"type":"song","id":...,"cmd":"play"}`，用 `open <url>` 调用。它不是移动端常见的
-  `orpheus://song/<id>` 路径形式。
-- 本机 Windows 3.1.45 的客户端前端 `orpheus.ntpk` 中，`onWebMessage` 的 `play` 分支同时支持
-  `song`、`album`、`playlist`、`audio`，其中 `playlist` 会走 `doAction playAll`。因此本程序
-  对网易云 macOS 使用 `{"type":"playlist","id":...,"cmd":"play"}`，这是有客户端实现依据的
-  协议，不是自建队列。**但 Mac 上是否同样接受、是否出声，未实测。**
-- 同前端还支持 `pause`、`resume`、`next`、`previous`、`volume`、`mode`、`seek`、
-  `playingList`。本程序没有启用这些：没有公开的播放状态读取接口，无法可靠实现“播放/暂停”
-  切换；只做整单播放和歌单打开。
-- 网易云 3.x 是 CEF/Chromium 套壳，公开资料明确说 **不支持 AppleScript**；社区控制工具
-  走辅助功能 `AXPress` 点动态菜单（本项目禁止点击/注入键鼠，不用）。
-- 新版 macOS（公开资料指 15.4 起）对第三方读取 MediaRemote/“正在播放”做了限制；
-  社区 `media-control`/`nowplaying-cli` 走的是非公开接口，不作为官方入口。
-- 官方开放平台 API Key 用于 Web API（搜索、歌单等），不是桌面客户端控制授权；
-  本程序不要求用户提供 API Key，也不读取登录态。
+- **Node.js 18 或更新版本**（不需要安装 Homebrew；可用官网安装包、Homebrew 或 nvm）。
+- **Google Chrome**（只需要 Chrome，不需要 Microsoft Edge、原版 QQ 音乐 Mac / 网易云音乐 Mac 客户端或 Windows 驱动 `mc.exe`）。
 
-### QQ 音乐 Mac
+Chrome 在 Intel 与 Apple Silicon Mac 上都安装在同一个通用应用路径：`/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`；代码同时会检查当前用户的 `~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`。默认双 Chrome 入口只选 Google Chrome，不把 Edge 当作必需项。
 
-- Bundle ID：`com.tencent.QQMusicMac`（Homebrew cask `qqmusic` 的卸载项和公开应用资料）。
-- 公开资料明确：QQ 音乐 Mac **没有 AppleScript 字典**；Raycast/Alfred 等社区控制工具
-  都是用 System Events 辅助功能点菜单（本项目禁止点击，不用）。
-- 公开 URL Scheme 集合列出 `qqmusic://qq.com/ui/gedan?p={"id":"..."}`（打开歌单）、
-  `playSonglist`、`resumeSong` 等。它们来自公开收集，不是腾讯官方文档；**Mac 客户端是否
-  注册 `qqmusic` 必须读取本机 `Info.plist` 确认**。检测不到就禁用。
-- 本程序只使用“打开歌单”，不声称自动播放；QQ 的 `playSonglist` 需要 `songmid`，当前公开
-  歌单接口返回的是歌单 ID 和歌曲信息，不强行拼接未验证的参数。
-- 官方 QPlay OpenAPI 面向合作方（App ID/私钥/设备授权），不是个人可自助的桌面控制入口；
-  本程序没有申请、没有使用。
+入口：
 
-## 1.1 公开依据
+- `start.sh`：终端入口；先寻找 `node`，Finder 双击时如果 `PATH` 找不到，会补查 `/opt/homebrew/bin/node`、`/usr/local/bin/node`、`~/.volta/bin/node` 和 `~/.nvm/versions/node/*/bin/node`，不修改系统 PATH。缺失 Node 或版本低于 18 会给出中文错误并退出非零。
+- `start.command`：访达双击入口，调用 `start.sh`；失败且处于交互终端时等待一次回车，方便看到中文报错。启动成功或按 `q`/Ctrl+C 正常退出时不等待。
+- `start-chrome-login.command`：重新登录入口，调用 `start.sh --login`，运行同一个 `server/chrome-login.js` 与 `openChromePlayer`，复用同一批专用配置目录，但以普通可见窗口打开两站官网登录页，不启用首播点击或非激活启动。
+- 仓库内 `start.sh`、`start.command`、`start-chrome-login.command` 保持 LF 换行与可执行位（`100755`）。若通过复制文件或解压工具丢失权限，先运行 `chmod +x start.command start.sh start-chrome-login.command`。
 
-- QQ Mac 包名/版本：Homebrew cask `qqmusic`（`com.tencent.QQMusicMac`、`QQMusic.app`）。
-- QQ Mac 无 AppleScript：`Durden-T/feishutune` PR #1 明确“QQ Music exposes no AppleScript
-  dictionary”，社区改用 MediaRemote 桥；本项目不用非公开桥。
-- 网易云 Mac 包名：Homebrew cask `neteasemusic`（`NeteaseMusic.app`、`com.netease.163music`）。
-- 网易云 Mac `orpheus` Scheme：公开的 2.3.8 `Info.plist`；3.x 需在 Mac 上现场读取确认。
-- 网易云 macOS `orpheus://base64`：`Davied-H/ncm-cli` 的
-  `internal/desktop/orpheus.go`；该实现只演示 `song/play`，本程序按客户端前端确认的
-  `playlist/play` 分支扩展，未在 Mac 验证。
-- 网易云 3.x 无 AppleScript、动态菜单需 AXPress：`eruimisshy/CloudMusicFocus` README；
-  本项目不采用 AXPress。
-- QQ 公开 URL Scheme：`tofrankie/url-scheme-collection`；不是腾讯官方文档，所以运行时必须
-  以 `Info.plist` 为准。
-- 本机 Windows 3.1.45 的 `orpheus.ntpk` 前端（`onWebMessage`）确认了
-  `play/pause/resume/next/previous/mode/seek/playingList` 与 `playlist/play` 分支，以及
-  `IPC_TYPE.webmessage → app/activeWindow {from:"webmsg"} → showWindow`。
+## 2. 配置、登录与窗口行为
 
-## 2. 已实现的行为
+- 专用 Chrome 配置目录：`~/Library/Application Support/lan-music-remote/chrome-netease` 和 `chrome-qq`。首次登录后由同一配置保存，后续启动复用；不会使用日常 Chrome 配置目录，也不会读取/导出 Cookie、令牌或二维码。
+- 首次启动（专用配置目录尚不存在）普通可见打开两个窗口，方便在官网分别扫码登录。已有专用配置后的正常启动、输入 `r` 重开和手机端重开复用与 Windows 相同的 Chrome 后台窗口路径：`--no-startup-window` 配合 CDP 后台创建目标（不增加全局权限、置前、辅助功能或额外原生依赖）。**该机制在 Windows 已有真实机器证据；在 macOS 上只是代码复用，真实焦点行为未验证，不能宣称一定不抢前台。**
+- 重新登录：双击 `start-chrome-login.command` 或运行 `./start.sh --login`。使用同一配置目录、普通可见窗口；不会清空已有登录数据。
+- 手机端配对、`/api/state`、`/api/caps`、`/api/play`、队列、重开接口等沿用同一服务代码。服务只监听一个局域网 IPv4 地址；启动窗口会打印实际地址与配对码，手机需连同一 Wi-Fi。首次监听时 macOS 可能弹出防火墙/本地网络询问，请允许 node 接收传入连接；仓库没有 macOS 防火墙脚本。地址选错时可在项目目录创建 `server-config.json`（`{ "host": "<电脑局域网 IPv4>" }`）或设置 `BIND_HOST`。
+- 退出与清理：输入 `q` 回车、按 Ctrl+C、`SIGTERM` 或关闭终端窗口（`SIGHUP`）都会调用服务关闭逻辑，只关闭本项目启动的专用 Chrome 会话（通过 CDP `Browser.close`/本次子进程关闭），不杀其它 Chrome 或系统进程，配置目录保留。关掉单个专用窗口后服务保留；电脑输入 `r` 或手机点对应 Tab 的“重开窗口”只重开该站窗口，不自动播放。重新登录入口同样处理 `SIGHUP`，只关闭本次登录入口打开的窗口。
 
-`server/platform/darwin.js`：
+## 3. 播控与静音确认边界（重要）
 
-- 用 `/bin/ps -axo pid=,comm=` 只读检测 `QQMusic.app` / `NeteaseMusic.app` 是否运行。
-- 从运行路径或 `/Applications`、`~/Applications` 读取 `Contents/Info.plist`，
-  用 `/usr/bin/plutil -convert json` 读取 `CFBundleIdentifier` 和 `CFBundleURLTypes`。
-- 只有确认对应 Scheme 注册时才允许：
-  - 网易云：`orpheus://base64({"type":"playlist","id":<id>,"cmd":"play"})`
-  - QQ：`qqmusic://qq.com/ui/gedan?p=<encoded {"id":"<id>"}>`
-- 统一用 `/usr/bin/open -g -b <bundle-id> <url>`：
-  `-g` 表示不把应用激活到前台，`-b` 按 bundle id 定位，避免同名应用。
-- 不点击、不注入键鼠、不调用 `osascript`/System Events、不读 cookie/会话/账号密码。
-- 不猜歌曲名和播放状态：macOS 只返回“客户端在运行/未运行”，`known:false`，界面显示 `—`，
-  播放/暂停/上一首/下一首按钮禁用。
-- 没有注册 Scheme、没有安装客户端、ID 非法时，`/api/play` 明确失败，不会打开别的东西。
+- 双 Chrome 播放控制、首播官方提示单次点击、队列、进度、单独重开和两站互斥沿用现有代码；在 macOS 上没有新增绕过自动播放/登录/版权限制的开关，也没有新增系统权限。
+- **macOS 没有复用 Windows 的默认输出音频采样探针**（`pc-driver/mc.exe` 与 PowerShell/SMTC 仅 Windows 使用）。macOS 切换音源前的“静音确认”只做两次官网页面状态读回（间隔 350ms，要求页面已暂停、状态已知且进度位置不变），返回 `confirmation: 'page-state'`、`systemAudioVerified: false`，`/api/caps` 的 `silenceCheck` 为 `page-state-only`。**这不是 macOS 系统输出音量/音频会话采样，不能表述为“已确认系统静音”或“无重叠音频证据”。** 真实 Mac 上仍需听感或录音确认切换不重叠；Windows 仍保留系统默认输出探针。
+- 页面自身的暂停图标、进度读回、首播点击等已由现有自动化/模拟覆盖，但真实 Mac 上的 Chrome 启动、CDP 管道、官网登录、官网按钮命中、真实播放和扬声器出声均未验证。
 
-界面：歌单详情的整单按钮根据 `/api/caps` 决定：
-- 网易云且检测到 `orpheus`：显示 ▶，说明文字只在 aria-label，“把整张歌单交给电脑”；
-  点击后提示“已发送到电脑”，不谎报播放中。
-- QQ 且检测到 `qqmusic`：显示 ↗，“在电脑上打开歌单”，提示“已在电脑打开”。
-- 没有能力时保持原来的禁用按钮和“客户端不支持”短提示。
+## 4. 本机可复现验证（Windows，非 Mac 真机）
 
-## 3. 当前验证边界
+以下仅证明脚本、纯逻辑和模拟路径，不是 macOS 真机验收：
 
-- **Windows 实测**：平台适配重构后，QQ SMTC 播放/暂停读回正常；网易云无会话时只读回退正常；
-  `/api/caps`、`/api/play` 的 Windows 拒绝路径正常；配对/令牌不变。
-- **macOS 单元测试**：用假的 `ps`/`plutil`/`open` 运行器验证了 Info.plist Scheme 解析、
-  base64 payload、`-g`/`-b` 参数、非法 ID、无 Scheme 拒绝、状态不猜测；
-  `node --test tests/darwin.test.js` 全过。
-- **macOS 真机**：没有。以下事项都未验证：Mac 客户端是否仍注册 Scheme、
-  `open -g` 是否真的不激活、网易云 playlist/play 是否出声、QQ 歌单是否打开、
-  macOS 版本差异。不能把上面的单元测试称为 macOS 实测。
+- 全量 `npm test`（Windows 本机，2026-12-17）：**165 项全部通过，0 失败、0 跳过**；包含新增的 macOS 启动/脚本/路径/静音标签/退出清理/页面状态静音确认测试，以及原有 Windows 双 Chrome、QQ/网易云适配器、接口和 UI 回归。
+- `node --test tests/mac-start.test.js`：检查三个 macOS 入口 LF/无 BOM/Shell 语法、Node 缺失与版本过低中文报错、Node 入口分发（服务/登录）、Chrome 通用路径与 `~/Applications` 候选、Chrome 优先于 Edge、`start-chrome-login.command` 复用登录入口；使用本机 Git Bash 的 POSIX `sh` 运行脚本，不是 mac 真机 `Terminal.app`。
+- `docs/MACOS.md` 的启动、配置、退出、重开步骤已按同一实现核对。
+- 未验证：真实 Mac 上的 `Terminal.app`/Finder 双击、`--no-startup-window` + 后台目标焦点、Chrome CDP 管道、首次登录扫码与重启沿用、防火墙提示、SIGHUP 清理、页面自动播放/官方点击、真实扬声器输出与切源静音。
 
-## 4. 有 Mac 时的验收清单
+## 5. 真实 Mac 最短验收清单
 
-这一节只是条件清单：只有已经获准、明确允许本项目使用的 Mac 才执行；没有时**不向主人索要**，也不把本清单、单元测试或模拟测试当成验收通过。
+前提：一台可用的 Mac（Apple Silicon 或 Intel 均可）；已安装 Node.js 18+ 与 Google Chrome；手机与 Mac 连同一个 Wi-Fi。不需要安装 Edge、QQ 音乐/网易云音乐 Mac 客户端或 Windows 驱动。
 
-前提：一台有权限使用的 Mac；安装 Node.js 18+；安装官方 QQ 音乐 Mac 和/或网易云音乐 Mac；
-手机与 Mac 同一局域网。不要在这台 Mac 上安装本项目的 Windows 驱动。
-
-1. 启动：
-   ```bash
-   cd <项目目录>
-   ./start.sh
-   ```
-   也可以在访达双击 `start.command`。记录输出的局域网地址和配对码；手机打开该地址配对。
-2. 健康检查：
-   ```bash
-   curl -s http://127.0.0.1:8787/api/health
-   ```
-   期望 `"os":"darwin"`、`"platform":"macOS"`。
-3. 能力探测（需要配对令牌）：
-   ```bash
-   curl -s -H "x-token: <token>" http://127.0.0.1:8787/api/caps
-   ```
-   记录 `macos.qqApp`/`macos.neApp`、`qq.schemes`、`ne.schemes`。
-   如果 `schemes` 里没有 `qqmusic`/`orpheus`，整单按钮必须保持禁用；不要手工改 caps。
-4. 状态：
-   ```bash
-   curl -s -H "x-token: <token>" http://127.0.0.1:8787/api/state
-   ```
-   期望运行中的客户端 `ok:true, running:true, known:false`，歌曲名为空；界面显示 `—`，
-   播放控制按钮禁用。不得出现“已暂停/播放中”的猜测。
-5. 焦点验证（只读）：
-   ```bash
-   osascript -e 'tell application "System Events" to get name of first application process whose frontmost is true'
-   ```
-   在点整单按钮前后各执行一次，前台应用应不变。若 `open -g` 仍把客户端激活到前台，
-   记录失败并停用该入口，不要加窗口压制/抢焦点代码。
-6. 网易云整单：
-   - 在手机歌单详情点 ▶；服务端应发 `orpheus://base64(...)`。
-   - 观察官方客户端是否开始播放；如果只打开页面/没反应，记为失败，并把
-     `ne.playlistPlay` 改为 false（不能用“已发送”冒充成功）。
-   - 不得用系统“音乐”、浏览器或自建队列代替。
-7. QQ 歌单：
-   - 点 ↗；官方 QQ 音乐应打开该歌单；是否自动播放由客户端决定，不要求。
-   - 若 Scheme 未注册或客户端不响应，记为失败并禁用。
-8. 未安装/未运行：
-   - 退出客户端后，`/api/state` 应为未运行；整单按钮按 caps 禁用。
-   - 只安装一款时，另一款不能误报为可用。
-9. 版本记录：
-   - 记录 macOS 版本、QQ 音乐/网易云版本、`/api/caps` 的 schemes、前台验证结果。
-   - 在 macOS 15.4+ 上额外确认“正在播放”读取限制是否影响任何未来功能；当前不依赖它。
-10. 安全：
-    - 确认没有读取 `~/Library/Containers/.../Cookies`、`Local Storage`、登录态文件。
-    - 确认没有 `osascript`、`AXPress`、`cliclick`、`key code` 等点击/按键路径。
-    - 配对码不出现在日志/截图；交付前删除 `.pair-code`、`.tokens.json`。
-
-## 5. 已知缺口
-
-- macOS 没有公开的播放状态读取接口：不能显示歌名/歌手/进度，不能可靠切换播放/暂停。
-- 网易云 playlist/play 只在客户端前端实现中有依据，Mac 真机未验证；失败时必须降级为禁用。
-- QQ 只有歌单打开，没有已验证的“整单播放”或“播放/暂停/切歌”公开入口。
-- 账号歌单（创建/收藏）在 macOS 同样没有公开读取入口；不读会话，不冒充。
-- 没有 Mac 测试机；没有把其他系统当成 Mac 部署。
+1. 取得代码后确认脚本为 LF 且可执行（`git ls-files -s start.sh start.command start-chrome-login.command` 应含 `100755`；若拷贝后权限丢失执行 `chmod +x start.command start.sh start-chrome-login.command`）。
+2. 在访达双击 `start.command`（或终端 `./start.sh`）；若首屏报 Node 缺失/过低，按提示安装/升级 Node 18+ 后重试。记录窗口打印的局域网地址与配对码；遇到 macOS 防火墙/本地网络询问时允许 node 接收连接。
+3. 手机打开该地址并输入配对码；确认两个专用 Chrome 窗口分别打开网易云音乐与 QQ 音乐官网并可见。首次使用在电脑端两个官网分别登录扫码；确认 `~/Library/Application Support/lan-music-remote/` 下出现 `chrome-netease`、`chrome-qq`，且没有改动日常 Chrome 配置。
+4. 输入 `q` 回车退出（再试一次 Ctrl+C 或直接关闭终端窗口）：确认两个本项目 Chrome 窗口关闭、无残留项目进程、日常 Chrome 未受影响、配置目录保留。重新启动并确认两站仍为已登录；关闭其中一个专用窗口后分别试 `r` 重开与手机对应 Tab 的“重开窗口”，确认只重开该站且不会自动播放旧曲。
+5. 重新登录：双击 `start-chrome-login.command`（或 `./start.sh --login`），确认两个普通可见窗口使用同一配置打开；按 Ctrl+C 或关闭终端后只关闭这两个登录窗口。
+6. 前台观察：在 macOS 菜单栏/终端记录启动、`r` 重开、手机重开前后当前应用；记录现有后台打开路径是否保持前台不变。此项为未验证焦点行为，失败请如实记录，不要用辅助功能/全局权限补丁掩盖。
+7. 播控与出声：在手机点两站免费可播歌曲，验证首播、暂停/续播、切歌、拖动进度、播放模式和音量；双向切换音源时用耳朵或录音确认旧音源先停、新音源后响且无重叠（macOS 当前只做网页状态确认，没有系统输出采样）。记录 macOS 版本、Chrome 与 Node 版本、芯片架构及各项结果。

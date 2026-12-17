@@ -2,12 +2,12 @@
   "name": "lan-music-remote",
   "version": "1.2.0",
   "private": true,
-  "description": "局域网音乐遥控：Windows / macOS 官方客户端状态与公开歌单",
+  "description": "局域网音乐遥控：Windows 和 macOS 的网易云音乐与 QQ 音乐专用 Chrome 播放器",
   "engines": {
     "node": ">=18"
   },
   "scripts": {
-    "start": "node server/index.js",
+    "start": "node server/chrome-service.js",
     "test": "node --test tests/*.test.js",
     "pack:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/pack-windows.ps1",
     "check:windows-package": "node tools/check-windows-package.js"

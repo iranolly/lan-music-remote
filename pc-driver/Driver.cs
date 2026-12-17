@@ -28,6 +28,30 @@ static class Native
     [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr h);
     [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr h, IntPtr dc);
     [DllImport("gdi32.dll")] public static extern int GetDeviceCaps(IntPtr dc, int i);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct PROCESSENTRY32
+    {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern bool Process32First(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern bool Process32Next(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CloseHandle(IntPtr hObject);
 }
 
 static class Json
@@ -68,7 +92,7 @@ static class Program
     {
         try { Console.OutputEncoding = new UTF8Encoding(false); } catch { }
         InitDpi();
-        if (args.Length == 0) { Console.WriteLine("usage: mc <info|audio|windows>"); return 2; }
+        if (args.Length == 0) { Console.WriteLine("usage: mc <info|audio|windows|pids>"); return 2; }
         try
         {
             switch (args[0])
@@ -76,6 +100,7 @@ static class Program
                 case "info": Info(); return 0;
                 case "audio": Console.WriteLine(McAudio.Sessions.Dump()); return 0;
                 case "windows": Windows(args.Length > 1 ? args[1] : null); return 0;
+                case "pids": Pids(args.Length > 1 ? args[1] : null); return 0;
                 default: Console.WriteLine("unknown cmd " + args[0]); return 2;
             }
         }
@@ -92,6 +117,73 @@ static class Program
         int dpi = Native.GetDeviceCaps(dc, 88);
         Native.ReleaseDC(IntPtr.Zero, dc);
         Console.WriteLine("{\"dpi\":" + dpi + ",\"screen\":[" + Native.GetSystemMetrics(0) + "," + Native.GetSystemMetrics(1) + "],\"virtual\":[" + Native.GetSystemMetrics(76) + "," + Native.GetSystemMetrics(77) + "," + Native.GetSystemMetrics(78) + "," + Native.GetSystemMetrics(79) + "],\"foreground\":\"" + Native.GetForegroundWindow().ToInt64() + "\"}");
+    }
+
+    static void Pids(string rootArg)
+    {
+        uint root;
+        if (string.IsNullOrEmpty(rootArg) || !uint.TryParse(rootArg, out root) || root == 0)
+        {
+            Console.WriteLine("{\"error\":\"invalid root pid\"}");
+            return;
+        }
+        var parent = new Dictionary<uint, uint>();
+        var all = new List<uint>();
+        IntPtr snap = Native.CreateToolhelp32Snapshot(0x2, 0);
+        if (snap == IntPtr.Zero || snap == new IntPtr(-1))
+        {
+            Console.WriteLine("{\"error\":\"snapshot failed\"}");
+            return;
+        }
+        try
+        {
+            var pe = new Native.PROCESSENTRY32();
+            pe.dwSize = (uint)Marshal.SizeOf(typeof(Native.PROCESSENTRY32));
+            if (Native.Process32First(snap, ref pe))
+            {
+                do
+                {
+                    if (!parent.ContainsKey(pe.th32ProcessID))
+                    {
+                        parent[pe.th32ProcessID] = pe.th32ParentProcessID;
+                        all.Add(pe.th32ProcessID);
+                    }
+                } while (Native.Process32Next(snap, ref pe));
+            }
+        }
+        finally
+        {
+            Native.CloseHandle(snap);
+        }
+        var seen = new HashSet<uint>();
+        var frontier = new List<uint>();
+        seen.Add(root);
+        frontier.Add(root);
+        while (frontier.Count > 0)
+        {
+            var next = new List<uint>();
+            foreach (var pid in all)
+            {
+                if (seen.Contains(pid)) continue;
+                uint pp;
+                if (parent.TryGetValue(pid, out pp) && frontier.Contains(pp))
+                {
+                    seen.Add(pid);
+                    next.Add(pid);
+                }
+            }
+            frontier = next;
+        }
+        var result = new List<uint>(seen);
+        result.Sort();
+        var sb = new StringBuilder("[");
+        for (int i = 0; i < result.Count; i++)
+        {
+            if (i > 0) sb.Append(",");
+            sb.Append(result[i]);
+        }
+        sb.Append("]");
+        Console.WriteLine(sb.ToString());
     }
 
     static void Windows(string match)

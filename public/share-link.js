@@ -1,5 +1,5 @@
 'use strict';
-// 只解析两家官方公开分享链接，输出服务和数字编号；不抓取、不跟随跳转。
+// 只解析两家官方公开分享链接，输出服务和数字编号；短链只识别、不在浏览器请求。
 // 浏览器与 Node 测试共用同一份实现。
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -50,6 +50,32 @@
     return null;
   }
 
+  const SHORT_CODE = /^[A-Za-z0-9_-]{1,64}$/;
+  function shortCode(value) { return typeof value === 'string' && SHORT_CODE.test(value) ? value : null; }
+
+  // 官方短链只接受明确的主机/路径，并归一化为 HTTPS；实际跳转由服务端逐步校验。
+  function parseOfficialShortLink(input) {
+    if (typeof input !== 'string') return null;
+    const text = input.trim();
+    if (!/^https?:\/\//i.test(text)) return null;
+    let u;
+    try { u = new URL(text); } catch (_) { return null; }
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password || u.port || u.hash) return null;
+    const host = u.hostname.toLowerCase();
+    if (host === '163cn.tv') {
+      const m = /^\/([A-Za-z0-9_-]{1,64})$/.exec(u.pathname);
+      const code = m && shortCode(m[1]);
+      return code ? { platform: 'ne', url: `https://163cn.tv/${code}` } : null;
+    }
+    if (host === 'c6.y.qq.com') {
+      if (u.pathname !== '/base/fcgi-bin/u') return null;
+      const values = u.searchParams.getAll('__');
+      const code = values.length === 1 ? shortCode(values[0]) : null;
+      return code ? { platform: 'qq', url: `https://c6.y.qq.com/base/fcgi-bin/u?__=${encodeURIComponent(code)}` } : null;
+    }
+    return null;
+  }
+
   function parseOfficialShareLink(input) {
     if (typeof input !== 'string') return null;
     const text = input.trim();
@@ -69,5 +95,5 @@
     return null;
   }
 
-  return { parseOfficialShareLink };
+  return { parseOfficialShareLink, parseOfficialShortLink };
 });

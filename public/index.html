@@ -3,59 +3,113 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#141414">
+<meta name="theme-color" content="#111214">
 <title>音乐遥控</title>
 <link rel="manifest" href="/manifest.json">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <div id="app">
-  <header class="top">
-    <div class="tabs" id="tabs" role="tablist">
-      <button class="tab" data-platform="ne" role="tab" aria-label="网易云">网易云</button>
-      <button class="tab" data-platform="qq" role="tab" aria-label="QQ音乐">QQ音乐</button>
-    </div>
-  </header>
+  <div class="browse" id="browseCol">
+    <header class="top">
+      <span class="browse-label">浏览来源</span>
+      <div class="tabs" id="tabs" role="tablist" aria-label="浏览来源">
+        <button class="tab" data-platform="ne" role="tab" aria-label="浏览网易云">网易云</button>
+        <button class="tab" data-platform="qq" role="tab" aria-label="浏览QQ音乐">QQ音乐</button>
+      </div>
+    </header>
 
-  <section class="now">
-    <div class="song" id="song">—</div>
-    <div class="artist" id="artist"></div>
-    <div class="badge" id="badge">—</div>
-  </section>
+    <section class="guide guide-compact" id="playerReopen" hidden aria-live="polite"></section>
+    <section class="guide guide-compact" id="qqGuide" hidden aria-live="polite"></section>
 
-  <section class="transport">
-    <button class="big" id="prev" aria-label="上一首">⏮</button>
-    <button class="big play" id="toggle" aria-label="播放暂停">▶</button>
-    <button class="big" id="next" aria-label="下一首">⏭</button>
-    <button class="mode" id="mode" aria-label="播放模式"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg></button>
-  </section>
+    <section class="searchbox" role="search">
+      <input id="q" type="search" placeholder="搜歌单" aria-label="搜索歌单或粘贴官方分享链接" autocomplete="off">
+      <button id="search" aria-label="搜索"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4.3-4.3"/></svg></button>
+    </section>
 
-  <div class="progress">
-    <span id="pos">--:--</span>
-    <input type="range" id="seek" min="0" max="100" value="0" step="1" disabled aria-label="播放进度">
-    <span id="dur">--:--</span>
+    <section class="toolbar">
+      <button id="mine" aria-label="我的歌单" aria-controls="results" aria-expanded="false">♥</button>
+      <button id="queue" aria-label="当前播放列表" aria-controls="results"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h12M4 12h12M4 18h8"/><path d="M17 14l4 3-4 3" fill="currentColor" stroke="none"/></svg></button>
+    </section>
+
+    <section class="results" id="results" aria-live="polite"></section>
+    <section class="detail" id="detail" hidden></section>
+
+    <footer class="foot">
+      <span id="conn" class="dot" role="status" aria-label="未连接"></span>
+      <button id="reload" aria-label="刷新">↻</button>
+    </footer>
   </div>
 
-  <section class="searchbox">
-    <input id="q" type="search" placeholder="搜歌单" aria-label="搜索歌单或粘贴官方分享链接" autocomplete="off">
-    <button id="search" aria-label="搜索"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4.3-4.3"/></svg></button>
+  <section class="dock" id="playerDock" aria-label="电脑正在播放" data-source="none" data-target="none" aria-busy="true">
+    <div class="dock-meta">
+      <div class="sound-source" id="soundSource" data-source="none" role="status" aria-live="polite" aria-label="正在读取电脑状态…">
+        <span class="source-dot" aria-hidden="true"></span>
+        <span id="soundSourceText">正在读取电脑状态…</span>
+      </div>
+      <span class="badge" id="badge">读取中</span>
+    </div>
+    <div class="dock-main">
+      <div class="dock-info">
+        <div class="song" id="song">正在读取播放状态…</div>
+        <div class="artist" id="artist">请稍候…</div>
+      </div>
+      <button class="fav-btn" id="fav" aria-label="喜欢当前歌曲" hidden>♡</button>
+    </div>
+    <div class="dock-controls" id="dockControls">
+      <div class="progress">
+        <span id="pos">--:--</span>
+        <input type="range" id="seek" min="0" max="100" value="0" step="1" disabled aria-label="播放进度">
+        <span id="dur">--:--</span>
+      </div>
+      <div class="transport">
+        <button class="big" id="prev" aria-label="上一首" disabled>⏮</button>
+        <button class="big play" id="toggle" aria-label="播放暂停" disabled>▶</button>
+        <button class="big" id="next" aria-label="下一首" disabled>⏭</button>
+        <button class="big more" id="more" aria-label="更多设置" aria-haspopup="dialog">⋯</button>
+      </div>
+    </div>
+    <div class="dual-warning" id="dualWarning" hidden role="alert">
+      <p class="dual-text">两边同时播放，请立即暂停一边</p>
+      <div class="dual-actions">
+        <button type="button" id="pauseNe" class="danger-btn" aria-label="暂停网易云音乐">暂停网易云</button>
+        <button type="button" id="pauseQq" class="danger-btn" aria-label="暂停 QQ 音乐">暂停 QQ 音乐</button>
+      </div>
+    </div>
   </section>
-
-  <section class="toolbar">
-    <button id="mine" aria-label="我的歌单">♥</button>
-    <button id="queue" aria-label="当前播放列表"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h12M4 12h12M4 18h8"/><path d="M17 14l4 3-4 3" fill="currentColor" stroke="none"/></svg></button>
-  </section>
-
-  <section class="results" id="results"></section>
-  <section class="detail" id="detail" hidden></section>
-
-  <footer class="foot">
-    <span id="conn" class="dot" role="status" aria-label="未连接"></span>
-    <button id="reload" aria-label="刷新">↻</button>
-  </footer>
 </div>
 
-<div class="toast" id="toast" hidden></div>
+<div class="sheet-backdrop" id="sheetBackdrop" hidden></div>
+<section class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" hidden>
+  <div class="sheet-head">
+    <h2 id="sheetTitle">更多</h2>
+    <button type="button" class="sheet-close" id="sheetClose" aria-label="关闭">✕</button>
+  </div>
+  <div class="sheet-body" id="sheetBody">
+    <div class="sheet-panel" id="morePanel">
+      <div class="sheet-row sheet-song-row">
+        <span class="sheet-label">完整歌名</span>
+        <div class="sheet-full" id="sheetFullTitle">正在读取播放状态…</div>
+        <div class="sheet-full-sub" id="sheetFullArtist"></div>
+      </div>
+      <div class="sheet-row">
+        <span class="sheet-label">播放模式</span>
+        <button class="mode-btn" id="mode" aria-label="播放模式（不可用）" data-mode="0" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg><span class="mode-label" id="modeName">顺序播放</span></button>
+      </div>
+      <div class="sheet-row">
+        <span class="sheet-label">电脑音量</span>
+        <div class="vol" id="volWrap" hidden>
+          <button id="volDown" aria-label="降低音量">－</button>
+          <span id="volVal">—</span>
+          <button id="volUp" aria-label="提高音量">＋</button>
+        </div>
+      </div>
+    </div>
+    <div class="sheet-panel guide-panel" id="guidePanel" hidden></div>
+  </div>
+</section>
+
+<div class="toast" id="toast" hidden role="status" aria-live="polite"></div>
 
 <div class="pair" id="pair">
   <div class="pairbox">

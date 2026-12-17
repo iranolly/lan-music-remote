@@ -165,14 +165,23 @@ module.exports = function createDarwin(opts) {
     return {
       os: 'darwin',
       osLabel: 'macOS',
+      alger: {
+        connected: false, bridged: false, windowReady: false, loggedIn: false,
+        transport: false, status: false, timeline: false, seek: false, mode: false,
+        queue: false, accountPlaylists: false, playlistPlay: false, importPlaylist: false
+      },
       qq: {
         transport: false, status: 'running-only', timeline: false, seek: false, queue: false,
-        accountPlaylists: 'unverified', playlistPlay: false, playlistOpen: qqScheme, mode: false,
+        accountPlaylists: 'unverified', publicSearch: true, publicLink: true,
+        playlistPlay: false, playlistOpen: qqScheme, mode: false,
+        playViaAlger: false, importToNetease: false,
         installed: d.qq.installed, running: d.qq.running, schemes: d.qq.schemes
       },
       ne: {
+        bridged: false,
         transport: false, status: 'running-only', timeline: false, seek: false, queue: false,
         accountPlaylists: 'unverified', playlistPlay: neScheme, playlistOpen: neScheme, mode: false,
+        importPlaylist: false,
         installed: d.ne.installed, running: d.ne.running, schemes: d.ne.schemes
       },
       macos: {

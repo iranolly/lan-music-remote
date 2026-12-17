@@ -1,0 +1,138 @@
+'use strict';
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { browserCandidates, createBrowserSession, validateDedicatedProfile } = require('./platform/qq-web-cdp');
+const { setTimeout: delay } = require('node:timers/promises');
+const { OFFICIAL_ORIGIN, PLAYER_PATH, startupAudioHoldExpression } = require('./platform/qq-web');
+
+const SITES = {
+  netease: { name: '网易云音乐', url: 'https://music.163.com/' },
+  qq: { name: 'QQ 音乐', url: OFFICIAL_ORIGIN + PLAYER_PATH }
+};
+
+function chromeProfiles({ platform = process.platform, env = process.env, home = os.homedir() } = {}) {
+  const root = platform === 'win32'
+    ? path.win32.join(env.LOCALAPPDATA || path.win32.join(home, 'AppData', 'Local'), 'lan-music-remote')
+    : path.posix.join(home, 'Library', 'Application Support', 'lan-music-remote');
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  return Object.fromEntries(Object.keys(SITES).map(source => [source, paths.join(root, `chrome-${source}`)]));
+}
+
+async function holdQQStartupAudio(session, origin) {
+  // Chrome 记住站点交互后，QQ 官网启动会自动续播旧曲。打开专用窗口时持续观察页面：
+  // 一旦官网开始播放，立即用官网自身的暂停控件/媒体暂停压回暂停，确保手机点播前没有旧曲出声。
+  const started = Date.now();
+  const deadline = started + 12000;
+  let readyAt = 0;
+  let lastPauseAt = 0;
+  let pauseCount = 0;
+  while (Date.now() < deadline && session.isAlive()) {
+    let probe = null;
+    try {
+      probe = await session.evaluate(startupAudioHoldExpression(origin));
+    } catch {}
+    const now = Date.now();
+    if (probe && probe.__wrongPage === true) {
+      if (probe.pageReady) {
+        if (!readyAt) readyAt = now;
+        if (now - readyAt >= 180) return { ok: true, paused: false, pauseCount, skipped: 'wrong-page' };
+      }
+      await delay(25);
+      continue;
+    }
+    if (probe && probe.paused === true) {
+      pauseCount++;
+      lastPauseAt = now;
+      await delay(240);
+      continue;
+    }
+    if (probe && probe.pageReady === true) {
+      if (!readyAt) readyAt = now;
+      if (pauseCount > 0) {
+        if (now - lastPauseAt >= 1200 &&
+          (probe.promptVisible === true || now - lastPauseAt >= 2200)) {
+          return { ok: true, paused: true, pauseCount, promptVisible: probe.promptVisible === true, waitedMs: now - started };
+        }
+      } else if (now - readyAt >= 4200) {
+        // 官网在记住站点交互后可能晚于页面就绪才自动续播旧曲；保留观察器覆盖这段延迟，
+        // 确认整段窗口都安静后才释放，避免手机请求前漏出旧曲。
+        return { ok: true, paused: false, pauseCount: 0, promptVisible: probe.promptVisible === true, waitedMs: now - started };
+      }
+    }
+    await delay(18);
+  }
+  return { ok: false, paused: false, pauseCount, timeout: true, waitedMs: Date.now() - started };
+}
+
+function chromeProfileExists(source, options = {}) {
+  const platform = options.platform || process.platform;
+  const profileDir = chromeProfiles({ ...options, platform })[source];
+  if (!profileDir) return false;
+  try {
+    return fs.statSync(profileDir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+async function openChromePlayer(source, options = {}) {
+  const site = SITES[source];
+  if (!site || !Object.hasOwn(SITES, source)) throw new Error('不支持的音乐来源');
+  const platform = options.platform || process.platform;
+  if (!['win32', 'darwin'].includes(platform)) throw new Error('专用 Chrome 播放器支持 Windows 和 macOS');
+  const executablePath = browserCandidates({ ...options, platform }).find(candidate =>
+    /[/\\](chrome\.exe|Google Chrome)$/i.test(candidate) && (options.exists || fs.existsSync)(candidate));
+  if (!executablePath) {
+    throw new Error(platform === 'darwin'
+      ? '未找到 Google Chrome，请确认已安装到“应用程序”文件夹（Intel 与 Apple Silicon 均使用同一 Google Chrome.app）'
+      : '未找到 Google Chrome，请确认电脑已安装 Chrome');
+  }
+  const profileDir = chromeProfiles({ ...options, platform })[source];
+  for (const directory of [path.dirname(profileDir), profileDir]) {
+    const entry = fs.lstatSync(directory, { throwIfNoEntry: false });
+    if (entry?.isSymbolicLink()) throw new Error('专用 Chrome 配置目录指向了其他位置，请恢复为项目目录');
+  }
+  fs.mkdirSync(profileDir, { recursive: true });
+  const realProfile = fs.realpathSync(profileDir);
+  const sameProfile = platform === 'win32'
+    ? realProfile.toLowerCase() === profileDir.toLowerCase() : realProfile === profileDir;
+  if (!sameProfile || !validateDedicatedProfile(realProfile, { ...options, platform }).ok) {
+    throw new Error('专用 Chrome 配置目录指向了其他位置，请恢复为项目目录');
+  }
+  const session = await (options.createSession || createBrowserSession)({
+    executablePath, profileDir, platform, headed: true, muteAudio: false, observeAutoplay: true,
+    allowInputClick: options.allowInputClick === true,
+    nonActivating: options.nonActivating === true
+  });
+  let mediaHold = null;
+  let failed = false;
+  try {
+    if (source === 'qq' && typeof session.holdStartupMedia === 'function') {
+      mediaHold = await session.holdStartupMedia();
+    }
+    await session.navigate(site.url);
+    const origin = new URL(site.url).origin;
+    if (source === 'qq') await holdQQStartupAudio(session, origin);
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline && session.isAlive()) {
+      const ready = await session.evaluate(
+        `location.origin === ${JSON.stringify(origin)} && document.readyState !== 'loading' && Boolean(document.title)`
+      ).catch(() => false);
+      if (ready === true) return session;
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    throw new Error('官方网页没有在可见窗口加载完成');
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    if (mediaHold && typeof session.releaseStartupMedia === 'function') {
+      try { await session.releaseStartupMedia(mediaHold); } catch {}
+    }
+    if (failed) await session.close();
+  }
+}
+
+module.exports = { SITES, chromeProfiles, chromeProfileExists, openChromePlayer };

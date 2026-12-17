@@ -1,0 +1,3569 @@
+'use strict';
+// QQ 音乐官方网页后台控制适配器（Windows / macOS，默认关闭、显式启用）。
+// 约束：
+// - 只操作本项目专用无头浏览器里的官方公开播放器页面，使用页面公开控件和标准媒体能力；
+// - 不读取或转存 Cookie/令牌/二维码，不使用日常浏览器配置，不删除专用配置；
+// - 默认不模拟键鼠输入、不激活/置前窗口、不传 userGesture=true；仅 Chrome 专用 QQ 窗口在显式开启后，
+//   可对真实出现的官方自动播放提示按钮执行一次浏览器级点击；不绕过登录/会员/版权或自动播放策略；
+// - 不静默回落或切换到网易云；页面提示登录/自动播放拦截/版权限制时如实降级。
+const {
+  QQWebError,
+  resolveBrowserExecutable,
+  validateDedicatedProfile,
+  createBrowserSession
+} = require('./qq-web-cdp');
+
+const OFFICIAL_ORIGIN = 'https://y.qq.com';
+const PLAYER_PATH = '/n/ryqq_v2/player';
+const MID_RE = /^[0-9A-Za-z]{14}$/;
+
+function round3(value) {
+  return Math.round(Number(value || 0) * 1000) / 1000;
+}
+
+function normalizeBaseUrl(raw, allowLocalFixture) {
+  let parsed;
+  try { parsed = new URL(String(raw || OFFICIAL_ORIGIN)); } catch { throw new QQWebError('invalid-origin', '播放器地址配置不正确'); }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new QQWebError('invalid-origin', '播放器地址配置不正确');
+  }
+  if (parsed.origin === OFFICIAL_ORIGIN && (parsed.pathname === '/' || parsed.pathname === '')) return parsed.origin;
+  if (
+    allowLocalFixture &&
+    (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+    (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') &&
+    (parsed.pathname === '/' || parsed.pathname === '')
+  ) {
+    return parsed.origin;
+  }
+  throw new QQWebError('invalid-origin', '只允许 QQ 音乐官网地址（本地测试页需显式允许）');
+}
+
+function isValidMid(mid) {
+  return MID_RE.test(String(mid || ''));
+}
+
+function pageSnapshot(waitForAccountHydration) {
+  const isVisible = (el) => {
+    if (!el || !el.getClientRects().length) return false;
+    const style = getComputedStyle(el);
+    return style.visibility !== 'hidden' && style.display !== 'none';
+  };
+  const dialogEls = [...document.querySelectorAll('.yqq-dialog-wrap,[role="dialog"]')].filter(isVisible);
+  const dialogText = dialogEls.map((el) => (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()).join(' ');
+  const loginArea = document.querySelector('.mod_player_login, .mod_top_login, .player_login, .profile_unlogin');
+  const loginAreaText = loginArea ? (loginArea.innerText || loginArea.textContent || '').replace(/\s+/g, ' ').trim() : '';
+  let loggedIn = null;
+  if (loginArea) {
+    const profileLink = loginArea.querySelector('a[href*="/profile"]');
+    const href = profileLink ? (profileLink.getAttribute('href') || profileLink.href || '') : '';
+    if (profileLink && href && !/登录|login/i.test(href)) loggedIn = true;
+    else if (/登录/.test(loginAreaText) && (!waitForAccountHydration || performance.now() >= 4000)) loggedIn = false;
+    else if (profileLink && href) loggedIn = true;
+  }
+  const footer = document.querySelector('.player__ft');
+  const footerText = footer ? (footer.innerText || footer.textContent || '') : '';
+  const tryNoticeEl = document.querySelector('.player_music__try');
+  const tryNoticeText = tryNoticeEl ? (tryNoticeEl.innerText || tryNoticeEl.textContent || '') : '';
+  const tryNoticeVisible = isVisible(tryNoticeEl) && /试听/.test(tryNoticeText);
+  const footerPreviewVisible = isVisible(footer) && /试听/.test(footerText);
+  // 仅以当前歌曲自己的可见试听标记判断试听；旧歌曲残留的试听弹窗/隐藏的旧提示不能污染已切到的正常曲，可见页脚也算。
+  const preview = tryNoticeVisible || footerPreviewVisible;
+  const flags = {
+    loginRequired: /QQ登录|微信登录|请先登录|登录后/.test(dialogText) || loggedIn === false,
+    autoplayBlocked: /无法自动播放|手动点击播放/.test(dialogText),
+    restricted: /暂无版权|无法播放|仅限[^，。]*播放|暂时听不了|应版权方要求/.test(dialogText),
+    preview,
+    playbackError: /播放失败|加载失败|播放出错|网络异常/.test(dialogText)
+  };
+  const songLink = document.querySelector('.song_info__name a');
+  let mid = '';
+  if (songLink) {
+    try { mid = new URL(songLink.href, location.href).pathname.split('/').pop() || ''; } catch { mid = ''; }
+  }
+  const title = songLink ? (songLink.innerText || songLink.textContent || '').trim() : '';
+  const field = (selector, label) => {
+    const el = document.querySelector(selector);
+    if (!el) return '';
+    return (el.innerText || el.textContent || '').replace(label, '').trim();
+  };
+  const bodyText = document.body ? (document.body.innerText || document.body.textContent || '') : '';
+  const clockPattern = /\d{1,2}:\d{2}\s*\/\s*\d{1,2}:\d{2}/;
+  const clockSource = clockPattern.test(footerText) ? footerText : bodyText;
+  const clockMatch = clockSource.match(clockPattern);
+  const clockText = clockMatch ? clockMatch[0] : null;
+  const toSeconds = (text) => {
+    const parts = text.split(':').map(Number);
+    return parts[0] * 60 + parts[1];
+  };
+  let clockPosition = null;
+  let clockDuration = null;
+  if (clockText) {
+    const parts = clockText.split('/').map((item) => item.trim());
+    clockPosition = toSeconds(parts[0]);
+    clockDuration = toSeconds(parts[1]);
+  }
+  const progressPlayEl = document.querySelector('.player_progress__play');
+  let progressPercent = null;
+  if (progressPlayEl) {
+    const styleText = progressPlayEl.getAttribute('style') || (progressPlayEl.style && progressPlayEl.style.cssText) || '';
+    const readPct = (prop) => {
+      const match = String(styleText).match(new RegExp(prop + '\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)\\s*%', 'i'));
+      if (!match) return null;
+      const n = Number(match[1]);
+      return Number.isFinite(n) && n >= 0 ? n : null;
+    };
+    const widthPct = readPct('width');
+    const marginLeftPct = readPct('margin-left');
+    if (widthPct !== null || marginLeftPct !== null) {
+      // 官网试听片段用 margin-left 表示片段起始偏移、width 表示片段内进度；相加才是整首时间线位置。
+      progressPercent = Math.min(100, Math.max(0, (marginLeftPct || 0) + (widthPct || 0)));
+    }
+  }
+  const mediaEls = [...document.querySelectorAll('audio,video')];
+  const media = mediaEls.map((el) => ({
+    currentTime: Number.isFinite(el.currentTime) ? el.currentTime : 0,
+    duration: Number.isFinite(el.duration) ? el.duration : null,
+    paused: Boolean(el.paused),
+    ended: Boolean(el.ended),
+    muted: Boolean(el.muted),
+    errorCode: el.error && typeof el.error.code === 'number' ? el.error.code : null,
+    readyState: typeof el.readyState === 'number' ? el.readyState : 0
+  }));
+  const playBtn = document.querySelector('.btn_big_play');
+  const playText = playBtn ? (playBtn.innerText || playBtn.textContent || '').trim() : '';
+  const playActive = Boolean(playBtn && (playBtn.classList.contains('btn_big_play--pause') || /暂停/.test(playText)));
+  const modeBtn = document.querySelector('[class*="btn_big_style_"]');
+  const modeClass = modeBtn ? [...modeBtn.classList].find((name) => name.startsWith('btn_big_style_')) || '' : '';
+  const modeLabel = modeBtn ? ((modeBtn.getAttribute('title') || modeBtn.innerText || modeBtn.textContent || '').trim()) : '';
+  let playMode = null;
+  if (modeBtn) {
+    if (/单曲/.test(modeLabel) || /single/.test(modeClass)) playMode = 1;
+    else if (/随机/.test(modeLabel) || /random/.test(modeClass)) playMode = 2;
+    else if (/顺序/.test(modeLabel) || /order/.test(modeClass)) playMode = 3;
+    else if (/列表|循环/.test(modeLabel) || /list/.test(modeClass)) playMode = 0;
+  }
+  const playModeText = playMode === null ? '' : ['列表循环', '单曲循环', '随机播放', '顺序循环'][playMode];
+  const like = footer?.querySelector('.btn_big_like, .btn_big_fav');
+  const likeLabel = like?.getAttribute('title') || like?.textContent || '';
+  const favorite = like ? /取消喜欢|已喜欢/.test(likeLabel) ||
+    /--(?:like|active)|\bbtn_big_like_yes\b/.test(like.className) : null;
+  const volumeFill = document.querySelector('.player_voice .player_progress__inner .player_progress__play') ||
+    footer?.querySelector('.player_voice .player_progress__inner .player_progress__play') ||
+    footer?.querySelector('.player_voice__bar .player_voice__bar__inner');
+  const volume = volumeFill?.style.width?.endsWith('%') ? Number.parseFloat(volumeFill.style.width) / 100 : null;
+  const ua = navigator.userActivation;
+  let documentId = '';
+  try {
+    documentId = globalThis.__lmrQQWebDocumentId || '';
+    if (!documentId) {
+      documentId = (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function')
+        ? globalThis.crypto.randomUUID()
+        : `${Date.now()}-${String(Math.random()).slice(2)}`;
+      globalThis.__lmrQQWebDocumentId = documentId;
+    }
+  } catch { documentId = ''; }
+  let singleTrackMode = false;
+  try { singleTrackMode = new URL(location.href).searchParams.has('mid'); } catch {}
+  return {
+    pageReady: document.readyState === 'complete',
+    wrongPage: false,
+    originOk: true,
+    pathOk: true,
+    documentId,
+    singleTrackMode,
+    mid,
+    title,
+    artist: field('.song_info__singer', '歌手：'),
+    album: field('.song_info__album', '专辑：'),
+    clockText,
+    clockPosition,
+    clockDuration,
+    progressPercent,
+    loggedIn,
+    playMode,
+    playModeText,
+    volume,
+    favorite,
+    flags,
+    media,
+    controls: {
+      play: Boolean(playBtn),
+      playText,
+      playActive,
+      next: Boolean(document.querySelector('.btn_big_next')),
+      prev: Boolean(document.querySelector('.btn_big_prev')),
+      mode: Boolean(modeBtn),
+      modeText: modeLabel
+    },
+    focused: Boolean(document.hasFocus()),
+    visibility: document.visibilityState,
+    userActivated: Boolean(ua && ua.hasBeenActive),
+    transientActive: Boolean(ua && ua.isActive)
+  };
+}
+
+function pagePause() {
+  const media = [...document.querySelectorAll('audio,video')];
+  if (media.length > 1) return { ok: false, code: 'ambiguous-media' };
+  if (media.length === 1) {
+    const el = media[0];
+    if (el.paused || el.ended) return { ok: true, already: true, method: 'media' };
+    el.pause();
+    return { ok: true, method: 'media' };
+  }
+  const playBtn = document.querySelector('.btn_big_play');
+  if (playBtn && (playBtn.classList.contains('btn_big_play--pause') || /暂停/.test(playBtn.innerText || playBtn.textContent || ''))) {
+    playBtn.click();
+    return { ok: true, method: 'control' };
+  }
+  return { ok: false, code: 'not-playing' };
+}
+
+function pageStartupAudioHold() {
+  // 启动阶段只执行官网自身“暂停”动作：页面若尝试自动续播旧曲，立即在出声前压回暂停。
+  // 不点击开始播放、不请求浏览器手势、不置前窗口；页面就绪与官网提示状态供外层循环等待。
+  const pageReady = document.readyState !== 'loading' && Boolean(document.title);
+  let promptVisible = false;
+  try {
+    promptVisible = [...document.querySelectorAll('.yqq-dialog-wrap,[role="dialog"]')]
+      .some((el) => /无法自动播放|手动点击播放/.test(el.innerText || el.textContent || ''));
+  } catch {}
+  const media = [...document.querySelectorAll('audio,video')];
+  if (media.length > 1) return { active: true, paused: false, method: 'ambiguous-media', pageReady, promptVisible };
+  if (media.length === 1) {
+    const el = media[0];
+    const active = !el.paused && !el.ended;
+    if (active) {
+      el.pause();
+      return { active: true, paused: true, method: 'media', pageReady, promptVisible };
+    }
+    return { active: false, paused: false, method: '', pageReady, promptVisible };
+  }
+  const playBtn = document.querySelector('.btn_big_play');
+  const active = Boolean(playBtn && (playBtn.classList.contains('btn_big_play--pause') || /暂停/.test(playBtn.innerText || playBtn.textContent || '')));
+  if (active) {
+    playBtn.click();
+    return { active: true, paused: true, method: 'control', pageReady, promptVisible };
+  }
+  return { active: false, paused: false, method: '', pageReady, promptVisible };
+}
+
+function pagePlay() {
+  const media = [...document.querySelectorAll('audio,video')];
+  if (media.length > 1) return { ok: false, code: 'ambiguous-media' };
+  if (media.length === 1) {
+    const el = media[0];
+    if (!el.paused && !el.ended) return { ok: true, already: true, method: 'media' };
+    let promise;
+    try {
+      promise = el.play();
+    } catch (error) {
+      const code = error && error.name === 'NotAllowedError' ? 'needs-user-gesture' : 'media-error';
+      return { ok: false, code };
+    }
+    if (!promise || typeof promise.then !== 'function') return { ok: true, method: 'media' };
+    return promise.then(
+      () => ({ ok: true, method: 'media' }),
+      (error) => ({
+        ok: false,
+        code: error && error.name === 'NotAllowedError' ? 'needs-user-gesture' : 'media-error'
+      })
+    );
+  }
+  const playBtn = document.querySelector('.btn_big_play');
+  if (!playBtn) return { ok: false, code: 'control-missing' };
+  const text = playBtn.innerText || playBtn.textContent || '';
+  if (playBtn.classList.contains('btn_big_play--pause') || /暂停/.test(text)) {
+    return { ok: true, already: true, method: 'control' };
+  }
+  playBtn.click();
+  return { ok: true, method: 'control' };
+}
+
+function pageNext() {
+  const btn = document.querySelector('.btn_big_next');
+  if (!btn) return { ok: false, code: 'control-missing' };
+  btn.click();
+  return { ok: true, method: 'control' };
+}
+
+function pagePrev() {
+  const btn = document.querySelector('.btn_big_prev');
+  if (!btn) return { ok: false, code: 'control-missing' };
+  btn.click();
+  return { ok: true, method: 'control' };
+}
+
+function pageSelectQueue(queue, targetMid) {
+  // 使用官网播放器自身的同源队列存储同步（跨窗口 storage 事件）切换曲目，
+  // 不刷新文档、不调用任何私有接口；受限/登录/自动播放仍由官网页面和浏览器决定。
+  if (!Array.isArray(queue) || !queue.length) return { ok: false, code: 'queue-empty' };
+  const index = queue.findIndex((song) => song && song.mid === targetMid);
+  if (index < 0) return { ok: false, code: 'song-not-in-queue' };
+  let parsed;
+  try { parsed = new URL(location.href); } catch { return { ok: false, code: 'wrong-page' }; }
+  if (parsed.searchParams.has('mid')) return { ok: false, code: 'single-track-page' };
+  if (!document.querySelector('.player__ft') || !document.querySelector('.btn_big_play')) {
+    return { ok: false, code: 'player-not-ready' };
+  }
+  if (document.querySelectorAll('audio,video').length > 1) {
+    return { ok: false, code: 'ambiguous-media' };
+  }
+  const frameId = 'lmr-qq-queue-sync-frame';
+  const old = document.getElementById(frameId);
+  if (old) { try { old.remove(); } catch {} }
+  const frame = document.createElement('iframe');
+  frame.id = frameId;
+  frame.style.cssText = 'display:none;width:0;height:0;border:0';
+  frame.tabIndex = -1;
+  frame.setAttribute('aria-hidden', 'true');
+  frame.src = 'about:blank';
+  (document.body || document.documentElement).appendChild(frame);
+  let storage;
+  try { storage = frame.contentWindow && frame.contentWindow.localStorage; } catch { storage = null; }
+  if (!storage) return { ok: false, code: 'storage-unavailable' };
+  const payload = {
+    songList: queue,
+    isAdd: false,
+    isPlay: true,
+    index,
+    time: Date.now(),
+    uin: '',
+    isvip: false
+  };
+  try {
+    storage.setItem('playSongData', JSON.stringify({ value: payload, expire: 0 }));
+  } catch {
+    return { ok: false, code: 'storage-write-failed' };
+  }
+  return { ok: true, method: 'site-storage-sync', index, queueLength: queue.length };
+}
+
+function pageBackupActivationQueue() {
+  try {
+    const raw = localStorage.getItem('playSongData');
+    const hadQueue = typeof raw === 'string' && raw.length > 0;
+    sessionStorage.setItem('__lmrQQActivationQueueBackup', JSON.stringify({ hadQueue, playSongData: raw }));
+    return { ok: true, hadQueue };
+  } catch {
+    return { ok: false, code: 'storage-unavailable' };
+  }
+}
+
+function pageRestoreActivationQueue() {
+  try {
+    const rawBackup = sessionStorage.getItem('__lmrQQActivationQueueBackup');
+    if (!rawBackup) return { ok: false, code: 'no-backup' };
+    const backup = JSON.parse(rawBackup);
+    const frameId = 'lmr-qq-queue-restore-frame';
+    const old = document.getElementById(frameId);
+    if (old) { try { old.remove(); } catch {} }
+    const frame = document.createElement('iframe');
+    frame.id = frameId;
+    frame.style.cssText = 'display:none;width:0;height:0;border:0';
+    frame.tabIndex = -1;
+    frame.setAttribute('aria-hidden', 'true');
+    frame.src = 'about:blank';
+    (document.body || document.documentElement).appendChild(frame);
+    const storage = frame.contentWindow && frame.contentWindow.localStorage;
+    if (!storage) return { ok: false, code: 'storage-unavailable' };
+    if (backup && backup.hadQueue && typeof backup.playSongData === 'string') {
+      storage.setItem('playSongData', backup.playSongData);
+      sessionStorage.removeItem('__lmrQQActivationQueueBackup');
+      return { ok: true, restored: 'queue' };
+    }
+    storage.setItem('playSongData', JSON.stringify({
+      value: { songList: [], isAdd: false, isPlay: false, index: 0, time: Date.now(), uin: '', isvip: false },
+      expire: 0
+    }));
+    sessionStorage.removeItem('__lmrQQActivationQueueBackup');
+    return { ok: true, restored: 'empty' };
+  } catch {
+    return { ok: false, code: 'storage-write-failed' };
+  }
+}
+
+function pageOfficialPrompt() {
+  const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+  if (location.origin !== 'https://y.qq.com' && !/^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(location.origin)) {
+    return { ok: false, code: 'wrong-origin' };
+  }
+  const dialogs = [...document.querySelectorAll('.yqq-dialog-wrap,[role="dialog"]')]
+    .filter((el) => el.getClientRects().length && /无法自动播放|手动点击播放/.test(el.innerText || el.textContent || ''));
+  const dialog = dialogs[0] || null;
+  if (!dialog) return { ok: false, code: 'prompt-missing' };
+  const dialogText = clean(dialog.innerText || dialog.textContent).slice(0, 200);
+  if (!/无法自动播放|手动点击播放/.test(dialogText)) return { ok: false, code: 'prompt-missing' };
+  const candidates = [...dialog.querySelectorAll('button,[role="button"],a')]
+    .filter((el) => el.getClientRects().length > 0 && clean(el.innerText || el.textContent) === '开始播放');
+  if (!candidates.length) return { ok: false, code: 'button-missing', dialogText };
+  let chosen = null;
+  for (const el of candidates) {
+    const rect = el.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0)) continue;
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    if (!(cx > 0 && cy > 0 && cx < vw && cy < vh)) continue;
+    const hit = document.elementFromPoint(cx, cy);
+    const hitButton = hit && hit.closest ? hit.closest('button,[role="button"],a') : null;
+    const selfHit = Boolean(hit && (hit === el || el.contains(hit)) && (!hitButton || hitButton === el || el.contains(hitButton)));
+    if (!chosen) chosen = { el, rect, cx, cy, hit, selfHit };
+    if (selfHit) { chosen = { el, rect, cx, cy, hit, selfHit }; break; }
+  }
+  if (!chosen) return { ok: false, code: 'button-offscreen', dialogText };
+  if (!chosen.selfHit) {
+    return {
+      ok: false,
+      code: 'button-obscured',
+      dialogText,
+      hitTag: chosen.hit ? chosen.hit.tagName : '',
+      hitText: chosen.hit ? clean(chosen.hit.innerText || chosen.hit.textContent).slice(0, 60) : ''
+    };
+  }
+  let queueFirstMid = '';
+  let queueCurrentMid = '';
+  let queueIndex = null;
+  let queueCount = 0;
+  try {
+    const raw = localStorage.getItem('playSongData');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const value = parsed && parsed.value && typeof parsed.value === 'object' ? parsed.value : parsed;
+      const list = value && Array.isArray(value.songList) ? value.songList : [];
+      queueCount = list.length;
+      if (Number.isInteger(value && value.index)) queueIndex = value.index;
+      if (list[0]) queueFirstMid = String(list[0].mid || list[0].songmid || '');
+      const current = Number.isInteger(queueIndex) ? list[queueIndex] : list[0];
+      if (current) queueCurrentMid = String(current.mid || current.songmid || '');
+    }
+  } catch {}
+  return {
+    ok: true,
+    dialogText,
+    buttonText: '开始播放',
+    x: chosen.cx,
+    y: chosen.cy,
+    rect: { x: chosen.rect.left, y: chosen.rect.top, width: chosen.rect.width, height: chosen.rect.height },
+    hitOk: true,
+    hitTag: chosen.hit ? chosen.hit.tagName : '',
+    hitIsSelfOrChild: true,
+    pointerEvents: getComputedStyle(chosen.el).pointerEvents || '',
+    queueFirstMid,
+    queueCurrentMid,
+    queueIndex,
+    queueCount,
+    dialogCount: dialogs.length
+  };
+}
+
+function pageSeek(position) {
+  const media = [...document.querySelectorAll('audio,video')];
+  if (media.length > 1) return { ok: false, code: 'ambiguous-media' };
+  const isVisible = (el) => {
+    if (!el || !el.getClientRects().length) return false;
+    const style = getComputedStyle(el);
+    return style.visibility !== 'hidden' && style.display !== 'none';
+  };
+  const footer = document.querySelector('.player__ft');
+  const tryEl = document.querySelector('.player_music__try');
+  const tryText = tryEl ? (tryEl.innerText || tryEl.textContent || '') : '';
+  const footerText = footer ? (footer.innerText || footer.textContent || '') : '';
+  const preview = (isVisible(tryEl) && /试听/.test(tryText)) ||
+    (isVisible(footer) && /试听/.test(footerText));
+  if (preview) {
+    return { ok: false, code: 'seek-unavailable', error: '当前歌曲仅可试听，官网试听片段不支持拖动进度' };
+  }
+  const target = Number(position);
+  if (!Number.isFinite(target) || target < 0) return { ok: false, code: 'invalid-position' };
+  const mediaDuration = media.length === 1 && Number.isFinite(media[0].duration) && media[0].duration > 0
+    ? media[0].duration
+    : 0;
+  const timeSource = (document.querySelector('.player_music__time') || document.querySelector('.player__ft') || document.body || {}).innerText || '';
+  const clockMatch = timeSource.match(/\d{1,2}:\d{2}\s*\/\s*(\d{1,2}:\d{2})/);
+  let clockDuration = 0;
+  if (clockMatch) {
+    const parts = clockMatch[1].split(':').map(Number);
+    clockDuration = parts[0] * 60 + parts[1];
+  }
+  const duration = mediaDuration || clockDuration;
+  if (!(duration > 0)) return { ok: false, code: 'seek-unavailable' };
+  const clamped = Math.min(Math.max(0, target), Math.max(0, duration - 0.1));
+  const bar = document.querySelector('.player_progress');
+  if (bar) {
+    const rect = bar.getBoundingClientRect();
+    if (!(rect.width > 0) || !(rect.height > 0)) return { ok: false, code: 'seek-unavailable' };
+    const x = rect.left + rect.width * (clamped / duration);
+    const y = rect.top + rect.height / 2;
+    const fire = (targetEl, type, buttons) => {
+      targetEl.dispatchEvent(new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        view: window,
+        clientX: x,
+        clientY: y,
+        button: 0,
+        buttons
+      }));
+    };
+    fire(bar, 'mousedown', 1);
+    fire(document, 'mousemove', 1);
+    fire(document, 'mouseup', 0);
+    fire(bar, 'click', 0);
+    if (media.length === 1) {
+      try { media[0].currentTime = clamped; } catch {}
+    }
+    return { ok: true, method: 'progress-control', target: clamped, duration };
+  }
+  if (media.length === 1) {
+    try {
+      media[0].currentTime = clamped;
+      return { ok: true, method: 'media', target: clamped, duration };
+    } catch {
+      return { ok: false, code: 'seek-unavailable' };
+    }
+  }
+  return { ok: false, code: 'seek-unavailable' };
+}
+
+function pageCycleMode() {
+  const btn = document.querySelector('[class*="btn_big_style_"]');
+  if (!btn) return { ok: false, code: 'control-missing' };
+  btn.click();
+  return { ok: true, method: 'control' };
+}
+
+function pageExtra(action, volume) {
+  const footer = document.querySelector('.player__ft');
+  if (action === 'favorite') {
+    const like = footer?.querySelector('.btn_big_like, .btn_big_fav');
+    if (!like) return { ok: false };
+    like.click();
+    return { ok: true };
+  }
+  const bar = document.querySelector('.player_voice .player_progress__inner') ||
+    footer?.querySelector('.player_voice .player_progress__inner') ||
+    footer?.querySelector('.player_voice__bar');
+  const rect = bar?.getBoundingClientRect();
+  if (!rect?.width) return { ok: false };
+  const x = rect.left + rect.width * volume;
+  const y = rect.top + rect.height / 2;
+  for (const type of ['mousedown', 'mouseup', 'click']) {
+    bar.dispatchEvent(new MouseEvent(type, {
+      bubbles: true, cancelable: true, clientX: x, clientY: y, buttons: type === 'mousedown' ? 1 : 0
+    }));
+  }
+  return { ok: true };
+}
+
+function pageQueue() {
+  const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+  const parseMid = (href) => {
+    try {
+      const pathname = new URL(href, location.href).pathname;
+      const m = pathname.match(/\/songDetail\/([0-9A-Za-z]{14})/);
+      return m ? m[1] : '';
+    } catch { return ''; }
+  };
+  let pageIndex = null;
+  let storedItems = [];
+  try {
+    const raw = localStorage.getItem('playSongData');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const value = parsed && typeof parsed === 'object' ? (parsed.value && typeof parsed.value === 'object' ? parsed.value : parsed) : null;
+      if (value && Number.isInteger(value.index) && value.index >= 0) pageIndex = value.index;
+      if (value && Array.isArray(value.songList)) {
+        storedItems = value.songList.map((song) => {
+          const mid = String(song && (song.mid || song.songmid) || '').trim();
+          const singers = Array.isArray(song && song.singer)
+            ? song.singer.map((x) => x && (x.name || x.title) || '').filter(Boolean).join(' / ')
+            : '';
+          return {
+            mid,
+            name: clean(song && (song.name || song.title || song.songname) || ''),
+            artist: clean(singers),
+            duration: Number(song && song.interval) || 0,
+            disabled: Boolean(song && (song.disabled || (song.action && song.action.play === 0)))
+          };
+        }).filter((item) => /^[0-9A-Za-z]{14}$/.test(item.mid));
+      }
+    }
+  } catch {}
+  let domItems = [];
+  try {
+    domItems = [...document.querySelectorAll('.songlist__item')].map((li) => {
+      const link = li.querySelector('a[href*="/songDetail/"]');
+      const href = link ? (link.getAttribute('href') || '') : '';
+      const mid = parseMid(href);
+      const nameEl = li.querySelector('.songlist__songname_txt') || link;
+      const artistEl = li.querySelector('.songlist__artist, .songlist__singer');
+      const timeEl = li.querySelector('.songlist__time');
+      let duration = 0;
+      if (timeEl) {
+        const m = clean(timeEl.innerText || timeEl.textContent || '').match(/^(\d{1,2}):(\d{2})$/);
+        if (m) duration = Number(m[1]) * 60 + Number(m[2]);
+      }
+      const playBtn = li.querySelector('.list_menu__play');
+      return {
+        mid,
+        name: clean(nameEl ? (nameEl.getAttribute('title') || nameEl.innerText || nameEl.textContent || '') : ''),
+        artist: clean(artistEl ? (artistEl.innerText || artistEl.textContent || '') : ''),
+        duration,
+        disabled: Boolean(li.classList.contains('songlist__item--disabled') || (playBtn && playBtn.classList.contains('list_menu__item--disabled')))
+      };
+    }).filter((item) => /^[0-9A-Za-z]{14}$/.test(item.mid));
+  } catch {}
+  const items = domItems.length ? domItems : storedItems;
+  return { ok: true, items: items.slice(0, 500), pageIndex, count: items.length };
+}
+
+function pageSelectQueueIndex(index) {
+  const targetIndex = Number(index);
+  if (!Number.isInteger(targetIndex) || targetIndex < 0) return { ok: false, code: 'queue-index-invalid' };
+  let parsed;
+  try { parsed = JSON.parse(localStorage.getItem('playSongData') || 'null'); } catch { parsed = null; }
+  const value = parsed && typeof parsed === 'object' ? (parsed.value && typeof parsed.value === 'object' ? parsed.value : parsed) : null;
+  if (!value || !Array.isArray(value.songList) || !value.songList.length) return { ok: false, code: 'queue-unavailable' };
+  if (targetIndex >= value.songList.length) return { ok: false, code: 'queue-index-invalid' };
+  const target = value.songList[targetIndex];
+  const targetMid = String(target && (target.mid || target.songmid) || '').trim();
+  if (!/^[0-9A-Za-z]{14}$/.test(targetMid)) return { ok: false, code: 'queue-index-invalid' };
+  try { if (new URL(location.href).searchParams.has('mid')) return { ok: false, code: 'single-track-page' }; } catch {}
+  if (!document.querySelector('.player__ft') || !document.querySelector('.btn_big_play') || !document.querySelector('[class*="btn_big_style_"]')) {
+    return { ok: false, code: 'player-not-ready' };
+  }
+  const frameId = 'lmr-qq-queue-sync-frame';
+  const old = document.getElementById(frameId);
+  if (old) { try { old.remove(); } catch {} }
+  const frame = document.createElement('iframe');
+  frame.id = frameId;
+  frame.style.cssText = 'display:none;width:0;height:0;border:0';
+  frame.tabIndex = -1;
+  frame.setAttribute('aria-hidden', 'true');
+  frame.src = 'about:blank';
+  (document.body || document.documentElement).appendChild(frame);
+  let storage;
+  try { storage = frame.contentWindow && frame.contentWindow.localStorage; } catch { storage = null; }
+  if (!storage) return { ok: false, code: 'storage-unavailable' };
+  const payload = {
+    ...value,
+    songList: value.songList,
+    isAdd: false,
+    isPlay: true,
+    index: targetIndex,
+    time: Date.now(),
+    uin: value.uin || '',
+    isvip: Boolean(value.isvip)
+  };
+  try {
+    storage.setItem('playSongData', JSON.stringify({ value: payload, expire: 0 }));
+  } catch {
+    return { ok: false, code: 'storage-write-failed' };
+  }
+  return { ok: true, method: 'site-storage-sync', index: targetIndex, targetMid, queueLength: value.songList.length };
+}
+
+function pageAccountPlaylists() {
+  return (async () => {
+    const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+    const parseList = (doc) => {
+      const items = [];
+      const seen = new Set();
+      for (const li of [...doc.querySelectorAll('.playlist__item')]) {
+        const links = [...li.querySelectorAll('a[href*="/playlist/"]')];
+        let id = '';
+        for (const link of links) {
+          try {
+            const m = new URL(link.getAttribute('href') || '', location.href).pathname.match(/\/playlist\/([1-9]\d{0,15})/);
+            if (m) { id = m[1]; break; }
+          } catch {}
+        }
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        const titleEl = li.querySelector('.playlist__title_txt, .playlist__title');
+        let name = titleEl ? clean(titleEl.innerText || titleEl.textContent || '') : '';
+        if (!name) {
+          for (const link of links) {
+            const text = clean(link.innerText || link.textContent || '');
+            if (text && !/播放|添加|下载|分享|删除/.test(text)) { name = text; break; }
+          }
+        }
+        if (!name) continue;
+        let count = null;
+        const numberEl = li.querySelector('.playlist__number');
+        const countSource = numberEl ? clean(numberEl.innerText || numberEl.textContent || '') : clean(li.innerText || '');
+        const countMatch = countSource.match(/(\d+)\s*首/);
+        if (countMatch) count = Number(countMatch[1]);
+        const img = li.querySelector('.playlist__cover img, .playlist__pic img');
+        let cover = '';
+        if (img) {
+          try {
+            const src = img.getAttribute('src') || img.getAttribute('data-src') || '';
+            if (src) {
+              const u = new URL(src, location.href);
+              if ((u.protocol === 'https:' || u.protocol === 'http:') &&
+                /(^|\.)(y\.qq\.com|gtimg\.cn|qpic\.cn)$/.test(u.hostname)) {
+                cover = u.origin + u.pathname;
+              }
+            }
+          } catch {}
+        }
+        items.push({ id, name, count, cover });
+        if (items.length >= 100) break;
+      }
+      return items;
+    };
+    const loadFrame = (path) => new Promise((resolve) => {
+      const frame = document.createElement('iframe');
+      frame.style.cssText = 'position:fixed;left:-9999px;top:0;width:1200px;height:900px;opacity:0;pointer-events:none';
+      frame.tabIndex = -1;
+      frame.setAttribute('aria-hidden', 'true');
+      let done = false;
+      let readyAt = 0;
+      const finish = (result) => {
+        if (done) return;
+        done = true;
+        try { frame.remove(); } catch {}
+        resolve(result);
+      };
+      const deadline = Date.now() + 8000;
+      const poll = () => {
+        if (done) return;
+        if (Date.now() > deadline) {
+          finish({ ok: true, items: [], timedOut: true });
+          return;
+        }
+        let doc = null;
+        try { doc = frame.contentDocument; } catch { doc = null; }
+        if (doc) {
+          let text = '';
+          try { text = doc.body ? (doc.body.innerText || doc.body.textContent || '') : ''; } catch {}
+          if (/立即登录|请先登录|QQ登录|微信登录/.test(text) && !doc.querySelector('.profile__name')) {
+            finish({ ok: false, code: 'login-required', loggedIn: false });
+            return;
+          }
+          if (doc.readyState === 'complete') {
+            const items = parseList(doc);
+            if (items.length) { finish({ ok: true, items }); return; }
+            if (/什么也没有|暂无歌单|还没有|空空如也|还没有创建/.test(text)) {
+              finish({ ok: true, items: [] });
+              return;
+            }
+            if (!readyAt) readyAt = Date.now();
+            if (readyAt && Date.now() - readyAt > 4000) {
+              finish({ ok: true, items: [] });
+              return;
+            }
+          }
+        }
+        setTimeout(poll, 150);
+      };
+      try {
+        frame.src = path;
+        (document.body || document.documentElement).appendChild(frame);
+      } catch {
+        finish({ ok: false, code: 'account-playlists-unavailable' });
+        return;
+      }
+      setTimeout(poll, 150);
+    });
+    const [created, subscribed] = await Promise.all([
+      loadFrame('/n/ryqq_v2/profile/create'),
+      loadFrame('/n/ryqq_v2/profile/like/playlist')
+    ]);
+    if ((created && created.code === 'login-required') || (subscribed && subscribed.code === 'login-required')) {
+      return { ok: false, code: 'login-required', loggedIn: false };
+    }
+    if (created.timedOut && subscribed.timedOut) {
+      return { ok: false, code: 'account-playlists-unavailable' };
+    }
+    return {
+      ok: true,
+      loggedIn: true,
+      created: created.items || [],
+      subscribed: subscribed.items || []
+    };
+  })();
+}
+
+function pageAccountPlaylist(id) {
+  return (async () => {
+    const rawId = String(id || '');
+    if (!/^[1-9]\d{0,15}$/.test(rawId)) return { ok: false, code: 'playlist-unavailable' };
+    const payload = encodeURIComponent(JSON.stringify({
+      comm: { ct: 24, cv: 0 },
+      req_1: {
+        module: 'music.srfDissInfo.aiDissInfo',
+        method: 'uniform_get_Dissinfo',
+        param: { disstid: Number(rawId), enc_host_uin: '', tag: 1, userinfo: 1, songinfo: 1, song_detail: 1 }
+      }
+    }));
+    try {
+      const res = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg?data=' + payload, {
+        credentials: 'include',
+        headers: { Accept: 'application/json' }
+      });
+      if (!res || !res.ok) return { ok: false, code: 'playlist-unavailable' };
+      const data = await res.json();
+      const r = data && data.req_1 && data.req_1.data;
+      if (!data || data.code !== 0 || !data.req_1 || data.req_1.code !== 0 || !r || !r.dirinfo) {
+        return { ok: false, code: 'playlist-unavailable' };
+      }
+      const dir = r.dirinfo;
+      const songlist = Array.isArray(r.songlist) ? r.songlist : [];
+      const idMatches = String(dir.id) === rawId;
+      return {
+        ok: true,
+        id: idMatches ? String(dir.id) : rawId,
+        name: typeof dir.title === 'string' ? dir.title : '',
+        total: Number(dir.songnum) || 0,
+        songlist
+      };
+    } catch {
+      return { ok: false, code: 'playlist-unavailable' };
+    }
+  })();
+}
+
+function guardExpression(origin, op, bodyExpression) {
+  return `${op} (() => {
+    const expectedOrigin = ${JSON.stringify(origin)};
+    const pathPrefix = ${JSON.stringify(PLAYER_PATH)};
+    if (location.origin !== expectedOrigin || !location.pathname.startsWith(pathPrefix)) {
+      return { __wrongPage: true, pageReady: false, originOk: location.origin === expectedOrigin, pathOk: location.pathname.startsWith(pathPrefix) };
+    }
+    return ${bodyExpression};
+  })()`;
+}
+
+function snapshotExpression(origin, waitForAccountHydration = false) {
+  return guardExpression(origin, '/* op:snapshot */', `(${pageSnapshot.toString()})(${waitForAccountHydration === true})`);
+}
+
+function actionExpression(origin, op, fn, args = []) {
+  return guardExpression(origin, op, `(() => {
+    const result = (${fn.toString()})(...${JSON.stringify(args)});
+    return result;
+  })()`);
+}
+
+function startupAudioHoldExpression(origin) {
+  return `/* op:startup-audio-hold */ (() => {
+    const expectedOrigin = ${JSON.stringify(origin)};
+    const pathPrefix = ${JSON.stringify(PLAYER_PATH)};
+    const originOk = location.origin === expectedOrigin;
+    const pathOk = originOk && location.pathname.startsWith(pathPrefix);
+    const pageReady = originOk && document.readyState !== 'loading' && Boolean(document.title);
+    if (!pathOk) return { __wrongPage: true, originOk, pathOk, pageReady, active: false, paused: false, method: '' };
+    return (${pageStartupAudioHold.toString()})();
+  })()`;
+}
+
+function selectQueueExpression(origin, queue, targetMid) {
+  return guardExpression(
+    origin,
+    '/* op:select-queue */',
+    `(${pageSelectQueue.toString()})(${JSON.stringify(queue)}, ${JSON.stringify(targetMid)})`
+  );
+}
+
+function seekExpression(origin, position) {
+  return guardExpression(
+    origin,
+    '/* op:seek */',
+    `/* seek-target:${Number(position)} */ (${pageSeek.toString()})(${JSON.stringify(Number(position))})`
+  );
+}
+
+function queueExpression(origin) {
+  return guardExpression(origin, '/* op:queue */', `(${pageQueue.toString()})()`);
+}
+
+function officialPromptExpression(origin) {
+  return guardExpression(origin, '/* op:official-prompt */', `(${pageOfficialPrompt.toString()})()`);
+}
+
+function backupActivationQueueExpression(origin) {
+  return guardExpression(origin, '/* op:backup-activation-queue */', `(${pageBackupActivationQueue.toString()})()`);
+}
+
+function restoreActivationQueueExpression(origin) {
+  return guardExpression(origin, '/* op:restore-activation-queue */', `(${pageRestoreActivationQueue.toString()})()`);
+}
+
+function selectQueueIndexExpression(origin, index) {
+  return guardExpression(
+    origin,
+    '/* op:select-queue-index */',
+    `/* queue-index:${Number(index)} */ (${pageSelectQueueIndex.toString()})(${JSON.stringify(Number(index))})`
+  );
+}
+
+function accountPlaylistsExpression(origin) {
+  return guardExpression(origin, '/* op:account-playlists */', `(${pageAccountPlaylists.toString()})()`);
+}
+
+function accountPlaylistExpression(origin, id) {
+  return guardExpression(
+    origin,
+    '/* op:account-playlist */',
+    `/* account-id:${String(id)} */ (${pageAccountPlaylist.toString()})(${JSON.stringify(String(id))})`
+  );
+}
+
+function trackIdentity(snap) {
+  return [snap.mid || '', snap.title || '', snap.artist || '', snap.clockDuration == null ? '' : snap.clockDuration].join('|');
+}
+
+function snapMediaCount(snap) {
+  return snap && Array.isArray(snap.media) ? snap.media.length : 0;
+}
+
+function snapDurationSeconds(snap) {
+  const media = snap && Array.isArray(snap.media) ? snap.media : [];
+  if (media.length === 1 && Number.isFinite(media[0].duration) && media[0].duration > 0) return media[0].duration;
+  if (snap && Number.isFinite(snap.clockDuration) && snap.clockDuration > 0) return snap.clockDuration;
+  return 0;
+}
+
+function snapTimelinePosition(snap) {
+  const media = snap && Array.isArray(snap.media) ? snap.media : [];
+  if (media.length === 1 && Number.isFinite(media[0].currentTime) && media[0].currentTime >= 0) return media[0].currentTime;
+  const duration = snapDurationSeconds(snap);
+  if (snap && Number.isFinite(snap.progressPercent) && snap.progressPercent >= 0 && duration > 0) {
+    return Math.min(duration, Math.max(0, (snap.progressPercent / 100) * duration));
+  }
+  if (snap && Number.isFinite(snap.clockPosition) && snap.clockPosition >= 0) return snap.clockPosition;
+  return 0;
+}
+
+function snapOfficialUi(snap) {
+  if (!snap || !snap.controls) return false;
+  const controls = snap.controls;
+  return snapMediaCount(snap) === 0 &&
+    Boolean(controls.play && controls.next && controls.prev) &&
+    (snapDurationSeconds(snap) > 0 || Number.isFinite(snap.progressPercent) || controls.playActive === true);
+}
+
+function snapPlayActive(snap) {
+  if (!snap || !snap.controls) return false;
+  if (snap.controls.playActive === true) return true;
+  return /暂停/.test(String(snap.controls.playText || ''));
+}
+function snapPlaybackActive(snap) {
+  if (!snap) return false;
+  const media = Array.isArray(snap.media) ? snap.media : [];
+  if (media.length > 1) return false;
+  if (media.length === 1) {
+    const single = media[0];
+    return Boolean(single && !single.paused && !single.ended && single.errorCode == null);
+  }
+  return Boolean(snapOfficialUi(snap) && snapPlayActive(snap));
+}
+
+const FIRST_PLAY_SELECTION_ERROR = '首次播放尚未激活，所选歌曲未开始；请先在电脑专用 QQ 音乐窗口点一次播放，激活后回到手机重新选择歌曲';
+function hasExistingTrack(snap) {
+  if (!snap) return false;
+  return Boolean(
+    (typeof snap.mid === 'string' && snap.mid.trim()) ||
+    (typeof snap.title === 'string' && snap.title.trim())
+  );
+}
+function createQQWebAdapter(options = {}) {
+  const enabled = options.enabled === true;
+  const platform = options.platform || process.platform;
+  const env = options.env || process.env;
+  const allowLocalFixture = options.allowLocalFixture === true;
+  const origin = normalizeBaseUrl(options.baseUrl || OFFICIAL_ORIGIN, allowLocalFixture);
+  const profileDir = options.profileDir || '';
+  const muteAudio = options.muteAudio !== false;
+  const autoReconnect = options.autoReconnect !== false;
+  const preserveDocument = options.preserveDocument === true;
+  const requireObservedAutoplayBlock = options.requireObservedAutoplayBlock === true;
+  const allowOfficialPromptClick = options.allowOfficialPromptClick === true;
+  const allowPageRecovery = options.allowPageRecovery !== undefined
+    ? options.allowPageRecovery === true
+    : !preserveDocument;
+  const sessionFactory = typeof options.sessionFactory === 'function' ? options.sessionFactory : null;
+  const sleep = typeof options.sleep === 'function'
+    ? options.sleep
+    : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const now = typeof options.now === 'function' ? options.now : () => Date.now();
+  const pollMs = Number.isFinite(Number(options.pollMs)) ? Math.max(0, Number(options.pollMs)) : 250;
+  const settleMs = Number.isFinite(Number(options.settleMs)) ? Math.max(0, Number(options.settleMs)) : 4500;
+  const navigationTimeoutMs = Number.isFinite(Number(options.navigationTimeoutMs)) ? Math.max(50, Number(options.navigationTimeoutMs)) : 20000;
+  const playVerifyTimeoutMs = Number.isFinite(Number(options.playVerifyTimeoutMs)) ? Math.max(50, Number(options.playVerifyTimeoutMs)) : 5000;
+  const progressSampleMs = Number.isFinite(Number(options.progressSampleMs)) ? Math.max(0, Number(options.progressSampleMs)) : 900;
+  const minProgress = Number.isFinite(Number(options.minProgress)) ? Math.max(0.01, Number(options.minProgress)) : 0.15;
+  const pauseObserveMs = Number.isFinite(Number(options.pauseObserveMs)) ? Math.max(0, Number(options.pauseObserveMs)) : 350;
+  const trackSwitchTimeoutMs = Number.isFinite(Number(options.trackSwitchTimeoutMs)) ? Math.max(50, Number(options.trackSwitchTimeoutMs)) : 6000;
+  const sameDocumentSwitchTimeoutMs = Number.isFinite(Number(options.sameDocumentSwitchTimeoutMs))
+    ? Math.max(50, Number(options.sameDocumentSwitchTimeoutMs))
+    : Math.max(trackSwitchTimeoutMs, 8000);
+  const evaluateTimeoutMs = Number.isFinite(Number(options.evaluateTimeoutMs)) ? Math.max(100, Number(options.evaluateTimeoutMs)) : 12000;
+
+  let session = null;
+  let sessionName = '';
+  let started = false;
+  let connectionState = 'stopped';
+  let lastMid = null;
+  let lastUrl = null;
+  let reconnectCount = 0;
+  let lastErrorCode = null;
+  let lastDocumentId = null;
+  let documentChanges = 0;
+  let lastLoggedIn = null;
+  let lastPlayMode = null;
+  let queue = Promise.resolve();
+
+  function firstPlayBlocked(snap) {
+    return snap.userActivated !== true && (!requireObservedAutoplayBlock || snap.flags?.autoplayBlocked);
+  }
+
+  async function restoreActivationBackupLocked() {
+    if (!session || !session.isAlive()) return { ok: false, code: 'browser-disconnected' };
+    try {
+      return await session.evaluate(restoreActivationQueueExpression(origin), {
+        awaitPromise: false,
+        timeout: evaluateTimeoutMs
+      });
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+      return { ok: false, code: error.code || 'restore-failed' };
+    }
+  }
+
+  async function probeOfficialPromptLocked() {
+    if (!session || !session.isAlive() || typeof session.clickAt !== 'function') {
+      return { ok: false, code: 'input-click-disabled' };
+    }
+    try {
+      return await session.evaluate(officialPromptExpression(origin), {
+        awaitPromise: false,
+        timeout: evaluateTimeoutMs
+      });
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+      return { ok: false, code: error.code || 'evaluation-failed' };
+    }
+  }
+
+  function enqueue(fn) {
+    const p = queue.then(fn, fn);
+    queue = p.then(() => {}, () => {});
+    return p;
+  }
+
+  function profileCheck() {
+    return validateDedicatedProfile(profileDir, { platform, env, home: options.home });
+  }
+
+  function resolveRuntimeBrowser() {
+    if (sessionFactory) {
+      return { path: options.executablePath || 'test-browser', name: 'test', available: true, explicit: true };
+    }
+    return resolveBrowserExecutable({
+      executablePath: options.executablePath,
+      platform,
+      env,
+      exists: options.browserExists,
+      home: options.home
+    });
+  }
+
+  function playerUrl(mid) {
+    return `${origin}${PLAYER_PATH}?mid=${encodeURIComponent(mid)}`;
+  }
+
+  function basePlayerUrl() {
+    return `${origin}${PLAYER_PATH}`;
+  }
+
+  function observeSnapshot(snap) {
+    if (!snap || typeof snap !== 'object') return snap;
+    const docId = typeof snap.documentId === 'string' && snap.documentId ? snap.documentId : null;
+    if (docId) {
+      if (lastDocumentId && docId !== lastDocumentId) documentChanges++;
+      lastDocumentId = docId;
+    }
+    if (snap.pageReady && (snap.loggedIn === true || snap.loggedIn === false)) {
+      lastLoggedIn = snap.loggedIn;
+    }
+    if (snap.pageReady && Number.isInteger(snap.playMode) && snap.playMode >= 0 && snap.playMode <= 3) {
+      lastPlayMode = snap.playMode;
+    }
+    return snap;
+  }
+
+  function currentTargetId() {
+    try {
+      if (session && typeof session.info === 'function') {
+        const info = session.info();
+        if (info && info.targetId) return String(info.targetId);
+      }
+    } catch {}
+    return null;
+  }
+
+  function baseState(extra = {}) {
+    return {
+      ok: false,
+      running: false,
+      known: false,
+      client: 'qq-web',
+      title: '',
+      artist: '',
+      album: '',
+      mid: lastMid || '',
+      playing: false,
+      status: 'Unknown',
+      position: 0,
+      duration: 0,
+      seekable: false,
+      transport: false,
+      loggedIn: lastLoggedIn,
+      loginRequired: lastLoggedIn === false,
+      firstPlayRequired: false,
+      playMode: lastPlayMode,
+      playModeText: lastPlayMode === null || lastPlayMode === undefined ? '' : ['列表循环', '单曲循环', '随机播放', '顺序循环'][lastPlayMode] || '',
+      sm: false,
+      background: null,
+      focused: null,
+      visibility: null,
+      userActivated: null,
+      mediaCount: 0,
+      documentId: null,
+      code: null,
+      error: null,
+      notice: null,
+      ...extra
+    };
+  }
+
+  function disabledState(extra = {}) {
+    return baseState({
+      code: 'disabled',
+      error: 'QQ 官方网页后台控制未启用（需显式开启）',
+      ...extra
+    });
+  }
+
+  function isTransportError(error) {
+    return Boolean(error && (error.code === 'browser-disconnected' || error.code === 'browser-start-failed'));
+  }
+
+  function normalizeState(snap, extra = {}) {
+    const media = Array.isArray(snap.media) ? snap.media : [];
+    const flags = snap.flags || {};
+    const mediaCount = media.length;
+    const single = mediaCount === 1 ? media[0] : null;
+    const loggedIn = snap.loggedIn === true ? true : (snap.loggedIn === false ? false : (flags.loginRequired ? false : null));
+    if (loggedIn !== null && snap.pageReady) lastLoggedIn = loggedIn;
+    const loginRequired = Boolean(loggedIn === false || flags.loginRequired);
+    const playMode = Number.isInteger(snap.playMode) && snap.playMode >= 0 && snap.playMode <= 3 ? snap.playMode : null;
+    if (playMode !== null && snap.pageReady) lastPlayMode = playMode;
+    const playModeText = playMode === null ? '' : (snap.playModeText || ['列表循环', '单曲循环', '随机播放', '顺序循环'][playMode] || '');
+    // 官网现代播放器用 QMA Web Audio 引擎，页面里没有 <audio>/<video>；页面关闭警告后以
+    // 官网自身的播放按钮状态与进度读回为准，不再把“没有媒体元素”误判为不能播控。
+    const autoplayBlocked = Boolean(flags.autoplayBlocked && snap.userActivated !== true);
+    let playing = false;
+    let status = 'Unknown';
+    let code = null;
+    let error = null;
+    let notice = null;
+
+    if (loginRequired) {
+      code = 'login-required';
+      error = loggedIn === false ? '请先在电脑专用 QQ 音乐窗口登录' : '需要在专用浏览器中登录 QQ 音乐';
+    } else if (flags.restricted) {
+      code = 'playback-restricted';
+      error = '当前歌曲无法播放或受版权/会员限制';
+    } else if (flags.playbackError) {
+      code = 'playback-error';
+      error = '官网播放器提示播放失败';
+    } else if (mediaCount > 1) {
+      code = 'ambiguous-media';
+      error = '页面中存在多个媒体播放器，无法安全控制';
+    } else if (single && single.errorCode !== null) {
+      code = 'media-error';
+      error = '媒体播放出错';
+    } else if (autoplayBlocked) {
+      code = 'needs-user-gesture';
+      error = '浏览器要求先在官网页面手动点一次播放';
+    } else if (flags.preview) {
+      // 仅可试听是当前歌曲的播放事实提示，不应阻断暂停/续播/切歌/换曲；只有进度拖动保持禁用。
+      notice = 'preview-only';
+    }
+
+    const known = Boolean(snap.mid || snap.title);
+    if (single) {
+      if (!single.paused && !single.ended && single.errorCode == null && !flags.loginRequired && !flags.restricted && !flags.playbackError) {
+        playing = true;
+        status = 'Playing';
+        if (code === 'needs-user-gesture') {
+          code = null;
+          error = null;
+        }
+      } else if (single.paused) {
+        status = flags.loginRequired || flags.restricted || flags.playbackError || autoplayBlocked ? 'Blocked' : 'Paused';
+      } else if (single.ended) {
+        status = 'Stopped';
+      } else {
+        status = 'Unknown';
+      }
+    } else if (mediaCount === 0) {
+      const uiPlaying = Boolean(
+        !loginRequired &&
+        !flags.restricted &&
+        !flags.playbackError &&
+        known &&
+        snapOfficialUi(snap) &&
+        snapPlayActive(snap)
+      );
+      if (uiPlaying) {
+        playing = true;
+        status = 'Playing';
+        if (code === 'needs-user-gesture') {
+          code = null;
+          error = null;
+        }
+      } else if (code) {
+        status = 'Blocked';
+      } else if (known) {
+        status = snap.userActivated === false ? 'Stopped' : 'Paused';
+      } else {
+        status = 'Stopped';
+      }
+    } else {
+      status = code ? 'Blocked' : 'Stopped';
+    }
+
+    let position = 0;
+    let duration = 0;
+    if (single) {
+      position = Number.isFinite(single.currentTime) && single.currentTime >= 0 ? single.currentTime : 0;
+      duration = snapDurationSeconds(snap);
+    } else if (mediaCount === 0) {
+      position = snapTimelinePosition(snap);
+      duration = Number.isFinite(snap.clockDuration) ? snap.clockDuration : 0;
+    }
+
+    if (preserveDocument && known && !playing && !code && loginRequired !== true && snap.userActivated === false && firstPlayBlocked(snap)) {
+      code = 'needs-user-gesture';
+      error = '浏览器要求先在官网页面手动点一次播放';
+      status = 'Blocked';
+    }
+    const firstPlayRequired = Boolean(snap.pageReady && loggedIn === true && snap.userActivated === false && !playing && firstPlayBlocked(snap));
+    const singleReady = mediaCount === 1 && !(single && single.errorCode !== null);
+    const uiReady = mediaCount === 0 && known && snapOfficialUi(snap) && !autoplayBlocked &&
+      (playing || snap.userActivated === true || requireObservedAutoplayBlock);
+    const transport = Boolean(
+      !loginRequired &&
+      !flags.restricted &&
+      !flags.playbackError &&
+      !autoplayBlocked &&
+      !code &&
+      (singleReady || uiReady)
+    );
+    const seekable = Boolean(
+      snap.pageReady &&
+      snap.loggedIn !== false &&
+      !loginRequired &&
+      !flags.restricted &&
+      !flags.playbackError &&
+      duration > 0 &&
+      !flags.preview &&
+      !(single && single.errorCode !== null)
+    );
+
+    return baseState({
+      ok: Boolean(snap.pageReady && known && !loginRequired),
+      running: true,
+      known,
+      title: snap.title || '',
+      artist: snap.artist || '',
+      album: snap.album || '',
+      mid: snap.mid || '',
+      playing,
+      status,
+      position: round3(position),
+      duration: round3(duration),
+      loggedIn,
+      loginRequired,
+      firstPlayRequired,
+      playMode,
+      playModeText,
+      volume: snap.volume ?? null,
+      favorite: snap.favorite ?? null,
+      seekable,
+      transport,
+      sm: false,
+      background: Boolean(!snap.focused && snap.visibility === 'hidden'),
+      focused: Boolean(snap.focused),
+      visibility: snap.visibility || 'hidden',
+      userActivated: Boolean(snap.userActivated),
+      mediaCount,
+      documentId: snap.documentId || null,
+      code: code || null,
+      error: error || null,
+      notice: notice || null,
+      ...extra
+    });
+  }
+
+  async function readSnapshotRaw() {
+    if (!session) throw new QQWebError('browser-disconnected', '专用浏览器未连接');
+    const value = await session.evaluate(snapshotExpression(origin, requireObservedAutoplayBlock), {
+      awaitPromise: false,
+      timeout: evaluateTimeoutMs
+    });
+    if (!value || typeof value !== 'object') {
+      return { pageReady: false, wrongPage: false, originOk: true, pathOk: true };
+    }
+    return observeSnapshot(value);
+  }
+
+  async function readCurrentSnapshot() {
+    const value = await readSnapshotRaw();
+    if (value.__wrongPage) throw new QQWebError('wrong-page', '官网页面跳转到了播放器以外');
+    if (!value.pageReady) throw new QQWebError('page-not-ready', '官网播放器尚未加载完成');
+    return value;
+  }
+
+  async function safeReadSnapshotDirect() {
+    try { return await readCurrentSnapshot(); } catch { return null; }
+  }
+
+  async function runPageAction(op, fn, evalOptions = {}) {
+    if (!session) throw new QQWebError('browser-disconnected', '专用浏览器未连接');
+    const expression = actionExpression(origin, op, fn, evalOptions.args);
+    return session.evaluate(expression, {
+      awaitPromise: Boolean(evalOptions.awaitPromise),
+      timeout: evaluateTimeoutMs
+    });
+  }
+
+  async function waitForMidLocked(expectedMid, { settle = true, timeoutMs = navigationTimeoutMs } = {}) {
+    const deadline = now() + timeoutMs;
+    let latest = null;
+    while (now() < deadline) {
+      try {
+        const snap = await readSnapshotRaw();
+        if (snap.__wrongPage) throw new QQWebError('wrong-page', '官网页面跳转到了播放器以外');
+        if (snap.pageReady && snap.mid === expectedMid) {
+          latest = snap;
+          break;
+        }
+        if (snap.pageReady && snap.mid) latest = snap;
+      } catch (error) {
+        if (error.code === 'wrong-page') throw error;
+        if (isTransportError(error)) throw error;
+      }
+      await sleep(Math.max(1, pollMs));
+    }
+    if (!latest || latest.mid !== expectedMid) {
+      if (latest && latest.mid && latest.mid !== expectedMid) {
+        throw new QQWebError('track-mismatch', '官网播放器没有定位到指定歌曲', { expectedMid, actualMid: latest.mid });
+      }
+      throw new QQWebError('page-not-ready', '官网播放器加载超时');
+    }
+    if (settle) {
+      const settleDeadline = now() + settleMs;
+      while (now() < settleDeadline) {
+        const mediaCount = Array.isArray(latest.media) ? latest.media.length : 0;
+        const flags = latest.flags || {};
+        if (mediaCount > 0 || flags.loginRequired || flags.autoplayBlocked || flags.restricted || flags.playbackError) break;
+        await sleep(Math.max(1, pollMs));
+        try {
+          const snap = await readSnapshotRaw();
+          if (snap.pageReady && !snap.__wrongPage) latest = snap;
+        } catch (error) {
+          if (isTransportError(error) || error.code === 'page-closed') throw error;
+        }
+      }
+    }
+    return latest;
+  }
+
+  async function openNewSessionLocked({ countReconnect = false } = {}) {
+    if (session) {
+      try { await session.close(); } catch {}
+      session = null;
+    }
+    const profile = profileCheck();
+    if (!profile.ok) throw new QQWebError(profile.code, profile.error);
+    const browser = resolveRuntimeBrowser();
+    if (!browser.path) {
+      const code = browser.reason === 'explicit-browser-missing' || browser.reason === 'invalid-browser-path'
+        ? 'browser-not-found'
+        : (browser.reason || 'browser-not-found');
+      throw new QQWebError('browser-not-found', '未找到可用的 Edge 或 Chrome 专用浏览器');
+    }
+    const factory = sessionFactory || createBrowserSession;
+    const created = await factory({
+      executablePath: browser.path,
+      profileDir: profile.path,
+      platform,
+      env,
+      home: options.home,
+      muteAudio,
+      allowLocalFixture,
+      allowInputClick: allowOfficialPromptClick || options.allowInputClick === true,
+      startupTimeoutMs: options.startupTimeoutMs,
+      evaluateTimeoutMs,
+      spawn: options.spawn,
+      fs: options.fs
+    });
+    session = created;
+    sessionName = browser.name;
+    connectionState = 'connected';
+    if (countReconnect) reconnectCount++;
+    return created;
+  }
+
+  async function dropSessionLocked() {
+    if (session) {
+      try { await session.close(); } catch {}
+    }
+    session = null;
+    connectionState = 'disconnected';
+  }
+
+  async function navigateToMidLocked(mid, { settle = true } = {}) {
+    lastMid = mid;
+    lastUrl = playerUrl(mid);
+    await session.navigate(lastUrl);
+    return waitForMidLocked(mid, { settle });
+  }
+
+  async function reconnectInternalLocked({ settle = true } = {}) {
+    if (preserveDocument) {
+      if (session && session.isAlive()) return session;
+      throw new QQWebError('browser-disconnected', '有界面播放器连接已断开');
+    }
+    const hadSession = Boolean(session);
+    await dropSessionLocked();
+    await openNewSessionLocked({ countReconnect: hadSession || started });
+    if (lastMid) {
+      try {
+        await navigateToMidLocked(lastMid, { settle });
+      } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed') await dropSessionLocked();
+        throw error;
+      }
+    }
+    return session;
+  }
+
+  async function readSnapshotResilientLocked() {
+    let lastError = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await readCurrentSnapshot();
+      } catch (error) {
+        lastError = error;
+        if (attempt >= 1) break;
+        if (allowPageRecovery && (error.code === 'page-closed' || error.code === 'page-navigating' || error.code === 'evaluation-failed')) {
+          if (session && session.isAlive() && typeof session.recoverPage === 'function') {
+            try {
+              await session.recoverPage();
+              if (lastUrl) await session.navigate(lastUrl);
+              if (lastMid) await waitForMidLocked(lastMid, { settle: false });
+              continue;
+            } catch (recoverError) {
+              lastError = recoverError;
+            }
+          }
+        }
+        if (isTransportError(lastError) || lastError.code === 'page-closed') {
+          if (!preserveDocument && autoReconnect && started && lastMid) {
+            await reconnectInternalLocked({ settle: false });
+            continue;
+          }
+        }
+        throw lastError;
+      }
+    }
+    throw lastError || new QQWebError('browser-disconnected', '专用浏览器连接已断开');
+  }
+
+  function requireActionReadyLocked(actionName) {
+    if (!enabled) return disabledState({ action: actionName });
+    if (!started && !session) {
+      return baseState({ action: actionName, code: 'not-started', error: 'QQ 官方网页后台控制未启动' });
+    }
+    if (!lastMid) {
+      return baseState({ action: actionName, code: 'no-track', error: '尚未选择 QQ 音乐歌曲' });
+    }
+    return null;
+  }
+
+  async function startLocked() {
+    if (!enabled) return disabledState({ action: 'start' });
+    if (session && session.isAlive()) {
+      return {
+        ok: true,
+        started: true,
+        connected: true,
+        reused: true,
+        browser: sessionName,
+        diagnostics: diagnosticsLocked()
+      };
+    }
+    const profile = profileCheck();
+    if (!profile.ok) return { ok: false, code: profile.code, error: profile.error };
+    const browser = resolveRuntimeBrowser();
+    if (!browser.path) return { ok: false, code: 'browser-not-found', error: '未找到可用的 Edge 或 Chrome 专用浏览器' };
+    try {
+      await openNewSessionLocked({ countReconnect: false });
+      started = true;
+      lastErrorCode = null;
+      return {
+        ok: true,
+        started: true,
+        connected: true,
+        reused: false,
+        browser: browser.name,
+        diagnostics: diagnosticsLocked()
+      };
+    } catch (error) {
+      await dropSessionLocked();
+      started = false;
+      lastErrorCode = error.code || 'browser-start-failed';
+      return {
+        ok: false,
+        code: error.code || 'browser-start-failed',
+        error: error.message || '专用浏览器启动失败'
+      };
+    }
+  }
+
+  function queueSelectErrorMessage(code) {
+    switch (code) {
+      case 'queue-empty':
+      case 'queue-required': return '切歌需要公开歌单队列信息，请从公开歌单重新点播';
+      case 'song-not-in-queue': return '目标歌曲不在本次官网队列中';
+      case 'single-track-page': return '当前官网页面是单曲模式，无法在不刷新页面的情况下切歌';
+      case 'player-not-ready': return '官网播放器尚未加载完成';
+      case 'storage-unavailable':
+      case 'storage-write-failed': return '官网页面没有接受队列切换，未刷新页面，请重试或重新启动播放器';
+      case 'ambiguous-media': return '页面中存在多个媒体播放器，无法安全切换';
+      case 'document-reloaded': return '切换歌曲时页面发生刷新，未保留原播放环境';
+      case 'document-changed': return '页面文档发生变化，操作已取消';
+      default: return '官网播放器没有切换到指定歌曲';
+    }
+  }
+
+  async function readPreserveBaseSnapshotLocked({ timeoutMs = navigationTimeoutMs, previousDocument } = {}) {
+    const deadline = now() + timeoutMs;
+    let lastError = null;
+    while (now() < deadline) {
+      try {
+        const snap = await readSnapshotRaw();
+        if (snap && snap.__wrongPage) {
+          throw new QQWebError('wrong-page', '官网页面跳转到了播放器以外');
+        }
+        if (snap && snap.pageReady && snap.controls && snap.controls.play && snap.controls.next && snap.controls.prev &&
+          (!previousDocument || (snap.documentId && snap.documentId !== previousDocument))) return snap;
+      } catch (error) {
+        lastError = error;
+        if (error.code === 'wrong-page' || isTransportError(error) || error.code === 'page-closed') throw error;
+      }
+      await sleep(Math.max(1, pollMs));
+    }
+    if (lastError && (isTransportError(lastError) || lastError.code === 'page-closed')) throw lastError;
+    throw new QQWebError('page-not-ready', '官网播放器尚未加载完成');
+  }
+
+  async function selectPreserveDocumentLocked(mid, context = {}) {
+    if (!session || !session.isAlive()) {
+      return baseState({
+        action: 'select',
+        ok: false,
+        running: false,
+        code: 'browser-disconnected',
+        error: '有界面播放器连接已断开'
+      });
+    }
+    let beforeSnap;
+    try {
+      beforeSnap = await readPreserveBaseSnapshotLocked();
+    } catch (error) {
+      return baseState({
+        action: 'select',
+        ok: false,
+        running: Boolean(session && session.isAlive()),
+        code: error.code || 'page-not-ready',
+        error: error.message || '官网播放器尚未加载完成'
+      });
+    }
+    const beforeDoc = beforeSnap.documentId || null;
+    const beforeTarget = currentTargetId();
+    const queue = context && Array.isArray(context.queue) ? context.queue : null;
+    const startingEmpty = options.bootstrapEmptyQueue === true && !beforeSnap.mid && !beforeSnap.title;
+    const officialClickContext = Boolean(
+      allowOfficialPromptClick &&
+      context && context.officialPromptClick === true &&
+      session && typeof session.clickAt === 'function'
+    );
+    if (beforeSnap.loggedIn === false || (beforeSnap.flags && beforeSnap.flags.loginRequired)) {
+      const state = normalizeState(beforeSnap, { action: 'select', selected: false });
+      return { ...state, ok: false, selected: false, action: 'select' };
+    }
+    const beforeState = normalizeState(beforeSnap, { action: 'select', selected: false });
+    let firstPlayActionable = false;
+    let activationBackupTaken = false;
+    if (!beforeState.playing && hasExistingTrack(beforeSnap) && firstPlayBlocked(beforeSnap)) {
+      // 真实验证：已有旧曲时首次手势可能仍播放旧曲（具体内部机制未完全隔离）；手势前绝不改写队列冒充已选新曲。
+      // Chrome 专用 QQ 窗口在主人明确授权后，仅在官网自动播放提示实际出现且可准确命中时，
+      // 允许一次浏览器级点击官方“开始播放”按钮；队列顺序先调整为所选曲目并备份原队列，失败则恢复。
+      const blockedState = {
+        ...beforeState,
+        ok: false,
+        action: 'select',
+        selected: false,
+        expectedMid: mid,
+        code: 'needs-user-gesture',
+        error: FIRST_PLAY_SELECTION_ERROR,
+        status: 'Blocked'
+      };
+      if (!officialClickContext) return blockedState;
+      if (!queue || !queue.length || !queue.some((song) => song && song.mid === mid)) return blockedState;
+      let promptProbe;
+      try {
+        promptProbe = await probeOfficialPromptLocked();
+      } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed') throw error;
+        promptProbe = { ok: false, code: error.code || 'evaluation-failed' };
+      }
+      const beforeQueueMid = promptProbe && promptProbe.queueCurrentMid !== undefined
+        ? promptProbe.queueCurrentMid
+        : (promptProbe && promptProbe.queueFirstMid);
+      if (!promptProbe || promptProbe.ok !== true || (beforeQueueMid && beforeQueueMid !== beforeSnap.mid)) return blockedState;
+      let backup;
+      try {
+        backup = await session.evaluate(backupActivationQueueExpression(origin), {
+          awaitPromise: false,
+          timeout: evaluateTimeoutMs
+        });
+      } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed') throw error;
+        backup = { ok: false, code: error.code || 'storage-unavailable' };
+      }
+      if (!backup || backup.ok !== true) return blockedState;
+      activationBackupTaken = true;
+      firstPlayActionable = true;
+    }
+    if (beforeSnap.mid === mid) {
+      const media = Array.isArray(beforeSnap.media) ? beforeSnap.media : [];
+      const playingNow = media.length === 1 && !media[0].paused && !media[0].ended;
+      // 当前曲目已经是目标且官网首次播放提示仍在时，直接由提示按钮激活当前目标；
+      // 此时再改写官网队列会触发官网页面抢先自动播放，既绕过提示点击也可能造成点击前出声。
+      const sameTargetPrompt = firstPlayActionable === true;
+      const needQueueSync = !sameTargetPrompt && Boolean(queue && queue.length) && !playingNow && beforeSnap.userActivated !== true;
+      if (!needQueueSync) {
+        lastMid = mid;
+        lastUrl = basePlayerUrl();
+        lastErrorCode = null;
+        return normalizeState(beforeSnap, {
+          action: 'select',
+          selected: true,
+          expectedMid: mid,
+          documentKept: Boolean(beforeDoc),
+          sameTarget: true
+        });
+      }
+    }
+    if (beforeSnap.singleTrackMode) {
+      if (beforeSnap.mid === mid) {
+        lastMid = mid;
+        lastUrl = basePlayerUrl();
+        lastErrorCode = null;
+        return normalizeState(beforeSnap, {
+          action: 'select',
+          selected: true,
+          expectedMid: mid,
+          documentKept: Boolean(beforeDoc),
+          sameTarget: true
+        });
+      }
+      return baseState({
+        action: 'select',
+        ok: false,
+        running: true,
+        known: Boolean(beforeSnap.mid || beforeSnap.title),
+        mid: beforeSnap.mid || lastMid || '',
+        title: beforeSnap.title || '',
+        artist: beforeSnap.artist || '',
+        album: beforeSnap.album || '',
+        documentId: beforeDoc,
+        code: 'single-track-page',
+        error: queueSelectErrorMessage('single-track-page')
+      });
+    }
+    if (!queue || !queue.length) {
+      return baseState({
+        action: 'select',
+        ok: false,
+        running: true,
+        known: Boolean(beforeSnap.mid || beforeSnap.title),
+        mid: beforeSnap.mid || lastMid || '',
+        documentId: beforeDoc,
+        code: 'queue-required',
+        error: queueSelectErrorMessage('queue-required')
+      });
+    }
+    if (!queue.some((song) => song && song.mid === mid)) {
+      return baseState({
+        action: 'select',
+        ok: false,
+        running: true,
+        known: Boolean(beforeSnap.mid || beforeSnap.title),
+        mid: beforeSnap.mid || lastMid || '',
+        documentId: beforeDoc,
+        code: 'song-not-in-queue',
+        error: queueSelectErrorMessage('song-not-in-queue')
+      });
+    }
+    const needsActivationBackup = firstPlayActionable || Boolean(startingEmpty && officialClickContext);
+    if (needsActivationBackup && !activationBackupTaken) {
+      let backup;
+      try {
+        backup = await session.evaluate(backupActivationQueueExpression(origin), {
+          awaitPromise: false,
+          timeout: evaluateTimeoutMs
+        });
+      } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed') throw error;
+        backup = { ok: false, code: error.code || 'storage-unavailable' };
+      }
+      if (!backup || backup.ok !== true) {
+        return baseState({
+          action: 'select',
+          ok: false,
+          running: true,
+          known: Boolean(beforeSnap.mid || beforeSnap.title),
+          mid: beforeSnap.mid || lastMid || '',
+          documentId: beforeDoc,
+          code: 'storage-unavailable',
+          error: '官网页面无法保存当前播放队列，未改动播放器'
+        });
+      }
+      activationBackupTaken = true;
+    }
+    let activationQueue = queue;
+    if (firstPlayActionable || (startingEmpty && officialClickContext)) {
+      const targetSong = queue.find((song) => song && song.mid === mid);
+      if (queue[0] && queue[0].mid !== mid && targetSong) {
+        activationQueue = [targetSong, ...queue.filter((song) => song && song.mid !== mid && song !== targetSong)];
+      }
+    }
+    const abandonActivation = async () => {
+      if (!activationBackupTaken) return;
+      activationBackupTaken = false;
+      try { await restoreActivationBackupLocked(); } catch {}
+    };
+    let response;
+    try {
+      response = await session.evaluate(selectQueueExpression(origin, activationQueue, mid), {
+        awaitPromise: false,
+        timeout: evaluateTimeoutMs
+      });
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+      await abandonActivation();
+      return baseState({
+        action: 'select',
+        ok: false,
+        running: true,
+        mid: beforeSnap.mid || lastMid || '',
+        documentId: beforeDoc,
+        code: error.code || 'evaluation-failed',
+        error: error.message || '官网队列切换失败'
+      });
+    }
+    if (!response || response.ok === false) {
+      await abandonActivation();
+      const code = (response && response.code) || 'queue-switch-failed';
+      return baseState({
+        action: 'select',
+        ok: false,
+        running: true,
+        known: Boolean(beforeSnap.mid || beforeSnap.title),
+        mid: beforeSnap.mid || lastMid || '',
+        title: beforeSnap.title || '',
+        artist: beforeSnap.artist || '',
+        album: beforeSnap.album || '',
+        documentId: beforeDoc,
+        code,
+        error: queueSelectErrorMessage(code)
+      });
+    }
+    if (startingEmpty) {
+      // An empty player can lack the active document's storage listener.
+      // Initialize from the saved official queue once, before any track plays.
+      await sleep(Math.max(1, pollMs));
+      const loaded = await safeReadSnapshotDirect();
+      if (loaded && !loaded.mid && !loaded.title && loaded.documentId === beforeDoc) {
+        await session.navigate(basePlayerUrl());
+        beforeSnap = await readPreserveBaseSnapshotLocked({ previousDocument: beforeDoc });
+      }
+    }
+    const expectedDoc = beforeSnap.documentId || beforeDoc;
+    const deadline = now() + sameDocumentSwitchTimeoutMs;
+    let changed = null;
+    let docChanged = false;
+    while (now() < deadline) {
+      await sleep(Math.max(1, pollMs));
+      let snap;
+      try {
+        snap = await readSnapshotRaw();
+      } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed') throw error;
+        continue;
+      }
+      if (!snap || snap.__wrongPage) continue;
+      if (expectedDoc && typeof snap.documentId === 'string' && snap.documentId && snap.documentId !== expectedDoc) {
+        docChanged = true;
+        break;
+      }
+      if (snap.pageReady && snap.mid === mid) {
+        changed = snap;
+        break;
+      }
+    }
+    if (docChanged) {
+      await abandonActivation();
+      const after = await safeReadSnapshotDirect();
+      const afterDoc = after && after.documentId ? after.documentId : null;
+      return baseState({
+        action: 'select',
+        ok: false,
+        running: Boolean(session && session.isAlive()),
+        known: Boolean(after && (after.mid || after.title)),
+        mid: (after && after.mid) || '',
+        title: (after && after.title) || '',
+        artist: (after && after.artist) || '',
+        album: (after && after.album) || '',
+        documentId: afterDoc,
+        code: 'document-reloaded',
+        error: queueSelectErrorMessage('document-reloaded')
+      });
+    }
+    if (!changed) {
+      await abandonActivation();
+      const after = await safeReadSnapshotDirect();
+      const state = after ? normalizeState(after) : baseState();
+      return {
+        ...state,
+        ok: false,
+        action: 'select',
+        selected: false,
+        code: state.code || 'track-not-changed',
+        error: state.error || queueSelectErrorMessage('track-not-changed')
+      };
+    }
+    // 等页面读取到目标歌曲的媒体/提示，或者达到等待上限；不刷新页面。
+    let latest = changed;
+    const settleDeadline = now() + settleMs;
+    while (now() < settleDeadline) {
+      const mediaCount = Array.isArray(latest.media) ? latest.media.length : 0;
+      const flags = latest.flags || {};
+      if (mediaCount > 0 || flags.loginRequired || flags.autoplayBlocked || flags.restricted || flags.playbackError) break;
+      await sleep(Math.max(1, pollMs));
+      try {
+        const snap = await readSnapshotRaw();
+        if (snap && !snap.__wrongPage && snap.pageReady) {
+          if (expectedDoc && snap.documentId && snap.documentId !== expectedDoc) {
+            await abandonActivation();
+            return baseState({
+              action: 'select',
+              ok: false,
+              running: true,
+              known: true,
+              mid: snap.mid || '',
+              documentId: snap.documentId || null,
+              code: 'document-reloaded',
+              error: queueSelectErrorMessage('document-reloaded')
+            });
+          }
+          latest = snap;
+        }
+      } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed') throw error;
+      }
+    }
+    if (latest.mid !== mid) {
+      await abandonActivation();
+      return baseState({
+        action: 'select',
+        ok: false,
+        running: Boolean(session && session.isAlive()),
+        known: Boolean(latest.mid || latest.title),
+        mid: latest.mid || '',
+        documentId: latest.documentId || beforeDoc,
+        code: 'track-mismatch',
+        error: '官网播放器没有定位到指定歌曲'
+      });
+    }
+    const afterTarget = currentTargetId();
+    if (beforeTarget && afterTarget && afterTarget !== beforeTarget) {
+      await abandonActivation();
+      return baseState({
+        action: 'select',
+        ok: false,
+        running: true,
+        known: true,
+        mid: latest.mid || '',
+        documentId: latest.documentId || beforeDoc,
+        code: 'target-changed',
+        error: '播放器页面目标发生变化，已取消操作'
+      });
+    }
+    lastMid = mid;
+    lastUrl = basePlayerUrl();
+    lastErrorCode = null;
+    return normalizeState(latest, {
+      action: 'select',
+      selected: true,
+      expectedMid: mid,
+      documentKept: Boolean(beforeDoc && latest.documentId && latest.documentId === beforeDoc),
+      sameTarget: true,
+      queueIndex: Number.isInteger(response.index) ? response.index : null
+    });
+  }
+
+  async function selectLocked(mid, context = {}) {
+    if (!enabled) return disabledState({ action: 'select' });
+    if (!isValidMid(mid)) {
+      return baseState({ action: 'select', code: 'invalid-mid', error: '歌曲编号不正确' });
+    }
+    if (preserveDocument) return selectPreserveDocumentLocked(mid, context);
+    let lastError = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        if (!session || !session.isAlive()) {
+          if (session) await dropSessionLocked();
+          lastMid = mid;
+          lastUrl = playerUrl(mid);
+          await openNewSessionLocked({ countReconnect: started });
+          started = true;
+        }
+        const snap = await navigateToMidLocked(mid, { settle: true });
+        lastErrorCode = null;
+        return normalizeState(snap, { action: 'select', selected: true, expectedMid: mid });
+      } catch (error) {
+        lastError = error;
+        const retryable = autoReconnect && attempt === 0 &&
+          (isTransportError(error) || error.code === 'page-closed' || error.code === 'page-navigating');
+        if (retryable) {
+          await dropSessionLocked();
+          continue;
+        }
+        break;
+      }
+    }
+    if (session) started = true;
+    if (lastError && (isTransportError(lastError) || lastError.code === 'page-closed')) {
+      await dropSessionLocked();
+      started = false;
+    }
+    if (session && session.isAlive()) started = true;
+    lastErrorCode = lastError ? lastError.code || 'select-failed' : 'select-failed';
+    return baseState({
+      ok: false,
+      running: Boolean(session && session.isAlive()),
+      known: false,
+      mid: lastMid || '',
+      action: 'select',
+      code: lastError && lastError.code ? lastError.code : 'select-failed',
+      error: (lastError && lastError.message) || '未能定位到指定歌曲'
+    });
+  }
+
+  async function statusLocked() {
+    if (!enabled) return disabledState({ action: 'status' });
+    if (!started && !session) {
+      return baseState({ action: 'status', code: 'not-started', error: 'QQ 官方网页后台控制未启动' });
+    }
+    if (!lastMid) {
+      if (preserveDocument) {
+        if (!session || !session.isAlive()) {
+          return baseState({
+            action: 'status',
+            ok: false,
+            running: false,
+            code: 'browser-disconnected',
+            error: '有界面播放器连接已断开'
+          });
+        }
+        try {
+          const snap = await readSnapshotResilientLocked();
+          if (snap.__wrongPage) throw new QQWebError('wrong-page', '官网页面跳转到了播放器以外');
+          if (!snap.pageReady) throw new QQWebError('page-not-ready', '官网播放器尚未加载完成');
+          if (isValidMid(snap.mid)) {
+            lastMid = snap.mid;
+            lastUrl = basePlayerUrl();
+            lastErrorCode = null;
+            return normalizeState(snap, { action: 'status' });
+          }
+          const idleState = normalizeState(snap, { action: 'status' });
+          if (idleState.loginRequired || idleState.loggedIn === false) {
+            return { ...idleState, ok: false, running: true, known: false, mid: '', code: 'login-required', error: idleState.error || '请先在电脑专用 QQ 音乐窗口登录' };
+          }
+          return {
+            ...idleState,
+            ok: true,
+            running: true,
+            known: false,
+            mid: '',
+            seekable: false,
+            transport: false,
+            code: 'no-track',
+            error: null
+          };
+        } catch (error) {
+          return baseState({
+            action: 'status',
+            ok: false,
+            running: Boolean(session && session.isAlive()),
+            code: error.code || 'status-failed',
+            error: error.message || '读取官网播放器状态失败'
+          });
+        }
+      }
+      return baseState({
+        action: 'status',
+        ok: Boolean(session && session.isAlive()),
+        running: Boolean(session && session.isAlive()),
+        code: 'no-track',
+        error: '尚未选择 QQ 音乐歌曲'
+      });
+    }
+    try {
+      if (!session || !session.isAlive()) {
+        if (!autoReconnect) throw new QQWebError('browser-disconnected', '专用浏览器连接已断开');
+        await reconnectInternalLocked({ settle: true });
+      }
+      const snap = await readSnapshotResilientLocked();
+      if (snap.__wrongPage) throw new QQWebError('wrong-page', '官网页面跳转到了播放器以外');
+      if (!snap.pageReady) throw new QQWebError('page-not-ready', '官网播放器尚未加载完成');
+      lastErrorCode = null;
+      return normalizeState(snap, { action: 'status' });
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'browser-disconnected' || error.code === 'page-closed') {
+        await dropSessionLocked();
+      }
+      lastErrorCode = error.code || 'status-failed';
+      return baseState({
+        action: 'status',
+        ok: false,
+        running: Boolean(session && session.isAlive()),
+        known: false,
+        mid: lastMid || '',
+        code: error.code || 'status-failed',
+        error: error.message || '读取官网播放器状态失败'
+      });
+    }
+  }
+
+  async function waitForProgressLocked() {
+    const deadline = now() + playVerifyTimeoutMs;
+    let firstPos = null;
+    let firstAt = 0;
+    let latestState = null;
+    let latestSnap = null;
+    while (now() < deadline) {
+      let snap;
+      try {
+        snap = await readCurrentSnapshot();
+      } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed') throw error;
+        await sleep(Math.max(1, pollMs));
+        continue;
+      }
+      latestSnap = snap;
+      latestState = normalizeState(snap);
+      if (snap.flags.loginRequired || snap.flags.restricted || snap.flags.playbackError ||
+        (snap.flags.autoplayBlocked && snap.userActivated !== true)) {
+        return { ok: false, code: latestState.code || 'playback-not-verified', state: latestState };
+      }
+      const mediaCount = snapMediaCount(snap);
+      if (mediaCount > 1) {
+        return { ok: false, code: 'ambiguous-media', state: latestState };
+      }
+      const single = mediaCount === 1 ? snap.media[0] : null;
+      const usingOfficialUi = mediaCount === 0 && snapOfficialUi(snap);
+      const active = usingOfficialUi
+        ? snapPlayActive(snap)
+        : Boolean(single && !single.paused && !single.ended && single.errorCode == null);
+      if (active) {
+        const position = usingOfficialUi ? snapTimelinePosition(snap) : single.currentTime;
+        if (firstPos === null) {
+          firstPos = position;
+          firstAt = now();
+        } else if (now() - firstAt >= progressSampleMs && position >= firstPos + minProgress) {
+          return { ok: true, state: latestState, delta: round3(position - firstPos) };
+        }
+      } else if (firstPos !== null) {
+        firstPos = null;
+        firstAt = 0;
+      }
+      await sleep(Math.max(1, pollMs));
+    }
+    const fallback = latestSnap ? normalizeState(latestSnap) : latestState;
+    return {
+      ok: false,
+      code: fallback && fallback.code ? fallback.code : 'playback-not-verified',
+      state: fallback
+    };
+  }
+
+  async function waitForConditionLocked(predicate, timeoutMs) {
+    const deadline = now() + timeoutMs;
+    let latest = null;
+    while (now() < deadline) {
+      let snap;
+      try {
+        snap = await readCurrentSnapshot();
+      } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed') throw error;
+        await sleep(Math.max(1, pollMs));
+        continue;
+      }
+      latest = snap;
+      if (predicate(snap)) return snap;
+      await sleep(Math.max(1, pollMs));
+    }
+    return latest && predicate(latest) ? latest : null;
+  }
+
+  async function actionPauseLocked() {
+    const beforeSnap = await readSnapshotResilientLocked();
+    const beforeState = normalizeState(beforeSnap);
+    if (beforeState.loginRequired || beforeSnap.flags.restricted || beforeSnap.flags.playbackError) {
+      return { ...beforeState, ok: false, action: 'pause' };
+    }
+    if (beforeSnap.media.length > 1) {
+      return { ...beforeState, ok: false, action: 'pause', code: 'ambiguous-media', error: '页面中存在多个媒体播放器，无法安全控制' };
+    }
+    if (beforeSnap.media.length === 0) {
+      if (!snapOfficialUi(beforeSnap) || !beforeSnap.controls || !beforeSnap.controls.play) {
+        return { ...beforeState, ok: false, action: 'pause', code: 'control-missing', error: '官网页面没有可用的暂停控件' };
+      }
+      if (!beforeState.playing) {
+        if (beforeState.code) return { ...beforeState, ok: false, action: 'pause' };
+        return { ...beforeState, ok: false, action: 'pause', code: 'not-playing', error: '当前没有正在播放的媒体' };
+      }
+      const response = await runPageAction('/* op:pause */', pagePause);
+      if (!response || response.ok === false) {
+        const afterSnap = await safeReadSnapshotDirect();
+        const state = afterSnap ? normalizeState(afterSnap) : beforeState;
+        const code = (response && response.code) || 'pause-not-verified';
+        return {
+          ...state,
+          ok: false,
+          action: 'pause',
+          code,
+          error: code === 'not-playing' ? '当前没有正在播放的媒体' : (state.error || '未能确认暂停')
+        };
+      }
+      const pausedSnap = await waitForConditionLocked(
+        (snap) => snap.pageReady && snapMediaCount(snap) === 0 && snapOfficialUi(snap) && !snapPlayActive(snap),
+        Math.min(playVerifyTimeoutMs, 2500)
+      );
+      if (!pausedSnap) {
+        const afterSnap = await safeReadSnapshotDirect();
+        const state = afterSnap ? normalizeState(afterSnap) : beforeState;
+        return { ...state, ok: false, action: 'pause', code: 'pause-not-verified', error: '未能确认暂停' };
+      }
+      if (pauseObserveMs > 0) await sleep(pauseObserveMs);
+      const afterSnap = await readCurrentSnapshot();
+      const afterState = normalizeState(afterSnap);
+      const beforePos = snapTimelinePosition(pausedSnap);
+      const afterPos = snapTimelinePosition(afterSnap);
+      const tolerance = Math.max(0.2, Math.min(0.35, snapDurationSeconds(afterSnap) * 0.001));
+      if (snapPlayActive(afterSnap) || Math.abs(afterPos - beforePos) > tolerance) {
+        return { ...afterState, ok: false, action: 'pause', code: 'pause-not-verified', error: '暂停后进度仍在变化' };
+      }
+      return { ...afterState, ok: true, action: 'pause', verified: true, already: false };
+    }
+    const response = await runPageAction('/* op:pause */', pagePause);
+    if (!response || response.ok === false) {
+      const afterSnap = await safeReadSnapshotDirect();
+      const state = afterSnap ? normalizeState(afterSnap) : beforeState;
+      const code = (response && response.code) || 'not-playing';
+      return {
+        ...state,
+        ok: false,
+        action: 'pause',
+        code,
+        error: code === 'not-playing' ? '当前没有正在播放的媒体' : (state.error || '暂停失败')
+      };
+    }
+    const pausedSnap = await waitForConditionLocked(
+      (snap) => snap.media.length === 1 && snap.media[0].paused,
+      Math.min(playVerifyTimeoutMs, 2500)
+    );
+    if (!pausedSnap) {
+      const afterSnap = await safeReadSnapshotDirect();
+      const state = afterSnap ? normalizeState(afterSnap) : beforeState;
+      return { ...state, ok: false, action: 'pause', code: 'pause-not-verified', error: '未能确认暂停' };
+    }
+    if (pauseObserveMs > 0) await sleep(pauseObserveMs);
+    const afterSnap = await readCurrentSnapshot();
+    const afterState = normalizeState(afterSnap);
+    const single = afterSnap.media.length === 1 ? afterSnap.media[0] : null;
+    if (!single || !single.paused || Math.abs(single.currentTime - pausedSnap.media[0].currentTime) > 0.15) {
+      return { ...afterState, ok: false, action: 'pause', code: 'pause-not-verified', error: '暂停后进度仍在变化' };
+    }
+    return { ...afterState, ok: true, action: 'pause', verified: true, already: beforeState.playing === false };
+  }
+
+  async function actionOfficialPromptClickLocked(beforeSnap, context = {}) {
+    const expectedMid = context.expectedMid;
+    const beforeState = normalizeState(beforeSnap);
+    const beforeTarget = currentTargetId();
+    const beforeDoc = beforeSnap.documentId || null;
+    if (!session || !session.isAlive() || typeof session.clickAt !== 'function') {
+      return {
+        ...beforeState,
+        ok: false,
+        action: 'play',
+        code: 'needs-user-gesture',
+        error: FIRST_PLAY_SELECTION_ERROR
+      };
+    }
+    if (beforeSnap.mid !== expectedMid) {
+      return {
+        ...beforeState,
+        ok: false,
+        action: 'play',
+        code: 'needs-user-gesture',
+        error: '首次播放尚未激活，所选歌曲未开始；请先在电脑专用 QQ 音乐窗口点一次播放，激活后回到手机重新选择歌曲'
+      };
+    }
+    const finishFailure = async (code, error, snap) => {
+      let latest = snap || null;
+      if (latest && snapPlaybackActive(latest)) {
+        try { await runPageAction('/* op:pause */', pagePause); } catch (pauseError) {
+          if (isTransportError(pauseError) || pauseError.code === 'page-closed') throw pauseError;
+        }
+        const quietDeadline = now() + Math.min(Math.max(playVerifyTimeoutMs, 200), 1500);
+        while (now() < quietDeadline) {
+          try {
+            const sampled = await readCurrentSnapshot();
+            if (!sampled || !snapPlaybackActive(sampled)) { latest = sampled || latest; break; }
+            latest = sampled;
+          } catch (readError) {
+            if (isTransportError(readError) || readError.code === 'page-closed') throw readError;
+          }
+          await sleep(Math.max(1, pollMs));
+        }
+      }
+      let restored = false;
+      if (!latest || latest.userActivated !== true) {
+        try {
+          const restoredResult = await restoreActivationBackupLocked();
+          restored = Boolean(restoredResult && restoredResult.ok);
+        } catch (restoreError) {
+          if (isTransportError(restoreError) || restoreError.code === 'page-closed') throw restoreError;
+        }
+        if (restored) {
+          await sleep(Math.max(1, pollMs));
+          try {
+            const afterRestore = await readCurrentSnapshot();
+            if (afterRestore) latest = afterRestore;
+            if (latest && snapPlaybackActive(latest)) {
+              try { await runPageAction('/* op:pause */', pagePause); } catch (pauseError) {
+                if (isTransportError(pauseError) || pauseError.code === 'page-closed') throw pauseError;
+              }
+            }
+          } catch (readError) {
+            if (isTransportError(readError) || readError.code === 'page-closed') throw readError;
+          }
+        }
+      }
+      const state = latest ? normalizeState(latest) : beforeState;
+      return {
+        ...state,
+        ok: false,
+        action: 'play',
+        verified: false,
+        selected: false,
+        restored,
+        officialPromptClick: true,
+        code,
+        error
+      };
+    };
+    const promptProbe = await probeOfficialPromptLocked();
+    if (!promptProbe || promptProbe.ok !== true) {
+      return await finishFailure(
+        'needs-user-gesture',
+        '官网自动播放提示没有准确出现，未执行点击；请先在电脑专用 QQ 音乐窗口点一次播放，或稍后重试',
+        await safeReadSnapshotDirect()
+      );
+    }
+    const queueTargetMid = promptProbe.queueCurrentMid || promptProbe.queueFirstMid;
+    if (queueTargetMid !== expectedMid) {
+      return await finishFailure(
+        'needs-user-gesture',
+        '官网队列当前曲目与所选歌曲不一致，未执行点击；请重新选择歌曲',
+        await safeReadSnapshotDirect()
+      );
+    }
+    if (beforeTarget && currentTargetId() && currentTargetId() !== beforeTarget) {
+      return await finishFailure('target-changed', '播放器页面目标发生变化，已取消操作', await safeReadSnapshotDirect());
+    }
+    const pointX = Number(promptProbe.x);
+    const pointY = Number(promptProbe.y);
+    if (!Number.isFinite(pointX) || !Number.isFinite(pointY)) {
+      return await finishFailure(
+        'needs-user-gesture',
+        '官网自动播放提示按钮位置无效，未执行点击；请先在电脑专用 QQ 音乐窗口点一次播放',
+        await safeReadSnapshotDirect()
+      );
+    }
+    let clicked;
+    try {
+      clicked = await session.clickAt(pointX, pointY);
+    } catch (clickError) {
+      if (isTransportError(clickError) || clickError.code === 'page-closed') throw clickError;
+      clicked = { ok: false, code: clickError.code || 'click-failed' };
+    }
+    if (!clicked || clicked.ok === false) {
+      return await finishFailure(
+        'needs-user-gesture',
+        '官网开始播放按钮点击未送达，所选歌曲未开始；请稍后重试或先在电脑专用 QQ 音乐窗口点一次播放',
+        await safeReadSnapshotDirect()
+      );
+    }
+    const deadline = now() + Math.max(playVerifyTimeoutMs, progressSampleMs + pollMs + 50);
+    let firstPos = null;
+    let firstAt = 0;
+    let latestSnap = null;
+    let latestState = beforeState;
+    while (now() < deadline) {
+      let snap;
+      try {
+        snap = await readCurrentSnapshot();
+      } catch (readError) {
+        if (isTransportError(readError) || readError.code === 'page-closed') throw readError;
+        await sleep(Math.max(1, pollMs));
+        continue;
+      }
+      if (!snap || snap.__wrongPage) {
+        await sleep(Math.max(1, pollMs));
+        continue;
+      }
+      if (beforeTarget && currentTargetId() && currentTargetId() !== beforeTarget) {
+        return await finishFailure('target-changed', '播放器页面目标发生变化，已取消操作', snap);
+      }
+      if (beforeDoc && snap.documentId && snap.documentId !== beforeDoc) {
+        return await finishFailure('document-changed', '首次播放时页面文档发生变化，操作已取消', snap);
+      }
+      latestSnap = snap;
+      latestState = normalizeState(snap);
+      if (snap.flags.loginRequired) {
+        return await finishFailure('login-required', '请先在电脑专用 QQ 音乐窗口登录；登录完成后会自动识别，手机无需重复登录', snap);
+      }
+      if (snap.flags.restricted || snap.flags.playbackError) {
+        return await finishFailure(latestState.code || 'playback-failed', latestState.error || '官网播放器提示无法播放', snap);
+      }
+      if (snap.mid && snap.mid !== expectedMid) {
+        return await finishFailure(
+          'first-play-track-mismatch',
+          '首次播放启动的曲目不是所选歌曲，已停止并取消播放',
+          snap
+        );
+      }
+      const active = snapPlaybackActive(snap);
+      if (active && snap.userActivated === true && snap.mid === expectedMid) {
+        const position = snapTimelinePosition(snap);
+        if (firstPos === null) {
+          firstPos = position;
+          firstAt = now();
+        } else if (now() - firstAt >= progressSampleMs && position >= firstPos + minProgress) {
+          let verifiedSnap = snap;
+          let verifiedState = latestState;
+          let queueRestored = null;
+          const originalQueue = Array.isArray(context.originalQueue) ? context.originalQueue : null;
+          if (originalQueue && originalQueue.length && originalQueue[0] && originalQueue[0].mid !== expectedMid) {
+            let restoreResponse = null;
+            try {
+              restoreResponse = await session.evaluate(selectQueueExpression(origin, originalQueue, expectedMid), {
+                awaitPromise: false,
+                timeout: evaluateTimeoutMs
+              });
+            } catch (restoreError) {
+              if (isTransportError(restoreError) || restoreError.code === 'page-closed') throw restoreError;
+            }
+            queueRestored = Boolean(restoreResponse && restoreResponse.ok !== false);
+            await sleep(Math.max(1, pollMs));
+            let afterRestore = null;
+            try { afterRestore = await readCurrentSnapshot(); } catch (restoreReadError) {
+              if (isTransportError(restoreReadError) || restoreReadError.code === 'page-closed') throw restoreReadError;
+            }
+            if (afterRestore && (afterRestore.mid !== expectedMid || !snapPlaybackActive(afterRestore))) {
+              return await finishFailure(
+                'playback-stopped',
+                '恢复播放队列后未能确认目标歌曲继续播放，已取消',
+                afterRestore
+              );
+            }
+            if (afterRestore) {
+              verifiedSnap = afterRestore;
+              verifiedState = normalizeState(afterRestore);
+            }
+          }
+          return {
+            ...verifiedState,
+            ok: true,
+            action: 'play',
+            verified: true,
+            already: false,
+            positionDelta: round3(position - firstPos),
+            officialPromptClick: true,
+            ...(queueRestored === null ? {} : { queueRestored })
+          };
+        }
+      } else {
+        firstPos = null;
+        firstAt = 0;
+      }
+      await sleep(Math.max(1, pollMs));
+    }
+    if (latestSnap && latestSnap.userActivated !== true) {
+      return await finishFailure(
+        'needs-user-gesture',
+        '点击官网开始播放后浏览器仍未放行自动播放；请先在电脑专用 QQ 音乐窗口点一次播放',
+        latestSnap
+      );
+    }
+    return await finishFailure(
+      (latestState && latestState.code) || 'playback-not-verified',
+      (latestState && latestState.error) || '点击官方开始播放后未观察到连续进度',
+      latestSnap || beforeSnap
+    );
+  }
+
+  async function actionPlayLocked(context = {}) {
+    const beforeSnap = await readSnapshotResilientLocked();
+    const beforeState = normalizeState(beforeSnap);
+    if (beforeState.loginRequired || beforeSnap.flags.restricted || beforeSnap.flags.playbackError) {
+      return { ...beforeState, ok: false, action: 'play' };
+    }
+    if (beforeSnap.media.length > 1) {
+      return { ...beforeState, ok: false, action: 'play', code: 'ambiguous-media', error: '页面中存在多个媒体播放器，无法安全控制' };
+    }
+    if (beforeState.playing) {
+      const verified = await waitForProgressLocked();
+      if (!verified.ok) {
+        return {
+          ...(verified.state || beforeState),
+          ok: false,
+          action: 'play',
+          code: verified.code || 'progress-not-verified',
+          error: (verified.state && verified.state.error) || '播放进度未推进'
+        };
+      }
+      return { ...verified.state, ok: true, action: 'play', verified: true, already: true, positionDelta: verified.delta };
+    }
+    const expectedMid = context && isValidMid(context.expectedMid) ? context.expectedMid : '';
+    const officialPromptClick = Boolean(
+      allowOfficialPromptClick &&
+      context && context.officialPromptClick === true &&
+      expectedMid && lastMid === expectedMid &&
+      beforeSnap.mid === expectedMid &&
+      beforeSnap.userActivated !== true &&
+      beforeSnap.flags.autoplayBlocked
+    );
+    if (officialPromptClick) {
+      return await actionOfficialPromptClickLocked(beforeSnap, context);
+    }
+    if (beforeSnap.flags.autoplayBlocked && beforeSnap.userActivated !== true) {
+      return {
+        ...beforeState,
+        ok: false,
+        action: 'play',
+        code: 'needs-user-gesture',
+        error: '浏览器要求先在官网页面手动点一次播放'
+      };
+    }
+    if (preserveDocument && beforeSnap.userActivated === false && firstPlayBlocked(beforeSnap)) {
+      return {
+        ...beforeState,
+        ok: false,
+        action: 'play',
+        code: 'needs-user-gesture',
+        error: '浏览器要求先在官网页面手动点一次播放'
+      };
+    }
+    const response = await runPageAction('/* op:play */', pagePlay, { awaitPromise: true });
+    if (!response || response.ok === false) {
+      const afterSnap = await safeReadSnapshotDirect();
+      const state = afterSnap ? normalizeState(afterSnap) : beforeState;
+      const code = (response && response.code) || 'playback-failed';
+      let error = '无法开始播放';
+      if (code === 'needs-user-gesture') error = '浏览器要求先在官网页面手动点一次播放';
+      else if (code === 'media-error') error = '媒体播放出错';
+      else if (code === 'ambiguous-media') error = '页面中存在多个媒体播放器，无法安全控制';
+      else if (state.error) error = state.error;
+      return { ...state, ok: false, action: 'play', code, error };
+    }
+    const verified = await waitForProgressLocked();
+    if (!verified.ok) {
+      const latest = await safeReadSnapshotDirect();
+      const state = latest ? normalizeState(latest) : (verified.state || beforeState);
+      if (latest && ((latest.flags.autoplayBlocked && latest.userActivated !== true) ||
+        (preserveDocument && latest.userActivated === false && firstPlayBlocked(latest)))) {
+        return { ...state, ok: false, action: 'play', code: 'needs-user-gesture', error: '浏览器要求先在官网页面手动点一次播放' };
+      }
+      return {
+        ...state,
+        ok: false,
+        action: 'play',
+        verified: false,
+        code: (verified.state && verified.state.code) || state.code || 'playback-not-verified',
+        error: state.error || '播放已请求，但未观察到连续进度'
+      };
+    }
+    return { ...verified.state, ok: true, action: 'play', verified: true, already: false, positionDelta: verified.delta };
+  }
+
+  async function actionStepLocked(direction) {
+    const actionName = direction;
+    const beforeSnap = await readSnapshotResilientLocked();
+    const beforeState = normalizeState(beforeSnap, { action: actionName });
+    if (beforeState.loginRequired || beforeSnap.flags.restricted || beforeSnap.flags.playbackError) {
+      return { ...beforeState, ok: false, action: actionName };
+    }
+    if (beforeSnap.media.length > 1) {
+      return { ...beforeState, ok: false, action: actionName, code: 'ambiguous-media', error: '页面中存在多个媒体播放器，无法安全控制' };
+    }
+    if (beforeSnap.flags.autoplayBlocked && beforeSnap.userActivated !== true && !beforeState.playing) {
+      return {
+        ...beforeState,
+        ok: false,
+        action: actionName,
+        code: 'needs-user-gesture',
+        error: '浏览器要求先在官网页面手动点一次播放'
+      };
+    }
+    if (preserveDocument && beforeSnap.userActivated === false && !beforeState.playing && firstPlayBlocked(beforeSnap)) {
+      return {
+        ...beforeState,
+        ok: false,
+        action: actionName,
+        code: 'needs-user-gesture',
+        error: '浏览器要求先在官网页面手动点一次播放'
+      };
+    }
+    const beforeIdentity = trackIdentity(beforeSnap);
+    let response = null;
+    let targetMid = '';
+    let usedQueueSync = false;
+
+    // 官网现代播放器用 QMA Web Audio 引擎，顶部“下一首”按钮不能稳定推进曲目；
+    // 优先复用官网自身公开的队列存储同步在同一文档内切到相邻曲目（isPlay:true 与官网点下一首一致）。
+    if (preserveDocument && !beforeSnap.singleTrackMode && isValidMid(beforeSnap.mid) && beforeState.playMode !== 2) {
+      let queueResponse = null;
+      try {
+        queueResponse = await session.evaluate(queueExpression(origin), {
+          awaitPromise: false,
+          timeout: evaluateTimeoutMs
+        });
+      } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed') throw error;
+        queueResponse = null;
+      }
+      if (queueResponse && queueResponse.ok !== false && Array.isArray(queueResponse.items) && queueResponse.items.length > 1) {
+        const items = queueResponse.items
+          .map((item) => ({ mid: String(item && item.mid || '').trim() }))
+          .filter((item) => isValidMid(item.mid));
+        if (items.length > 1) {
+          const storedIndex = Number.isInteger(queueResponse.pageIndex) && queueResponse.pageIndex >= 0 && queueResponse.pageIndex < items.length &&
+            items[queueResponse.pageIndex].mid === beforeSnap.mid
+            ? queueResponse.pageIndex
+            : items.findIndex((item) => item.mid === beforeSnap.mid);
+          if (storedIndex >= 0) {
+            const targetIndex = direction === 'next'
+              ? (storedIndex + 1) % items.length
+              : (storedIndex - 1 + items.length) % items.length;
+            targetMid = items[targetIndex].mid;
+            if (isValidMid(targetMid) && targetMid !== beforeSnap.mid) {
+              let switchResponse = null;
+              try {
+                switchResponse = await session.evaluate(selectQueueIndexExpression(origin, targetIndex), {
+                  awaitPromise: false,
+                  timeout: evaluateTimeoutMs
+                });
+              } catch (error) {
+                if (isTransportError(error) || error.code === 'page-closed') throw error;
+                switchResponse = null;
+              }
+              if (switchResponse && switchResponse.ok !== false &&
+                (!switchResponse.targetMid || String(switchResponse.targetMid) === targetMid)) {
+                response = { ok: true, method: 'site-storage-sync' };
+                usedQueueSync = true;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (!usedQueueSync) {
+      targetMid = '';
+      response = await runPageAction(
+        direction === 'next' ? '/* op:next */' : '/* op:prev */',
+        direction === 'next' ? pageNext : pagePrev
+      );
+    }
+    if (!response || response.ok === false) {
+      return {
+        ...beforeState,
+        ok: false,
+        action: actionName,
+        code: (response && response.code) || 'control-missing',
+        error: '官网页面没有可用的切换控件'
+      };
+    }
+    const changedSnap = await waitForConditionLocked(
+      (snap) => snap.pageReady &&
+        trackIdentity(snap) !== beforeIdentity &&
+        Boolean(snap.mid || snap.title) &&
+        (!targetMid || snap.mid === targetMid),
+      trackSwitchTimeoutMs
+    );
+    if (!changedSnap) {
+      const afterSnap = await safeReadSnapshotDirect();
+      const state = afterSnap ? normalizeState(afterSnap) : beforeState;
+      return {
+        ...state,
+        ok: false,
+        action: actionName,
+        code: state.code || 'track-not-changed',
+        error: state.error || '官网播放器没有切换曲目'
+      };
+    }
+    const changedState = normalizeState(changedSnap);
+    if (preserveDocument && beforeSnap.documentId && changedSnap.documentId && changedSnap.documentId !== beforeSnap.documentId) {
+      return {
+        ...changedState,
+        ok: false,
+        action: actionName,
+        code: 'document-changed',
+        error: '页面文档发生变化，操作已取消'
+      };
+    }
+    if (isValidMid(changedSnap.mid)) {
+      lastMid = changedSnap.mid;
+      lastUrl = preserveDocument ? basePlayerUrl() : playerUrl(changedSnap.mid);
+    }
+    if (beforeState.playing || changedState.playing) {
+      const verified = await waitForProgressLocked();
+      if (!verified.ok) {
+        const state = verified.state || changedState;
+        return {
+          ...state,
+          ok: false,
+          action: actionName,
+          switched: true,
+          verified: false,
+          code: verified.code || 'playback-stopped',
+          error: verified.code === 'needs-user-gesture' ? '切换歌曲后浏览器要求手动播放' : '切换歌曲后未继续播放'
+        };
+      }
+      return { ...verified.state, ok: true, action: actionName, verified: true, switched: true, positionDelta: verified.delta };
+    }
+    return { ...changedState, ok: true, action: actionName, verified: true, switched: true };
+  }
+
+  async function actionModeLocked() {
+    const beforeSnap = await readSnapshotResilientLocked();
+    const beforeState = normalizeState(beforeSnap, { action: 'mode' });
+    if (beforeState.loginRequired) return { ...beforeState, ok: false, action: 'mode' };
+    if (!beforeSnap.controls || !beforeSnap.controls.mode) {
+      return { ...beforeState, ok: false, action: 'mode', code: 'control-missing', error: '官网页面没有可用的播放模式控件' };
+    }
+    if (beforeSnap.flags.restricted || beforeSnap.flags.playbackError) {
+      return { ...beforeState, ok: false, action: 'mode' };
+    }
+    const beforeMode = beforeSnap.playMode;
+    const response = await runPageAction('/* op:mode */', pageCycleMode);
+    if (!response || response.ok === false) {
+      const afterSnap = await safeReadSnapshotDirect();
+      const state = afterSnap ? normalizeState(afterSnap, { action: 'mode' }) : beforeState;
+      return { ...state, ok: false, action: 'mode', code: (response && response.code) || 'control-missing', error: state.error || '官网播放模式控件不可用' };
+    }
+    const deadline = now() + Math.min(Math.max(playVerifyTimeoutMs, 1000), 4000);
+    let latest = null;
+    let changed = false;
+    while (now() < deadline) {
+      await sleep(Math.max(1, pollMs));
+      let snap;
+      try {
+        snap = await readSnapshotRaw();
+      } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed') throw error;
+        continue;
+      }
+      if (!snap || snap.__wrongPage) continue;
+      latest = snap;
+      if (Number.isInteger(snap.playMode) && snap.playMode !== beforeMode) {
+        changed = true;
+        break;
+      }
+    }
+    if (!latest) latest = await safeReadSnapshotDirect();
+    const afterState = latest ? normalizeState(latest, { action: 'mode' }) : beforeState;
+    if (!changed) {
+      return { ...afterState, ok: false, action: 'mode', verified: false, code: 'mode-not-changed', error: '官网播放模式没有切换，请重试' };
+    }
+    return {
+      ...afterState,
+      ok: true,
+      action: 'mode',
+      verified: true,
+      previousMode: beforeMode,
+      playMode: afterState.playMode,
+      playModeText: afterState.playModeText,
+      code: null,
+      error: null
+    };
+  }
+
+  async function seekLocked(position) {
+    const target = Number(position);
+    if (!enabled) return disabledState({ action: 'seek' });
+    if (!Number.isFinite(target) || target < 0) {
+      return baseState({ action: 'seek', ok: false, code: 'invalid-position', error: '播放进度位置不正确' });
+    }
+    if (!session || !session.isAlive()) {
+      return baseState({ action: 'seek', ok: false, running: false, code: 'browser-disconnected', error: '有界面播放器连接已断开' });
+    }
+    let beforeSnap;
+    try {
+      beforeSnap = await readSnapshotResilientLocked();
+    } catch (error) {
+      return baseState({
+        action: 'seek',
+        ok: false,
+        running: Boolean(session && session.isAlive()),
+        code: error.code || 'page-not-ready',
+        error: error.message || '读取官网播放器状态失败'
+      });
+    }
+    if (beforeSnap.__wrongPage) {
+      return baseState({ action: 'seek', ok: false, code: 'wrong-page', error: '官网页面跳转到了播放器以外' });
+    }
+    const beforeState = normalizeState(beforeSnap, { action: 'seek' });
+    if (beforeState.loginRequired) return { ...beforeState, ok: false, action: 'seek' };
+    if (beforeSnap.flags.restricted || beforeSnap.flags.playbackError) {
+      return { ...beforeState, ok: false, action: 'seek' };
+    }
+    if (beforeSnap.flags.preview) {
+      return {
+        ...beforeState,
+        ok: false,
+        action: 'seek',
+        verified: false,
+        code: 'seek-unavailable',
+        error: '当前歌曲仅可试听，官网试听片段不支持拖动进度'
+      };
+    }
+    const media = Array.isArray(beforeSnap.media) ? beforeSnap.media : [];
+    if (media.length > 1) {
+      return { ...beforeState, ok: false, action: 'seek', code: 'ambiguous-media', error: '页面中存在多个媒体播放器，无法安全拖动' };
+    }
+    const mediaDuration = media.length === 1 && Number.isFinite(media[0].duration) && media[0].duration > 0 ? media[0].duration : 0;
+    const duration = mediaDuration || (Number.isFinite(beforeSnap.clockDuration) ? beforeSnap.clockDuration : 0);
+    if (!(duration > 0)) {
+      return { ...beforeState, ok: false, action: 'seek', code: 'seek-unavailable', error: '当前没有可拖动的播放进度' };
+    }
+    if (target > duration + 1) {
+      return { ...beforeState, ok: false, action: 'seek', code: 'invalid-position', error: '播放进度超出歌曲时长' };
+    }
+    const clamped = Math.min(target, Math.max(0, duration - 0.1));
+    const beforeDoc = beforeSnap.documentId || null;
+    let response;
+    try {
+      response = await session.evaluate(seekExpression(origin, clamped), {
+        awaitPromise: false,
+        timeout: evaluateTimeoutMs
+      });
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+      return baseState({
+        action: 'seek',
+        ok: false,
+        running: Boolean(session && session.isAlive()),
+        code: error.code || 'evaluation-failed',
+        error: error.message || '官网进度条操作失败'
+      });
+    }
+    if (!response || response.ok === false) {
+      const code = (response && response.code) || 'seek-unavailable';
+      return { ...beforeState, ok: false, action: 'seek', code, error: code === 'seek-unavailable' ? '当前没有可拖动的播放进度' : '官网进度条操作失败' };
+    }
+    const tolerance = Math.max(2.5, Math.min(5, duration * 0.02));
+    const deadline = now() + Math.min(Math.max(playVerifyTimeoutMs, 1000), 5000);
+    const wasPlaying = beforeState.playing;
+    let latest = null;
+    let nearSnap = null;
+    let nearAt = 0;
+    let verified = false;
+    while (now() < deadline) {
+      await sleep(Math.max(1, pollMs));
+      let snap;
+      try {
+        snap = await readSnapshotRaw();
+      } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed') throw error;
+        continue;
+      }
+      if (!snap || snap.__wrongPage) continue;
+      if (beforeDoc && typeof snap.documentId === 'string' && snap.documentId && snap.documentId !== beforeDoc) {
+        return baseState({
+          action: 'seek',
+          ok: false,
+          running: true,
+          code: 'document-changed',
+          error: '拖动进度时页面文档发生变化，操作已取消'
+        });
+      }
+      latest = snap;
+      const positionNow = snapTimelinePosition(snap);
+      const near = Math.abs(positionNow - clamped) <= tolerance;
+      if (near) {
+        if (!nearSnap) {
+          nearSnap = snap;
+          nearAt = now();
+        }
+        const observeMs = wasPlaying
+          ? Math.max(progressSampleMs, 200)
+          : Math.min(Math.max(progressSampleMs, 80), 250);
+        if (now() - nearAt >= observeMs) {
+          if (wasPlaying) {
+            const active = snapMediaCount(snap) === 0
+              ? snapOfficialUi(snap) && snapPlayActive(snap)
+              : (snapMediaCount(snap) === 1 && !snap.media[0].paused && !snap.media[0].ended);
+            const elapsedSec = (now() - nearAt) / 1000;
+            const upper = clamped + elapsedSec + tolerance + 0.5;
+            const stillNear = positionNow >= clamped - tolerance && positionNow <= Math.max(upper, clamped + tolerance);
+            if (active && stillNear) {
+              verified = true;
+              break;
+            }
+          } else if (Math.abs(positionNow - clamped) <= tolerance) {
+            verified = true;
+            break;
+          }
+        }
+      } else if (nearSnap) {
+        // 进度曾被页面改到目标位置，但随后又跳回旧位置：说明官网播放引擎没有真正接受拖动。
+        if (now() - nearAt >= Math.max(progressSampleMs, 200)) {
+          nearSnap = null;
+          if (wasPlaying && positionNow < clamped - tolerance) break;
+        }
+      }
+    }
+    if (!latest) latest = await safeReadSnapshotDirect();
+    const afterState = latest ? normalizeState(latest, { action: 'seek' }) : beforeState;
+    if (!verified) {
+      return {
+        ...afterState,
+        ok: false,
+        action: 'seek',
+        verified: false,
+        code: 'seek-not-verified',
+        error: '官网进度条没有跳到指定位置，请重试'
+      };
+    }
+    return {
+      ...afterState,
+      ok: true,
+      action: 'seek',
+      verified: true,
+      seekTarget: round3(clamped),
+      code: null,
+      error: null
+    };
+  }
+
+  async function queueLocked() {
+    if (!enabled) return disabledState({ action: 'queue' });
+    if (!session || !session.isAlive()) {
+      return baseState({ action: 'queue', ok: false, running: false, code: 'browser-disconnected', error: '有界面播放器连接已断开' });
+    }
+    let snap;
+    try {
+      snap = await readSnapshotResilientLocked();
+    } catch (error) {
+      return baseState({
+        action: 'queue',
+        ok: false,
+        running: Boolean(session && session.isAlive()),
+        code: error.code || 'page-not-ready',
+        error: error.message || '读取官网播放器状态失败'
+      });
+    }
+    if (snap.__wrongPage) {
+      return baseState({ action: 'queue', ok: false, code: 'wrong-page', error: '官网页面跳转到了播放器以外' });
+    }
+    const state = normalizeState(snap, { action: 'queue' });
+    if (state.loginRequired) {
+      return { ...state, ok: false, action: 'queue', code: 'login-required', list: [], total: 0, count: 0, currentIndex: -1 };
+    }
+    let response;
+    try {
+      response = await session.evaluate(queueExpression(origin), {
+        awaitPromise: false,
+        timeout: evaluateTimeoutMs
+      });
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+      return { ...state, ok: false, action: 'queue', code: error.code || 'evaluation-failed', error: error.message || '读取 QQ 播放队列失败' };
+    }
+    if (!response || response.ok === false) {
+      return {
+        ...state,
+        ok: false,
+        action: 'queue',
+        code: (response && response.code) || 'queue-unavailable',
+        error: '无法读取 QQ 播放队列，请先在电脑官网播放器打开一张歌单'
+      };
+    }
+    const items = (Array.isArray(response.items) ? response.items : [])
+      .map((item) => {
+        const mid = String(item && item.mid || '').trim();
+        if (!isValidMid(mid)) return null;
+        return {
+          mid,
+          name: String(item.name || '').trim() || '未知歌曲',
+          artist: String(item.artist || '').trim(),
+          duration: Number.isFinite(Number(item.duration)) && Number(item.duration) >= 0 ? Math.round(Number(item.duration)) : 0,
+          disabled: Boolean(item.disabled)
+        };
+      })
+      .filter(Boolean)
+      .slice(0, 500);
+    const currentMid = state.mid || snap.mid || '';
+    let currentIndex = -1;
+    if (Number.isInteger(response.pageIndex) && items[response.pageIndex] && (!currentMid || items[response.pageIndex].mid === currentMid)) {
+      currentIndex = response.pageIndex;
+    } else if (currentMid) {
+      currentIndex = items.findIndex((item) => item.mid === currentMid);
+    }
+    if (currentIndex < 0 && Number.isInteger(response.pageIndex) && response.pageIndex >= 0 && response.pageIndex < items.length) {
+      currentIndex = response.pageIndex;
+    }
+    const list = items.map((item, index) => ({
+      index,
+      mid: item.mid,
+      name: item.name,
+      artist: item.artist,
+      duration: item.duration,
+      current: index === currentIndex,
+      disabled: item.disabled
+    }));
+    return {
+      ...state,
+      ok: true,
+      action: 'queue',
+      source: 'qq-web',
+      total: list.length,
+      count: list.length,
+      index: currentIndex,
+      currentIndex,
+      mid: currentMid,
+      list,
+      code: null,
+      error: null
+    };
+  }
+
+  function queueIndexErrorMessage(code) {
+    switch (code) {
+      case 'queue-index-invalid': return '队列位置不正确';
+      case 'queue-unavailable': return '官网队列尚未加载，无法切换';
+      case 'single-track-page': return '当前官网页面是单曲模式，无法在队列中切歌';
+      case 'player-not-ready': return '官网播放器尚未加载完成';
+      case 'storage-unavailable':
+      case 'storage-write-failed': return '官网页面没有接受队列切换，请重试或重新启动播放器';
+      case 'document-reloaded':
+      case 'document-changed': return '切换歌曲时页面发生变化，操作已取消';
+      case 'target-changed': return '播放器页面目标发生变化，已取消操作';
+      case 'ambiguous-media': return '页面中存在多个媒体播放器，无法安全切换';
+      default: return '官网播放器没有切换到所选队列歌曲';
+    }
+  }
+
+  async function selectQueueIndexLocked(index) {
+    if (!enabled) return disabledState({ action: 'queue-play' });
+    const targetIndex = Number(index);
+    if (!Number.isInteger(targetIndex) || targetIndex < 0) {
+      return baseState({ action: 'queue-play', ok: false, selected: false, code: 'queue-index-invalid', error: queueIndexErrorMessage('queue-index-invalid') });
+    }
+    if (!session || !session.isAlive()) {
+      return baseState({ action: 'queue-play', ok: false, selected: false, running: false, code: 'browser-disconnected', error: '有界面播放器连接已断开' });
+    }
+    let beforeSnap;
+    try {
+      beforeSnap = await readPreserveBaseSnapshotLocked();
+    } catch (error) {
+      return baseState({
+        action: 'queue-play',
+        ok: false,
+        selected: false,
+        running: Boolean(session && session.isAlive()),
+        code: error.code || 'page-not-ready',
+        error: error.message || '官网播放器尚未加载完成'
+      });
+    }
+    const beforeState = normalizeState(beforeSnap, { action: 'queue-play' });
+    if (beforeState.loginRequired) {
+      return { ...beforeState, ok: false, selected: false, action: 'queue-play', code: 'login-required' };
+    }
+    if (!beforeState.playing && firstPlayBlocked(beforeSnap)) {
+      return {
+        ...beforeState,
+        ok: false,
+        action: 'queue-play',
+        selected: false,
+        queueIndex: targetIndex,
+        code: 'needs-user-gesture',
+        error: FIRST_PLAY_SELECTION_ERROR,
+        status: 'Blocked'
+      };
+    }
+    const beforeDoc = beforeSnap.documentId || null;
+    const beforeTarget = currentTargetId();
+    let response;
+    try {
+      response = await session.evaluate(selectQueueIndexExpression(origin, targetIndex), {
+        awaitPromise: false,
+        timeout: evaluateTimeoutMs
+      });
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+      return baseState({
+        action: 'queue-play',
+        ok: false,
+        selected: false,
+        running: Boolean(session && session.isAlive()),
+        code: error.code || 'evaluation-failed',
+        error: error.message || '官网队列切换失败'
+      });
+    }
+    if (!response || response.ok === false) {
+      const code = (response && response.code) || 'queue-switch-failed';
+      return { ...beforeState, ok: false, selected: false, action: 'queue-play', code, error: queueIndexErrorMessage(code) };
+    }
+    const targetMid = String(response.targetMid || '');
+    if (!isValidMid(targetMid)) {
+      return { ...beforeState, ok: false, selected: false, action: 'queue-play', code: 'queue-index-invalid', error: queueIndexErrorMessage('queue-index-invalid') };
+    }
+    const deadline = now() + sameDocumentSwitchTimeoutMs;
+    let changed = null;
+    let docChanged = false;
+    while (now() < deadline) {
+      await sleep(Math.max(1, pollMs));
+      let snap;
+      try {
+        snap = await readSnapshotRaw();
+      } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed') throw error;
+        continue;
+      }
+      if (!snap || snap.__wrongPage) continue;
+      if (beforeDoc && typeof snap.documentId === 'string' && snap.documentId && snap.documentId !== beforeDoc) {
+        docChanged = true;
+        break;
+      }
+      if (snap.pageReady && snap.mid === targetMid) {
+        changed = snap;
+        break;
+      }
+    }
+    if (docChanged) {
+      return { ...beforeState, ok: false, selected: false, action: 'queue-play', code: 'document-reloaded', error: queueIndexErrorMessage('document-reloaded') };
+    }
+    if (!changed) {
+      const after = await safeReadSnapshotDirect();
+      const state = after ? normalizeState(after, { action: 'queue-play' }) : beforeState;
+      return { ...state, ok: false, selected: false, action: 'queue-play', code: state.code || 'track-not-changed', error: state.error || queueIndexErrorMessage('track-not-changed') };
+    }
+    const afterTarget = currentTargetId();
+    if (beforeTarget && afterTarget && afterTarget !== beforeTarget) {
+      return { ...beforeState, ok: false, selected: false, action: 'queue-play', code: 'target-changed', error: queueIndexErrorMessage('target-changed') };
+    }
+    lastMid = targetMid;
+    lastUrl = basePlayerUrl();
+    lastErrorCode = null;
+    return normalizeState(changed, {
+      action: 'queue-play',
+      selected: true,
+      expectedMid: targetMid,
+      documentKept: Boolean(beforeDoc && changed.documentId && changed.documentId === beforeDoc),
+      queueIndex: targetIndex
+    });
+  }
+
+  async function queuePlayLocked(index) {
+    const selected = await selectQueueIndexLocked(index);
+    if (!selected.ok || !selected.selected) {
+      return { ...selected, action: 'queue-play', selected: Boolean(selected.selected) };
+    }
+    const played = await actLocked('play');
+    return {
+      ...played,
+      action: 'queue-play',
+      queueIndex: Number(index),
+      selected: true,
+      selectedMid: selected.mid || ''
+    };
+  }
+
+  async function accountPlaylistsLocked() {
+    if (!enabled) return disabledState({ action: 'account-playlists' });
+    if (!session || !session.isAlive()) {
+      return baseState({ action: 'account-playlists', ok: false, running: false, code: 'browser-disconnected', error: '有界面播放器连接已断开' });
+    }
+    let snap;
+    try {
+      snap = await readSnapshotResilientLocked();
+    } catch (error) {
+      return baseState({
+        action: 'account-playlists',
+        ok: false,
+        running: Boolean(session && session.isAlive()),
+        code: error.code || 'page-not-ready',
+        error: error.message || '读取官网播放器状态失败'
+      });
+    }
+    if (snap.__wrongPage) {
+      return baseState({ action: 'account-playlists', ok: false, code: 'wrong-page', error: '官网页面跳转到了播放器以外' });
+    }
+    const state = normalizeState(snap, { action: 'account-playlists' });
+    if (state.loginRequired) {
+      return { ...state, ok: false, action: 'account-playlists', code: 'login-required', created: [], subscribed: [] };
+    }
+    if (requireObservedAutoplayBlock && state.loggedIn === null) {
+      return { ...state, ok: false, action: 'account-playlists', code: 'page-not-ready', error: 'QQ 音乐正在确认登录状态，请稍后重试' };
+    }
+    if (!snap.controls || !snap.controls.play) {
+      return { ...state, ok: false, action: 'account-playlists', code: 'page-not-ready', error: '官网播放器尚未加载完成' };
+    }
+    let response;
+    try {
+      response = await session.evaluate(accountPlaylistsExpression(origin), {
+        awaitPromise: true,
+        timeout: Math.max(evaluateTimeoutMs, 12000)
+      });
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+      return { ...state, ok: false, action: 'account-playlists', code: error.code || 'account-playlists-unavailable', error: '无法读取个人歌单，请稍后重试' };
+    }
+    if (!response || response.ok === false) {
+      const code = (response && response.code) || 'account-playlists-unavailable';
+      if (code === 'login-required') {
+        return { ...state, ok: false, action: 'account-playlists', code: 'login-required', error: '请先在电脑专用 QQ 音乐窗口登录', created: [], subscribed: [] };
+      }
+      return { ...state, ok: false, action: 'account-playlists', code, error: '无法读取个人歌单，请确认已登录后重试', created: [], subscribed: [] };
+    }
+    const sanitize = (arr) => (Array.isArray(arr) ? arr : [])
+      .map((item) => {
+        if (!item || !/^[1-9]\d{0,15}$/.test(String(item.id || ''))) return null;
+        const count = Number.isInteger(item.count) && item.count >= 0 ? item.count : null;
+        return {
+          id: String(item.id),
+          name: String(item.name || '').slice(0, 200) || '未命名歌单',
+          count,
+          cover: typeof item.cover === 'string' && /^https?:\/\//.test(item.cover) ? item.cover : '',
+          account: true
+        };
+      })
+      .filter(Boolean)
+      .slice(0, 100);
+    return {
+      ...state,
+      ok: true,
+      action: 'account-playlists',
+      loggedIn: true,
+      created: sanitize(response.created),
+      subscribed: sanitize(response.subscribed),
+      code: null,
+      error: null
+    };
+  }
+
+  async function accountPlaylistLocked(id) {
+    if (!enabled) return disabledState({ action: 'account-playlist' });
+    const rawId = String(id || '');
+    if (!/^[1-9]\d{0,15}$/.test(rawId)) {
+      return baseState({ action: 'account-playlist', ok: false, code: 'invalid-id', error: '歌单编号不正确' });
+    }
+    if (!session || !session.isAlive()) {
+      return baseState({ action: 'account-playlist', ok: false, running: false, code: 'browser-disconnected', error: '有界面播放器连接已断开' });
+    }
+    let snap;
+    try {
+      snap = await readSnapshotResilientLocked();
+    } catch (error) {
+      return baseState({
+        action: 'account-playlist',
+        ok: false,
+        running: Boolean(session && session.isAlive()),
+        code: error.code || 'page-not-ready',
+        error: error.message || '读取官网播放器状态失败'
+      });
+    }
+    if (snap.__wrongPage) {
+      return baseState({ action: 'account-playlist', ok: false, code: 'wrong-page', error: '官网页面跳转到了播放器以外' });
+    }
+    const state = normalizeState(snap, { action: 'account-playlist' });
+    if (state.loginRequired) {
+      return { ...state, ok: false, action: 'account-playlist', code: 'login-required', error: '请先在电脑专用 QQ 音乐窗口登录' };
+    }
+    let response;
+    try {
+      response = await session.evaluate(accountPlaylistExpression(origin, rawId), {
+        awaitPromise: true,
+        timeout: Math.max(evaluateTimeoutMs, 20000)
+      });
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+      return { ...state, ok: false, action: 'account-playlist', code: error.code || 'evaluation-failed', error: error.message || '读取 QQ 歌单失败' };
+    }
+    if (!response || response.ok === false) {
+      const code = (response && response.code) || 'playlist-unavailable';
+      return { ...state, ok: false, action: 'account-playlist', code, error: '无法读取这个 QQ 歌单，请确认歌单可访问或稍后重试' };
+    }
+    const rawSongs = Array.isArray(response.songlist) ? response.songlist : [];
+    const total = Number(response.total) || 0;
+    if (total > 0 && rawSongs.length === 0) {
+      return { ...state, ok: false, action: 'account-playlist', code: 'playlist-unavailable', error: '歌单曲目读取不完整，请稍后重试' };
+    }
+    if (total > 0 && rawSongs.length !== total) {
+      return { ...state, ok: false, action: 'account-playlist', code: 'playlist-unavailable', error: '歌单曲目数量不完整，请稍后重试' };
+    }
+    const songs = rawSongs.map((raw) => {
+      const s = raw && typeof raw === 'object' ? raw : {};
+      const rawMid = typeof s.mid === 'string' ? s.mid : (typeof s.songmid === 'string' ? s.songmid : '');
+      return {
+        name: typeof s.name === 'string' ? s.name : (typeof s.title === 'string' ? s.title : ''),
+        artist: (Array.isArray(s.singer) ? s.singer : []).map((x) => x && (x.name || x.title)).filter(Boolean).join(' / '),
+        album: (s.album && typeof s.album === 'object' && (s.album.name || s.album.title)) || '',
+        dur: Number(s.interval) || 0,
+        mid: isValidMid(rawMid) ? rawMid : ''
+      };
+    }).filter((song) => song.name);
+    const playlist = {
+      id: String(response.id || rawId),
+      name: String(response.name || '').slice(0, 200) || 'QQ 歌单',
+      count: songs.length,
+      creator: '',
+      songs,
+      account: true
+    };
+    return {
+      ...state,
+      ok: true,
+      action: 'account-playlist',
+      loggedIn: true,
+      playlist,
+      rawSongs,
+      code: null,
+      error: null
+    };
+  }
+
+  async function actLocked(action, context = {}) {
+    const actionName = String(action || '');
+    if (!enabled) return disabledState({ action: actionName });
+    const extra = options.extraControls === true && ['volumeUp', 'volumeDown', 'favorite'].includes(actionName);
+    if (!extra && !['toggle', 'play', 'pause', 'next', 'prev', 'mode'].includes(actionName)) {
+      return baseState({ action: actionName, code: 'unsupported', status: 501, error: '不支持的 QQ 网页操作' });
+    }
+    const pre = actionName === 'mode'
+      ? ((!started && !session) ? baseState({ action: actionName, code: 'not-started', error: 'QQ 官方网页后台控制未启动' }) : null)
+      : requireActionReadyLocked(actionName);
+    if (pre) return pre;
+    try {
+      if (!session || !session.isAlive()) {
+        if (!autoReconnect) {
+          await dropSessionLocked();
+          return baseState({ action: actionName, code: 'browser-disconnected', error: '专用浏览器连接已断开' });
+        }
+        try {
+          await reconnectInternalLocked({ settle: true });
+        } catch (error) {
+          if (isTransportError(error) || error.code === 'page-closed') await dropSessionLocked();
+          return baseState({
+            action: actionName,
+            code: error.code || 'browser-disconnected',
+            error: error.message || '专用浏览器重连失败'
+          });
+        }
+      }
+      if (actionName === 'mode') return await actionModeLocked();
+      if (extra) {
+        const before = await readSnapshotResilientLocked();
+        const state = normalizeState(before);
+        if (state.loginRequired) return { ...state, ok: false };
+        const isFavorite = actionName === 'favorite';
+        const target = Number.isFinite(before.volume)
+          ? Math.max(0, Math.min(1, before.volume + (actionName === 'volumeUp' ? 0.1 : -0.1))) : null;
+        if (isFavorite ? typeof before.favorite !== 'boolean' : target === null) {
+          return { ...state, ok: false, code: 'control-unavailable', error: '官网暂未提供此控件' };
+        }
+        const result = await runPageAction('/* op:extra */', pageExtra, { args: [actionName, target] });
+        if (result?.ok) {
+          const end = now() + 1800;
+          do {
+            const after = await readSnapshotResilientLocked();
+            if (after.mid !== before.mid) break;
+            if (isFavorite ? after.favorite === !before.favorite :
+              Number.isFinite(after.volume) && Math.abs(after.volume - target) < 0.07) {
+              return {
+                ...normalizeState(after),
+                ok: true,
+                action: actionName,
+                code: null,
+                error: null,
+                isFavorite: after.favorite,
+                favorite: after.favorite,
+                volume: after.volume
+              };
+            }
+            await sleep(Math.max(1, pollMs));
+          } while (now() < end);
+        }
+        return { ...state, ok: false, code: 'control-not-verified', error: 'QQ 官网未确认这项操作已生效' };
+      }
+      if (actionName === 'pause') return await actionPauseLocked();
+      if (actionName === 'play') return await actionPlayLocked(context || {});
+      if (actionName === 'next' || actionName === 'prev') return await actionStepLocked(actionName);
+      const snap = await readSnapshotResilientLocked();
+      const state = normalizeState(snap);
+      if (state.loginRequired || snap.flags.restricted || snap.flags.playbackError) {
+        return { ...state, ok: false, action: 'toggle' };
+      }
+      const result = state.playing ? await actionPauseLocked() : await actionPlayLocked();
+      return { ...result, action: 'toggle', toggleDirection: state.playing ? 'pause' : 'play' };
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') {
+        await dropSessionLocked();
+        return baseState({
+          action: actionName,
+          ok: false,
+          running: false,
+          code: 'browser-disconnected',
+          error: '专用浏览器连接中断，操作结果未确认'
+        });
+      }
+      return baseState({
+        action: actionName,
+        ok: false,
+        code: error.code || 'action-failed',
+        error: error.message || '操作失败'
+      });
+    }
+  }
+
+  async function reconnectLocked() {
+    if (!enabled) return disabledState({ action: 'reconnect' });
+    if (!session && !started && !lastMid) {
+      return baseState({ action: 'reconnect', code: 'not-started', error: 'QQ 官方网页后台控制未启动' });
+    }
+    if (preserveDocument) {
+      if (!session || !session.isAlive()) {
+        return baseState({
+          action: 'reconnect',
+          ok: false,
+          running: false,
+          code: 'browser-disconnected',
+          error: '有界面播放器连接已断开'
+        });
+      }
+      try {
+        const snap = await readSnapshotResilientLocked();
+        if (snap.__wrongPage) throw new QQWebError('wrong-page', '官网页面跳转到了播放器以外');
+        if (!snap.pageReady) throw new QQWebError('page-not-ready', '官网播放器尚未加载完成');
+        const state = normalizeState(snap, { action: 'reconnect' });
+        return { ...state, ok: true, reconnected: true, reusedSession: true, sameDocument: true };
+      } catch (error) {
+        return baseState({
+          action: 'reconnect',
+          ok: false,
+          running: Boolean(session && session.isAlive()),
+          code: error.code || 'reconnect-failed',
+          error: error.message || '有界面播放器状态读取失败'
+        });
+      }
+    }
+    try {
+      await reconnectInternalLocked({ settle: true });
+      started = true;
+      if (!lastMid) {
+        return {
+          ok: true,
+          action: 'reconnect',
+          reconnected: true,
+          connected: true,
+          browser: sessionName,
+          reconnects: reconnectCount,
+          code: 'no-track'
+        };
+      }
+      const snap = await readSnapshotResilientLocked();
+      const state = normalizeState(snap, { action: 'reconnect' });
+      return { ...state, ok: true, reconnected: true, reconnects: reconnectCount };
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') await dropSessionLocked();
+      return baseState({
+        action: 'reconnect',
+        ok: false,
+        code: error.code || 'reconnect-failed',
+        error: error.message || '专用浏览器重连失败'
+      });
+    }
+  }
+
+  async function closeLocked() {
+    if (session) {
+      try { await session.close(); } catch {}
+    }
+    session = null;
+    sessionName = '';
+    started = false;
+    connectionState = 'stopped';
+    lastMid = null;
+    lastUrl = null;
+    lastDocumentId = null;
+    lastLoggedIn = null;
+    lastPlayMode = null;
+    return { ok: true, closed: true };
+  }
+
+  function diagnosticsLocked() {
+    const info = session && typeof session.info === 'function' ? session.info() : null;
+    return {
+      adapter: 'qq-web',
+      enabled,
+      started,
+      connected: Boolean(session && session.isAlive()),
+      connectionState,
+      reconnects: reconnectCount,
+      lastErrorCode,
+      lastMid: lastMid || null,
+      browser: sessionName || '',
+      targetId: info && info.targetId ? info.targetId : null,
+      documentId: lastDocumentId,
+      documentChanges,
+      loggedIn: lastLoggedIn,
+      playMode: lastPlayMode,
+      preserveDocument,
+      pid: info && info.pid ? info.pid : null
+    };
+  }
+
+  async function capsLocked() {
+    const browser = resolveRuntimeBrowser();
+    const profile = profileDir ? profileCheck() : { ok: false, code: 'profile-required' };
+    return {
+      adapter: 'qq-web',
+      label: 'QQ 官方网页后台控制',
+      mode: 'opt-in',
+      defaultEnabled: false,
+      enabled: Boolean(enabled),
+      available: Boolean(browser && browser.path),
+      profileConfigured: Boolean(profileDir),
+      profileSafe: Boolean(profile.ok),
+      browser: (browser && browser.name) || '',
+      login: lastLoggedIn === false ? 'logged-out' : (lastLoggedIn === true ? 'logged-in' : 'unknown'),
+      capabilities: {
+        status: 'opt-in',
+        transport: 'conditional',
+        timeline: 'conditional',
+        pauseResume: 'conditional',
+        selectTrack: 'conditional',
+        reconnect: 'opt-in',
+        seek: true,
+        mode: true,
+        queue: true,
+        accountPlaylists: true,
+        fallbackToNetease: false
+      },
+      notes: [
+        '默认关闭，必须显式启用并提供项目专用浏览器配置。',
+        '登录由同一专用浏览器配置保存，后续启动自动复用；失效时才需要重新登录。',
+        allowOfficialPromptClick
+          ? 'Chrome 专用 QQ 窗口在官网自动播放提示出现时，只点击官方“开始播放”按钮一次；不置前窗口、不绕过浏览器限制。'
+          : '首次播放若被浏览器拦截，需在电脑专用窗口手动点一次播放；不模拟输入或绕过限制。',
+        '只读页面公开文本与标准媒体状态，不读取凭据、Cookie、令牌或二维码；不回落网易云。'
+      ]
+    };
+  }
+
+  return {
+    id: 'qq-web',
+    start: () => enqueue(startLocked),
+    select: (mid, context = {}) => enqueue(() => selectLocked(mid, context)),
+    selectTrack: (mid, context = {}) => enqueue(() => selectLocked(mid, context)),
+    status: () => enqueue(statusLocked),
+    act: (action, context = {}) => enqueue(() => actLocked(action, context)),
+    officialPromptClickEnabled: () => allowOfficialPromptClick,
+    seek: (position) => enqueue(() => seekLocked(position)),
+    queue: () => enqueue(queueLocked),
+    selectQueueIndex: (index) => enqueue(() => selectQueueIndexLocked(index)),
+    queuePlay: (index) => enqueue(() => queuePlayLocked(index)),
+    accountPlaylists: () => enqueue(accountPlaylistsLocked),
+    accountPlaylist: (id) => enqueue(() => accountPlaylistLocked(id)),
+    reconnect: () => enqueue(reconnectLocked),
+    close: () => enqueue(closeLocked),
+    caps: () => enqueue(capsLocked),
+    diagnostics: () => diagnosticsLocked()
+  };
+}
+
+module.exports = {
+  OFFICIAL_ORIGIN,
+  PLAYER_PATH,
+  createQQWebAdapter,
+  normalizeBaseUrl,
+  isValidMid,
+  snapshotExpression,
+  actionExpression,
+  selectQueueExpression,
+  startupAudioHoldExpression,
+  officialPromptExpression,
+  backupActivationQueueExpression,
+  restoreActivationQueueExpression,
+  seekExpression,
+  queueExpression,
+  selectQueueIndexExpression,
+  accountPlaylistsExpression,
+  accountPlaylistExpression,
+  pageSnapshot,
+  pagePause,
+  pagePlay,
+  pageStartupAudioHold,
+  pageNext,
+  pagePrev,
+  pageSelectQueue,
+  pageSeek,
+  pageCycleMode,
+  pageExtra,
+  pageQueue,
+  pageSelectQueueIndex,
+  pageAccountPlaylists,
+  pageAccountPlaylist,
+  QQWebError
+};
