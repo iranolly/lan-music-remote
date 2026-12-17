@@ -35,14 +35,16 @@ test('UI 细节：对齐、间距、封面占位、禁用行、模式键按下�
       return {
         dock: { left: dock.left, right: dock.right },
         search: { left: search.left, right: search.right },
-        songLeft: Math.round(song.left)
+        songLeft: Math.round(song.left),
+        padding: getComputedStyle(document.getElementById('playerDock')).padding
       };
     })()`);
     assert.ok(Math.abs(align.dock.left - 16) <= 1, JSON.stringify(align));
     assert.ok(Math.abs(align.dock.right - (390 - 16)) <= 1, JSON.stringify(align));
     assert.equal(align.dock.left, align.search.left);
     assert.equal(align.dock.right, align.search.right);
-    assert.equal(align.songLeft, 27);
+    assert.equal(align.songLeft, 31, '歌名与坞边应保持 14px 内边距');
+    assert.equal(align.padding, '12px 14px');
 
     // 按钮常态带 transform 过渡（松手平滑回弹）；模式键按下仍保持垂直居中不跳位。
     const transitions = await browser.evalJs(`(() => {
@@ -170,12 +172,14 @@ test('UI 细节：对齐、间距、封面占位、禁用行、模式键按下�
       return {
         nextToMode: Math.round(mode.left - next.right),
         prevToPlay: Math.round(toggle.left - prev.right),
+        padding: getComputedStyle(document.getElementById('playerDock')).paddingLeft,
         sizes: ['prev', 'toggle', 'next', 'mode'].map(id => [Math.round(box(id).width), Math.round(box(id).height)]),
         overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth
       };
     })()`);
-    assert.ok(narrow.nextToMode >= 7, `320 模式键与下一首间距过小：${JSON.stringify(narrow)}`);
-    assert.ok(narrow.prevToPlay >= 7, `320 上一首与播放键间距过小：${JSON.stringify(narrow)}`);
+    assert.equal(narrow.padding, '12px');
+    assert.ok(narrow.nextToMode >= 6, `320 模式键与下一首间距过小：${JSON.stringify(narrow)}`);
+    assert.ok(narrow.prevToPlay >= 6, `320 上一首与播放键间距过小：${JSON.stringify(narrow)}`);
     assert.equal(narrow.overflowX, 0);
     for (const s of narrow.sizes) assert.ok(s[0] >= 44 && s[1] >= 44, JSON.stringify(s));
     assert.deepEqual(browser.consoleErrors, []);

@@ -253,7 +253,7 @@ button:active:not(:disabled):not(.lyrics-jump):not(.dock-handle):not(.mode-btn) 
   bottom: calc(var(--dock-gap) + env(safe-area-inset-bottom)); z-index: 40;
   --lyrics-height: clamp(136px, 36dvh, 360px);
   height: var(--dock-h);
-  padding: 10px 10px 14px;
+  padding: 12px 14px 12px;
   background: linear-gradient(180deg, #1d2025 0%, #181a1e 100%);
   border: 1px solid #2f343c; border-radius: 22px;
   box-shadow: 0 -10px 30px rgba(0, 0, 0, .46), 0 1px 0 rgba(255, 255, 255, .055) inset;
@@ -475,9 +475,10 @@ button:active:not(:disabled):not(.lyrics-jump):not(.dock-handle):not(.mode-btn) 
 .transport button.mode-btn:active { transform: translateY(-50%) scale(.94); }
 .transport button:disabled { opacity: .32; cursor: default; }
 .transport button.play:disabled { opacity: .38; box-shadow: none; }
-/* 320px 窄屏：收紧三键列间距，避免右侧模式键贴住下一首。 */
+/* 320px 窄屏：保留两侧留白，同时收紧三键列间距，避免右侧模式键贴住下一首。 */
 @media (max-width: 340px) {
-  .transport { column-gap: 8px; }
+  .dock { padding-left: 12px; padding-right: 12px; }
+  .transport { column-gap: 6px; }
 }
 .dual-warning {
   height: 96px; flex: 0 0 96px; display: flex; flex-direction: column; justify-content: center; gap: 4px; min-width: 0;
