@@ -92,6 +92,53 @@ test('网易云目标播放按钮探测只命中真实可见且对应目标的�
   }
 });
 
+test('网易云歌词跳转按官网整数坐标命中目标秒，进度未动时拒绝确认', async () => {
+  const context = probeEnv();
+  const raw = { known: true, loggedIn: true, id: '125', playing: false, position: 24, duration: 326 };
+  let moves = true;
+  let clicks = 0;
+  let lastX;
+  const box = {
+    offsetWidth: 466, offsetLeft: 251, scrollLeft: 0,
+    getBoundingClientRect: () => ({ x: 250.5, y: 100, width: 466, height: 9 }),
+    dispatchEvent(event) {
+      if (event.type !== 'mousedown') return;
+      lastX = event.clientX;
+      clicks++;
+      if (moves) raw.position = Math.floor((lastX - 251) / 466 * 326.8);
+    }
+  };
+  const bar = context.document.querySelector('.m-playbar');
+  const query = bar.querySelector;
+  bar.querySelector = sel => sel === '.m-pbar .barbg' ? box
+    : sel === '.time' ? { textContent: '00:24 / 05:26' } : query(sel);
+  context.getComputedStyle = () => ({ borderLeftWidth: '0px' });
+  context.window.scrollX = 0;
+  context.MouseEvent = class {
+    constructor(type, init) { this.type = type; this.clientX = Math.trunc(init.clientX); }
+  };
+  const ne = createNeteaseWeb(() => ({
+    isAlive: () => true,
+    evaluate: async expression => expression.includes(')("status",') ? { ...raw }
+      : vm.runInNewContext(expression, context)
+  }), { pollMs: 10 });
+
+  const jumped = await ne.seek('ne', 25.11, '125');
+  assert.deepEqual([lastX, jumped.ok, jumped.position, jumped.playing], [289, true, 26, false]);
+  assert.equal((await ne.seek('ne', 25.11, '125')).alreadyAtTarget, true);
+  assert.equal(clicks, 1);
+
+  moves = false;
+  raw.position = 30;
+  const unchanged = await ne.seek('ne', 31.75, '125');
+  assert.equal(unchanged.code, 'seek-not-verified');
+  assert.equal(clicks, 2);
+  assert.equal(raw.position, 30);
+  // 现有普通滑块仍按原路线和容差处理。
+  const slider = await ne.seek('ne', 31.75);
+  assert.deepEqual([slider.ok, slider.position, clicks], [true, 30, 3]);
+});
+
 test('网易云队列面板展开后仍识别播放栏暂停控件，不被队列行 data-action=play 干扰', () => {
   const queueRow = {
     dataset: { action: 'play' }, textContent: '队列歌曲',

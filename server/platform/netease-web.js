@@ -188,14 +188,31 @@ function pageOperation(operation, input) {
     const rect = box?.getBoundingClientRect();
     if (!rect?.width || !rect?.height) return false;
     // These events stay inside the official document. They never target the OS.
-    const x = operation === 'seek' ? rect.x + rect.width * (input?.ratio ?? input) : rect.x + rect.width / 2;
+    let x;
+    let landing = true;
+    if (operation === 'seek' && input?.id) {
+      const duration = position[1];
+      const width = box.offsetWidth;
+      if (!(input.target < duration) || !width) return false;
+      // 官网用 offsetWidth 和逐级 offsetLeft（含边框、内层滚动）换算点击，
+      // MouseEvent 只保留整数坐标，时间栏也会截去不足一秒的部分。
+      let left = 0;
+      for (let el = box; el; el = el.offsetParent) {
+        left += el.offsetLeft + (parseInt(getComputedStyle(el).borderLeftWidth, 10) || 0);
+        if (el !== document.body && el !== document.documentElement) left -= el.scrollLeft;
+      }
+      const pixel = Math.ceil(input.target / duration * width);
+      x = left + pixel - window.scrollX;
+      // 实际时长在 [duration, duration + 1) 内。由这一次点击确定最大可读秒数。
+      landing = { lastSecond: Math.ceil(pixel / width * (duration + 1)) - 1 };
+    } else x = operation === 'seek' ? rect.x + rect.width * input : rect.x + rect.width / 2;
     const y = operation === 'volume' ? rect.bottom - rect.height * input : rect.y + rect.height / 2;
     for (const type of ['mousedown', 'mouseup', 'click']) {
       box.dispatchEvent(new MouseEvent(type, {
         bubbles: true, cancelable: true, clientX: x, clientY: y, buttons: type === 'mousedown' ? 1 : 0
       }));
     }
-    return true;
+    return landing;
   }
 
   if (operation === 'queue' || operation === 'queue-play') {
@@ -552,17 +569,29 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
   }
 
   async function seek(platform, position, expectedId) {
+    const readStarted = Date.now();
     const before = await status();
     if (!before.ok) return before;
     if (expectedId && before.id !== expectedId) return fail('track-changed', '播放的歌曲已变，请刷新后再试');
     if (!before.seekable) return fail('seek-unavailable', before.preview ? '试听片段无法拖动' : '当前歌曲无法拖动进度');
-    const target = Math.max(0, Math.min(expectedId ? before.duration - 0.1 : before.duration, position));
-    const ratio = target / before.duration;
-    if (!await page('seek', expectedId ? { ratio, id: expectedId, playing: before.playing } : ratio)) {
+    const target = expectedId ? Math.ceil(position) : Math.max(0, Math.min(before.duration, position));
+    if (expectedId && before.position === target) return { ...before, alreadyAtTarget: true };
+    const sentAt = Date.now();
+    const landing = await page('seek', expectedId ? { target, id: expectedId, playing: before.playing } : target / before.duration);
+    if (!landing) {
       return fail('seek-unavailable', '网易云当前进度无法跳转，请刷新后再试');
     }
-    const changed = await waitFor(status, state => state.ok && state.id === before.id &&
-      (!expectedId || state.playing === before.playing) && Math.abs(state.position - target) <= 2, 1500);
+    const changed = await waitFor(status, state => {
+      if (!state.ok || state.id !== before.id) return false;
+      if (!expectedId) return Math.abs(state.position - target) <= 2;
+      if (state.playing !== before.playing || state.position < target) return false;
+      const now = Date.now();
+      const played = before.playing ? Math.ceil((now - sentAt) / 1000) : 0;
+      if (state.position > (landing.lastSecond ?? target) + played) return false;
+      // 仅靠整秒读数无法区分紧邻位置的自然推进，要求看到超出自然播放范围的变化。
+      const natural = before.playing ? Math.ceil((now - readStarted) / 1000) : 0;
+      return state.position < before.position || state.position > before.position + natural;
+    }, 1500);
     return changed || fail('seek-not-verified', '网易云音乐未确认进度已跳转');
   }
 

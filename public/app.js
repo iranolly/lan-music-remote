@@ -601,6 +601,10 @@ function renderProgress(source, d) {
 }
 
 const lyricScroll = $('lyricsScroll');
+const playerDock = $('playerDock');
+new ResizeObserver(() => {
+  document.documentElement.style.setProperty('--dock-measured-h', `${playerDock.offsetHeight}px`);
+}).observe(playerDock);
 let lyricTrack = null;
 let lyricRequest = null;
 let lyricLines = [];
@@ -779,19 +783,25 @@ lyricScroll.addEventListener('keydown', event => {
 });
 $('lyricsJump').onclick = async () => {
   const track = lyricTrack;
-  const line = lyricLines[Number($('lyricsJump').dataset.index)];
+  const index = Number($('lyricsJump').dataset.index);
+  const line = lyricLines[index];
   if (!line || !lyricBrowsing || !lyricCanSeek || lyricJumping || seekCommitLock ||
       busy || playRequestBusy || lastStateEpoch !== stateEpoch || line.time >= currentDuration) return;
   lyricJumping = true;
   $('lyricsJump').setAttribute('aria-disabled', 'true');
   lyricFeedback = $('lyricsStatus').textContent = '正在跳转…';
-  const result = await commitSeek(line.time, track);
+  const alreadyCurrent = lyricCurrent === index;
+  let result;
+  if (alreadyCurrent) await tick(true);
+  else result = await commitSeek(line.time, track);
   if (lyricTrack !== track) return;
   lyricJumping = false;
-  if (result?.ok) followLyrics();
+  const confirmed = lyricCurrent === index && (alreadyCurrent || result?.ok);
+  if (confirmed) followLyrics();
   else selectCenteredLyric();
-  lyricFeedback = $('lyricsStatus').textContent = result?.ok
-    ? `已跳到 ${mmss(line.time)}` : (result?.error || '进度跳转失败，请重试');
+  lyricFeedback = $('lyricsStatus').textContent = confirmed
+    ? (alreadyCurrent || result?.alreadyAtTarget ? '已在这句' : `已跳到 ${mmss(line.time)}`)
+    : (result?.error || '未确认跳到这句，请重试');
 };
 
 function qqWebDownBadge(code) {

@@ -11,7 +11,7 @@
   --radius: 16px;
   --dock-h: 176px;
   --dock-gap: 12px;
-  --dock-clear: calc(var(--dock-h) + var(--dock-gap) + env(safe-area-inset-bottom) + 20px);
+  --dock-clear: calc(var(--dock-measured-h, var(--dock-h)) + var(--dock-gap) + env(safe-area-inset-bottom) + 20px);
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 [hidden] { display: none !important; }

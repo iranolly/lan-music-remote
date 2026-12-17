@@ -18,6 +18,8 @@ test('手机歌词：触摸浏览、跳转读回、失败、换曲与换源、�
   };
   const seekCalls = [];
   let seekFails = false;
+  let landsOnPreviousLine = false;
+  const played = [];
   let releaseSlow;
   let readSlow;
   const slowStarted = new Promise(resolve => { readSlow = resolve; });
@@ -31,16 +33,22 @@ test('手机歌词：触摸浏览、跳转读回、失败、换曲与换源、�
     defaultStateTtlMs: 0, bridgedStateTtlMs: 0, sourceWatch: false,
     platform: {
       chrome: true, neStatus: async () => ({ ...ne }), getNeSource: () => 'chrome',
-      caps: async () => ({ chrome: true, ne: { webPlayer: true, seek: true }, qq: {} }),
+      caps: async () => ({ chrome: true, ne: { webPlayer: true, seek: true, trackPlay: true }, qq: {} }),
+      waitForSourceSilent: async () => ({ ok: true }),
+      playTrack: async id => {
+        played.push(id);
+        return { ok: true };
+      },
       seek: async (source, position, id) => {
         seekCalls.push({ source, position, id });
         if (seekFails) return { ok: false, error: '网易云音乐未确认进度已跳转' };
-        ne.position = position;
+        ne.position = landsOnPreviousLine ? position - 1 : position;
         return { ...ne };
       }
     },
     qqWeb: {
       status: async () => ({ ...qq }),
+      pauseIfPlaying: async () => ({ ok: true, wasPlaying: false }),
       caps: async () => ({ ready: true, capabilities: {}, playerMode: 'visible' }),
       seek: async (position, id) => {
         seekCalls.push({ source: 'qq', position, id });
@@ -49,7 +57,12 @@ test('手机歌词：触摸浏览、跳转读回、失败、换曲与换源、�
       }
     },
     fetchJson: async (url) => {
-      const id = new URL(url).searchParams.get('id');
+      const query = new URL(url).searchParams;
+      if (query.get('type') === '1000') return { result: { playlists: [] } };
+      if (query.get('type') === '1') {
+        return { result: { songs: Array.from({ length: 15 }, (_, i) => ({ id: 200 + i, name: '点播测试 ' + i })) } };
+      }
+      const id = query.get('id');
       if (id === '124') {
         readSlow();
         await slow;
@@ -108,6 +121,12 @@ test('手机歌词：触摸浏览、跳转读回、失败、换曲与换源、�
   assert.equal(ne.playing, true);
   t.diagnostic('网易云滑动请求数 0，点击后读回 ' + ne.position + ' 秒，保持播放');
 
+  await js("$('lyricsScroll').dispatchEvent(new WheelEvent('wheel'))");
+  await wait("!$('lyricsJump').hidden && Number($('lyricsJump').dataset.index) === lyricCurrent");
+  await tap('lyricsJump');
+  await wait("$('lyricsStatus').textContent === '已在这句' && $('lyricsFollow').hidden");
+  assert.equal(seekCalls.length, 1);
+
   ne.playing = false;
   seekFails = true;
   await js("tick(true).then(() => $('lyricsScroll').focus())");
@@ -119,6 +138,12 @@ test('手机歌词：触摸浏览、跳转读回、失败、换曲与换源、�
   await wait("$('lyricsStatus').textContent === '网易云音乐未确认进度已跳转'");
   assert.equal(ne.position, index * 10 + 0.25);
   assert.equal(ne.playing, false);
+  seekFails = false;
+  landsOnPreviousLine = true;
+  await tap('lyricsJump');
+  await wait("$('lyricsStatus').textContent === '未确认跳到这句，请重试'");
+  assert.equal(await js("!$('lyricsFollow').hidden && !$('lyricsJump').hidden"), true);
+  landsOnPreviousLine = false;
   await tap('lyricsFollow');
   assert.equal(await js("$('lyricsJump').hidden"), true);
 
@@ -137,7 +162,7 @@ test('手机歌词：触摸浏览、跳转读回、失败、换曲与换源、�
   await browser.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowDown', code: 'ArrowDown' });
   await wait("Boolean(document.querySelector('.lyrics-line.is-selected'))");
   assert.equal(await js("$('lyricsJump').hidden && $('seek').disabled"), true);
-  assert.equal(seekCalls.length, 2);
+  assert.equal(seekCalls.length, 3);
   const rejected = await js("api('/api/seek',{ method:'POST', body:JSON.stringify({platform:'ne',trackId:'124',position:12}) })");
   assert.equal(rejected.code, 'track-changed');
   Object.assign(qq, { playing: false, seekable: true, notice: null });
@@ -155,6 +180,33 @@ test('手机歌词：触摸浏览、跳转读回、失败、换曲与换源、�
     await wait("$('lyricsStatus').textContent === " + JSON.stringify(message));
     assert.equal(await js("$('lyricsJump').hidden"), true);
   }
-  assert.equal(seekCalls.length, 3);
+  assert.equal(seekCalls.length, 4);
+
+  ne.id = '123';
+  await js("tick(true).then(() => { $('q').value = '点播测试'; return search(); })");
+  await wait("$('lyricsScroll').children.length === 7 && document.querySelectorAll('[data-song-id]').length === 15");
+  const lastTrackArea = "(() => {" +
+    "window.scrollTo(0, document.body.scrollHeight);" +
+    "const row = document.querySelector('[data-song-id=\"214\"]'); const dock = $('playerDock').getBoundingClientRect();" +
+    "if (row.getBoundingClientRect().top < 0) window.scrollBy(0, row.getBoundingClientRect().bottom - dock.top + 6);" +
+    "const r = row.getBoundingClientRect(); const x = r.x + r.width / 2; const y = r.y + r.height / 2;" +
+    "return { x, y, hit: row.contains(document.elementFromPoint(x, y)), gap: dock.top - r.bottom };" +
+    "})()";
+  for (const [width, height] of [[320, 568], [390, 844], [568, 320]]) {
+    await browser.setViewport(width, height, true);
+    await wait("Math.abs(parseFloat(getComputedStyle($('browseCol')).paddingBottom) - $('playerDock').offsetHeight - 32) <= 1");
+    const { x, y, hit, gap } = await js(lastTrackArea);
+    assert.ok(hit && gap > 0, width + '×' + height + ' 最后一行被遮挡');
+    await touch('touchStart', [{ x, y }]);
+    await touch('touchEnd', []);
+    await wait("!playRequestBusy && $('toast').textContent === '已在电脑开始播放'");
+    assert.equal(played.at(-1), '214');
+    assert.equal(await js("['prev','toggle','next','seek'].every(id => { const r = $(id).getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })"), true);
+    t.diagnostic(width + '×' + height + ' 歌词展开，末行与坞间距 ' + gap + ' px，触摸点播 ' + played.at(-1));
+  }
+  assert.equal(played.length, 3);
+  await tap('lyricsToggle');
+  await wait("parseFloat(getComputedStyle($('browseCol')).paddingBottom) === 208");
+  assert.equal((await js(lastTrackArea)).hit, true);
   assert.deepEqual(browser.pageErrors, []);
 });
