@@ -1,6 +1,6 @@
 # 局域网音乐遥控
 
-> **版本说明（2026-12-17，macos-test 分支）：本分支交付 Windows / macOS 双 Chrome 版：启动两个专用 Google Chrome 窗口，分别打开网易云音乐与 QQ 音乐官网，手机连同一 Wi-Fi 后用网页配对遥控。** 默认只需要 **Node.js 18 或更新版本** 与 **Google Chrome**；不需要安装 QQ 音乐 / 网易云音乐桌面客户端、Microsoft Edge 或安卓 App。macOS 适配已完成脚本与自动化检查，但尚未在真实 Mac 上验证，不算验收通过。
+> **版本说明（2026-12-17，macos 分支）：本分支交付 Windows / macOS 双 Chrome 版：启动两个专用 Google Chrome 窗口，分别打开网易云音乐与 QQ 音乐官网，手机连同一 Wi-Fi 后用网页配对遥控。** 默认只需要 **Node.js 18 或更新版本** 与 **Google Chrome**；不需要安装 QQ 音乐 / 网易云音乐桌面客户端、Microsoft Edge 或安卓 App。**已在真实 Intel Mac（macOS 12.6、Node.js v22.24.0、Chrome 116）上完成登录沿用、双站播放/队列/歌单/进度/模式/双向切源验证**；焦点等已知限制与真机记录见 `docs/MACOS.md`。
 
 Windows 与 macOS 共用 Node.js 18+ 和 Google Chrome；手机与电脑连接同一个 Wi-Fi 后，用浏览器打开终端显示的局域网地址并输入配对码。声音从电脑上的专用 Chrome 播放，不转播、不下载、不做云服务。
 
@@ -10,15 +10,15 @@ Windows 与 macOS 共用 Node.js 18+ 和 Google Chrome；手机与电脑连接�
 - 手机网页可搜索两站公开歌曲/歌单、打开公开分享链接、查看当前状态，并遥控播放/暂停、上一首/下一首、进度（读回核实；官网试听片段只读）、播放模式、音量、队列与对应窗口重开；具体以 `/api/caps` 和页面可用状态为准。
 - 首次播放若被浏览器自动播放规则拦截，只在官网出现明确提示时，按受控规则点击准确命中的官方“开始播放/播放”按钮一次；不绕过登录、会员或版权限制，不点其他应用，失败会如实提示并恢复原队列。
 - 两站切换前会先暂停另一音源。Windows 使用默认输出音频探针复核静音；macOS 仅做两次官网页面状态读回（要求已暂停且进度不变，返回 `page-state`，`systemAudioVerified: false`），**不是系统输出音频采样**，真实切换是否重叠需在 Mac 上听感或录音确认。
-- 已有专用配置后的正常启动、输入 `r` 重开和手机端“重开窗口”复用非激活后台窗口路径；首次启动与重新登录入口以普通可见窗口打开。Windows 已有真机证据，macOS 真实焦点行为尚未验证。
-- 真实 Mac 未验证：Finder/Terminal 启动、防火墙或本地网络提示、后台窗口焦点、Chrome 调试管道、首次登录扫码与重启沿用、退出清理、官网首播/点击、真实扬声器输出与双向切源不重叠均需在真机 Mac 上验收。
+- 已有专用配置后的正常启动、输入 `r` 重开和手机端“重开窗口”复用 `--no-startup-window` 后台目标路径；首次启动与重新登录入口以普通可见窗口打开。**macOS 真机实测该路径仍会把当前应用切到 Google Chrome，且专用窗口可能被日常 Chrome 窗口遮挡（页面 `visibilityState=hidden`）；被遮挡时 QQ 官网首播提示点击无法获取用户激活，需让专用窗口可见后重试。不能宣称 macOS 不抢前台。**
+- 真实 Mac 已验证：Terminal 窗口启动、登录态重启沿用、网易云/QQ 账号歌单与播放控制、队列、进度读回、播放模式、播放/暂停/切歌、双向切源和手机页面；仍建议听感确认切换无重叠（macOS 只做页面状态确认，无系统音频采样）。Finder 图形双击、macOS 防火墙弹窗、关闭终端 SIGHUP 清理与焦点行为见 `docs/MACOS.md` 真机记录。
 
 ## 从源码运行
 
-先安装 Node.js 18+ 与 Google Chrome，然后取得 `macos-test` 分支：
+先安装 Node.js 18+ 与 Google Chrome，然后取得 `macos` 分支：
 
 ```bash
-git clone -b macos-test https://github.com/iranolly/lan-music-remote.git
+git clone -b macos https://github.com/iranolly/lan-music-remote.git
 cd lan-music-remote
 ```
 

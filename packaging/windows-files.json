@@ -1,7 +1,6 @@
 {
   "entry": "lan-music-remote-1.2.0",
   "files": [
-    "QQ预览说明.txt",
     "README.md",
     "alger-bridge/asar.js",
     "alger-bridge/constants.js",
@@ -17,7 +16,6 @@
     "docs/PUBLIC-PLAYLISTS-2026-12-14.md",
     "docs/SUPPLEMENT-2026-12-13.md",
     "package.json",
-    "patch-alger.cmd",
     "pc-driver/Audio.cs",
     "pc-driver/Driver.cs",
     "pc-driver/build.cmd",
@@ -28,7 +26,6 @@
     "public/manifest.json",
     "public/share-link.js",
     "public/style.css",
-    "restore-alger.cmd",
     "server/index.js",
     "server/chrome-login.js",
     "server/chrome-players.js",
@@ -48,8 +45,6 @@
     "server/qq-web-service.js",
     "server/qq-web-visible-player.js",
     "server/short-link.js",
-    "start-qq-preview.cmd",
-    "start-qq-web-player.cmd",
     "start-chrome-login.cmd",
     "start.command",
     "start.sh",

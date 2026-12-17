@@ -92,14 +92,14 @@ test('Finder 双击路径：缺少 Node 或版本过低时给出清楚报错，�
     // 1) 没有 node：start.sh / start.command 都返回非零并给出中文提示，不进入服务代码。
     let r = spawnSync(sh, ['start.sh'], {
       cwd: root,
-      env: { ...process.env, PATH: basePath, HOME: path.join(tmp, 'home') },
+      env: { ...process.env, PATH: basePath, HOME: path.join(tmp, 'home'), LMR_DISABLE_NODE_FALLBACK: '1' },
       encoding: 'utf8', timeout: 10000
     });
     assert.equal(r.status, 1);
     assert.match(r.stderr, /未找到 Node\.js/);
     r = spawnSync(sh, ['start.command'], {
       cwd: root,
-      env: { ...process.env, PATH: basePath, HOME: path.join(tmp, 'home') },
+      env: { ...process.env, PATH: basePath, HOME: path.join(tmp, 'home'), LMR_DISABLE_NODE_FALLBACK: '1' },
       encoding: 'utf8', timeout: 10000
     });
     assert.equal(r.status, 1);
@@ -109,7 +109,7 @@ test('Finder 双击路径：缺少 Node 或版本过低时给出清楚报错，�
     writeFakeNode(bin, 16);
     r = spawnSync(sh, ['start.sh'], {
       cwd: root,
-      env: { ...process.env, PATH: `${bin}:${basePath}`, HOME: path.join(tmp, 'home') },
+      env: { ...process.env, PATH: `${bin}:${basePath}`, HOME: path.join(tmp, 'home'), LMR_DISABLE_NODE_FALLBACK: '1' },
       encoding: 'utf8', timeout: 10000
     });
     assert.equal(r.status, 1);
@@ -226,6 +226,13 @@ test('macOS 切源静音只返回网页状态确认，不把未知或播放中�
     known = false;
     const unknown = await service.platform.waitForSourceSilent('ne', { timeoutMs: 1200 });
     assert.equal(unknown.ok, false, '未知页面状态不能当作已静音');
+    // QQ 官网初始无当前曲目时返回 known:false + code:'no-track'，属于明确安静状态，不应阻断切换音源。
+    const { isPageStateQuiet } = require('../server/chrome-service');
+    assert.equal(isPageStateQuiet({ known: false, playing: false, code: 'no-track', loggedIn: true }), true);
+    assert.equal(isPageStateQuiet({ known: false, playing: false, code: 'login-required', loggedIn: false }), true);
+    assert.equal(isPageStateQuiet({ known: false, playing: false, code: 'needs-user-gesture', loggedIn: true }), true);
+    assert.equal(isPageStateQuiet({ known: false, playing: true, code: 'no-track', loggedIn: true }), false);
+    assert.equal(isPageStateQuiet({ known: false, playing: false, loggedIn: true }), false);
   } finally {
     await service.close();
     try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {}

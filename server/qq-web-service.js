@@ -435,7 +435,9 @@ function createQQWebService(options = {}) {
       'profile-invalid',
       'profile-unavailable',
       'disabled',
-      'login-required'
+      'login-required',
+      // 官网首播被浏览器自动播放策略拦截时页面没有出声；必须先视为未播放，否则切到另一音源会误报“无法暂停 QQ 播放器”。
+      'needs-user-gesture'
     ]);
     if (safeNotPlaying.has(st.code)) {
       return { ok: true, wasPlaying: false, state: st };

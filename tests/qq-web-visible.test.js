@@ -374,8 +374,7 @@ test('QQ 可见播放器：入口源码不含输入模拟、置前或绕过自�
   const files = [
     'server/platform/qq-web-visible.js',
     'server/platform/qq-web-queue.js',
-    'server/qq-web-visible-player.js',
-    'start-qq-web-player.cmd'
+    'server/qq-web-visible-player.js'
   ];
   const forbidden = [
     /userGesture\s*:\s*true/,
@@ -395,9 +394,7 @@ test('QQ 可见播放器：入口源码不含输入模拟、置前或绕过自�
       assert.equal(re.test(text), false, `${file} 不得包含禁止模式 ${re}`);
     }
   }
-  const cmd = fs.readFileSync(path.join(__dirname, '..', 'start-qq-web-player.cmd'));
-  assert.equal(cmd[0] !== 0xef && cmd[1] !== 0xbb && cmd[2] !== 0xbf, true, 'cmd 不得带 BOM');
-  assert.equal(cmd.includes(Buffer.from('\r\n')), true, 'cmd 必须使用 CRLF');
+  assert.equal(fs.existsSync(path.join(__dirname, '..', 'start-qq-web-player.cmd')), false, '临时启动脚本不应保留');
 });
 
 test('QQ 可见播放器：未启动、配置不匹配时如实失败，不启动浏览器也不回落', async () => {

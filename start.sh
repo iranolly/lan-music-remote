@@ -4,6 +4,9 @@ cd "$(dirname "$0")" || exit 1
 
 # Finder 双击时 PATH 通常不含 Homebrew 等常见安装位置；只在直接找不到 Node 或现有版本过低时补充候选路径，不改系统配置。
 find_node() {
+  if [ "${LMR_DISABLE_NODE_FALLBACK:-}" = "1" ]; then
+    return 1
+  fi
   for candidate in /opt/homebrew/bin/node /usr/local/bin/node "$HOME/.volta/bin/node" "$HOME"/.nvm/versions/node/*/bin/node; do
     if [ -x "$candidate" ]; then
       printf '%s\n' "$candidate"

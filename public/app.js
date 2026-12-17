@@ -410,7 +410,7 @@ function renderQQGuide(s, d) {
     details = `
       <p class="guide-lead">${esc(reason)}</p>
       <ol class="guide-steps">
-        <li>在电脑上运行 <code>${chromeMode ? 'start.cmd' : 'start-qq-preview.cmd'}</code>，打开专用 QQ 音乐窗口。</li>
+        <li>在电脑上运行 <code>start.cmd</code>，打开专用 QQ 音乐窗口。</li>
         <li>窗口打开后会自动连接，手机无需重新配对。</li>
       </ol>
       <div class="guide-foot"><span class="guide-status" id="qqGuideStatus" role="status">等待专用播放器运行</span></div>`;

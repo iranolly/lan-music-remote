@@ -422,7 +422,10 @@ test('Chrome 已有专用配置后正常启动与重开复用现有非激活窗�
   try {
     assert.equal(chromeProfileExists('qq', { platform: process.platform, env }), false);
     assert.equal(fs.existsSync(path.join(tmp, 'lan-music-remote')), false, '只读检查不创建配置目录');
-    const qqDir = path.join(tmp, 'lan-music-remote', 'chrome-qq');
+    const profileRoot = process.platform === 'win32'
+      ? path.join(tmp, 'lan-music-remote')
+      : path.join(tmp, 'Library', 'Application Support', 'lan-music-remote');
+    const qqDir = path.join(profileRoot, 'chrome-qq');
     fs.mkdirSync(qqDir, { recursive: true });
     assert.equal(chromeProfileExists('qq', { platform: process.platform, env }), true);
     assert.equal(chromeProfileExists('netease', { platform: process.platform, env }), false);

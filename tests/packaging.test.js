@@ -18,10 +18,7 @@ test('Windows 打包清单包含分享链接与 Alger 桥接运行文件', () =>
   assert.ok(manifest.files.includes('server/qq-web-service.js'));
   assert.ok(manifest.files.includes('server/platform/qq-web-cdp.js'));
   assert.ok(manifest.files.includes('server/platform/qq-web.js'));
-  assert.ok(manifest.files.includes('start-qq-web-player.cmd'));
-  assert.ok(manifest.files.includes('start-qq-preview.cmd'));
   assert.ok(manifest.files.includes('server/qq-web-preview.js'));
-  assert.ok(manifest.files.includes('QQ预览说明.txt'));
   assert.ok(manifest.files.includes('server/qq-web-visible-player.js'));
   assert.ok(manifest.files.includes('server/platform/qq-web-visible.js'));
   assert.ok(manifest.files.includes('server/platform/qq-web-queue.js'));
@@ -33,18 +30,19 @@ test('Windows 打包清单包含分享链接与 Alger 桥接运行文件', () =>
   assert.ok(manifest.files.includes('alger-bridge/asar.js'));
   assert.ok(manifest.files.includes('alger-bridge/prepare-bridged-app.mjs'));
   assert.ok(manifest.files.includes('alger-bridge/install-patch.mjs'));
-  assert.ok(manifest.files.includes('patch-alger.cmd'));
-  assert.ok(manifest.files.includes('restore-alger.cmd'));
   assert.ok(manifest.files.includes('docs/PUBLIC-PLAYLISTS-2026-12-14.md'));
   assert.ok(!manifest.files.includes('docs/TESTLOG.md'));
+  for (const removed of ['QQ预览说明.txt', 'patch-alger.cmd', 'restore-alger.cmd', 'start-qq-preview.cmd', 'start-qq-web-player.cmd']) {
+    assert.ok(!manifest.files.includes(removed), `${removed} should not be packaged`);
+  }
   assert.ok(!manifest.files.some((f) => f.includes('.lan-remote-bridge.json') || f.startsWith('tests/')));
-  assert.equal(manifest.files.length, 53);
+  assert.equal(manifest.files.length, 48);
   assert.equal(new Set(manifest.files).size, manifest.files.length);
 });
 
 test('Windows .cmd 脚本必须为 UTF-8 无 BOM 且 CRLF 换行', () => {
   const root = path.resolve(__dirname, '..');
-  for (const name of ['start.cmd', 'start-chrome-login.cmd', 'start-qq-preview.cmd', 'start-qq-web-player.cmd', 'allow-firewall.cmd', 'patch-alger.cmd', 'restore-alger.cmd']) {
+  for (const name of ['start.cmd', 'start-chrome-login.cmd', 'allow-firewall.cmd']) {
     const buf = fs.readFileSync(path.join(root, name));
     const hasBom = buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
     assert.equal(hasBom, false, `${name} must not have UTF-8 BOM`);
@@ -69,7 +67,6 @@ test('Windows 打包检查会报告缺失文件并拦截桥接发现文件', () 
     assert.ok(r.missing.includes('server/platform/qq-web-visible.js'));
     assert.ok(r.missing.includes('server/platform/qq-web-queue.js'));
     assert.ok(r.missing.includes('server/qq-web-preview.js'));
-    assert.ok(r.missing.includes('start-qq-preview.cmd'));
     assert.ok(r.missing.includes('alger-bridge/constants.js'));
     assert.ok(r.missing.includes('alger-bridge/discovery.js'));
     assert.ok(r.missing.includes('alger-bridge/sanitize.js'));

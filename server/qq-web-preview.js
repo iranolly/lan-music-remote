@@ -69,7 +69,7 @@ function parsePreviewArgs(argv = []) {
 
 function helpText() {
   return [
-    '用法：双击 start-qq-preview.cmd（或 node server/qq-web-preview.js）',
+    '用法：node server/qq-web-preview.js',
     '      node server/qq-web-preview.js [--port N] [--host ADDR] [--profile DIR] [--browser PATH] [--mute-audio]',
     '',
     '本入口会同时打开专用有界面 QQ 音乐播放器窗口并启动配对服务（有界面同文档模式）。',
@@ -688,7 +688,7 @@ async function main() {
   result.host.exited.then(() => {
     if (!finishing) {
       console.log('专用播放器窗口已关闭；配对服务仍在运行，手机页面会显示“请开播放器”。');
-      console.log('再次双击 start-qq-preview.cmd 可重新打开专用窗口并自动接回；要完全退出预览，请按 Ctrl+C（或输入 q 回车）。');
+      console.log('再次运行 node server/qq-web-preview.js 可重新打开专用窗口并自动接回；要完全退出预览，请按 Ctrl+C（或输入 q 回车）。');
     }
   }).catch(() => {});
   await result.closedPromise;

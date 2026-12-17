@@ -120,7 +120,7 @@ button:active:not(:disabled) { transform: scale(.97); transition: transform 120m
 
 .queuelist { list-style: none; margin: 0; padding: 0; background: var(--card); border-radius: var(--radius); overflow: hidden; }
 .queue-item {
-  display: flex; align-items: center; gap: 8px; padding: 4px 10px;
+  display: flex; align-items: center; gap: 8px; padding: 3px 10px;
   border-bottom: 1px solid #262a2f; min-width: 0;
 }
 .queue-item:last-child { border-bottom: 0; }

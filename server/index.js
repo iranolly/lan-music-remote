@@ -1457,10 +1457,9 @@ if (require.main === module) {
     );
     if (app.qqWeb) console.log('  QQ 网页后台控制: 已开启（项目专用浏览器，默认关闭）\n');
     console.log('提示：电脑和手机需连同一个 Wi-Fi；首次手机连不上可用管理员运行 allow-firewall.cmd。');
-    console.log('提示：默认启动不启用 QQ 预览；想试用 QQ 音乐网页预览请双击 start-qq-preview.cmd。');
   }).catch((error) => {
     if (error && error.code === 'EADDRINUSE') {
-      console.error(`启动失败：端口 ${port} 已被占用，可能是已有服务仍在运行。\n本程序不会关闭或干扰现有服务；请先关闭占用该端口的服务窗口再重新启动。\n想试用 QQ 预览请双击 start-qq-preview.cmd；恢复默认请先退出原预览。`);
+      console.error(`启动失败：端口 ${port} 已被占用，可能是已有服务仍在运行。\n本程序不会关闭或干扰现有服务；请先关闭占用该端口的服务窗口再重新启动。`);
     } else {
       console.error(`服务启动失败：${(error && error.message) || error}`);
     }

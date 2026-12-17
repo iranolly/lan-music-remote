@@ -12,10 +12,11 @@ const SITES = {
   qq: { name: 'QQ 音乐', url: OFFICIAL_ORIGIN + PLAYER_PATH }
 };
 
-function chromeProfiles({ platform = process.platform, env = process.env, home = os.homedir() } = {}) {
+function chromeProfiles({ platform = process.platform, env = process.env, home } = {}) {
+  const h = home || env.HOME || env.USERPROFILE || os.homedir();
   const root = platform === 'win32'
-    ? path.win32.join(env.LOCALAPPDATA || path.win32.join(home, 'AppData', 'Local'), 'lan-music-remote')
-    : path.posix.join(home, 'Library', 'Application Support', 'lan-music-remote');
+    ? path.win32.join(env.LOCALAPPDATA || path.win32.join(h, 'AppData', 'Local'), 'lan-music-remote')
+    : path.posix.join(h, 'Library', 'Application Support', 'lan-music-remote');
   const paths = platform === 'win32' ? path.win32 : path.posix;
   return Object.fromEntries(Object.keys(SITES).map(source => [source, paths.join(root, `chrome-${source}`)]));
 }
@@ -96,8 +97,12 @@ async function openChromePlayer(source, options = {}) {
   }
   fs.mkdirSync(profileDir, { recursive: true });
   const realProfile = fs.realpathSync(profileDir);
+  // macOS 的 /var、/tmp 等系统路径本身是符号链接；用真实父目录解析预期路径，避免把正常的系统路径误判为配置被重定向。
+  const expectedProfile = platform === 'win32'
+    ? profileDir
+    : path.posix.join(fs.realpathSync(path.dirname(profileDir)), path.posix.basename(profileDir));
   const sameProfile = platform === 'win32'
-    ? realProfile.toLowerCase() === profileDir.toLowerCase() : realProfile === profileDir;
+    ? realProfile.toLowerCase() === expectedProfile.toLowerCase() : realProfile === expectedProfile;
   if (!sameProfile || !validateDedicatedProfile(realProfile, { ...options, platform }).ok) {
     throw new Error('专用 Chrome 配置目录指向了其他位置，请恢复为项目目录');
   }

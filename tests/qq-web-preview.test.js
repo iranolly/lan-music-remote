@@ -124,7 +124,7 @@ test('QQ 预览入口：端口被占用时明确提示、不启动浏览器、�
     assert.equal(res.exitCode, 2);
     assert.match(res.error, /端口 \d+ 已被占用/);
     assert.match(res.error, /不会结束或改动任何现有进程/);
-    assert.match(res.error, /start-qq-preview\.cmd|start\.cmd/);
+    assert.match(res.error, /start\.cmd/);
     assert.equal(calls.host.length, 0, '端口占用时不得打开浏览器窗口');
     assert.equal(calls.server.length, 0);
     assert.equal(fs.existsSync(lockPath), false, '失败后应清理启动锁');
@@ -407,7 +407,7 @@ test('QQ 预览入口：断线遗留锁即使 PID 被其他进程复用也能识
 
 test('QQ 预览入口：源码与脚本不含输入模拟、置前或绕过自动播放限制', () => {
   const root = path.resolve(__dirname, '..');
-  const files = ['server/qq-web-preview.js', 'start-qq-preview.cmd'];
+  const files = ['server/qq-web-preview.js'];
   const forbidden = [
     /userGesture\s*:\s*true/,
     /Page\.bringToFront/,
@@ -426,16 +426,8 @@ test('QQ 预览入口：源码与脚本不含输入模拟、置前或绕过自�
       assert.equal(re.test(text), false, `${file} 不得包含禁止模式 ${re}`);
     }
   }
-  const cmd = fs.readFileSync(path.join(root, 'start-qq-preview.cmd'));
-  const hasBom = cmd[0] === 0xef && cmd[1] === 0xbb && cmd[2] === 0xbf;
-  assert.equal(hasBom, false, 'start-qq-preview.cmd 不得带 UTF-8 BOM');
-  const text = cmd.toString('utf8');
-  assert.equal(text.includes('\r\n'), true);
-  assert.equal(text.replace(/\r\n/g, '').includes('\n'), false);
-  assert.match(text, /node server\\qq-web-preview\.js %\*/);
-  assert.equal(fs.existsSync(path.join(root, 'QQ预览说明.txt')), true);
   // Windows 批处理入口只用 ASCII 外壳，中文提示交由 Node 输出，避免 cmd.exe 在 chcp 65001 下切坏含中文的行。
-  for (const name of ['start.cmd', 'start-qq-preview.cmd', 'start-qq-web-player.cmd']) {
+  for (const name of ['start.cmd']) {
     const buf = fs.readFileSync(path.join(root, name));
     assert.equal(buf.every((b) => b < 0x80), true, `${name} 必须只含 ASCII 字符`);
   }

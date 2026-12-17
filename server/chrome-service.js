@@ -12,6 +12,14 @@ const createWin32 = require('./platform/win32');
 const { SITES, chromeProfiles, chromeProfileExists, openChromePlayer } = require('./chrome-players');
 const { playlistNetease } = require('./playlist');
 
+// 页面明确处于“无曲目/未登录”等安静状态时不是未知状态：QQ 官网在尚无当前曲目时
+// 会返回 known:false + code:'no-track'，不能因此阻断另一音源起播。
+function isPageStateQuiet(st) {
+  if (!st || st.playing !== false) return false;
+  if (st.known === true || st.loggedIn === false) return true;
+  return ['no-track', 'not-started', 'login-required', 'needs-user-gesture'].includes(st.code);
+}
+
 function createChromeService(options = {}) {
   const osPlatform = options.osPlatform || process.platform;
   const sessions = {};
@@ -56,9 +64,8 @@ function createChromeService(options = {}) {
     const before = await read();
     await delay(350);
     const after = await read();
-    const known = st => Boolean(st) && st.playing === false && st.known !== false;
     return {
-      ok: known(before) && known(after) && before.position === after.position,
+      ok: isPageStateQuiet(before) && isPageStateQuiet(after) && before.position === after.position,
       confirmation: 'page-state',
       systemAudioVerified: false
     };
@@ -219,7 +226,7 @@ async function main() {
   await open();
 }
 
-module.exports = { createChromeService };
+module.exports = { createChromeService, isPageStateQuiet };
 if (require.main === module) main().catch(error => {
   console.error(error.code === 'EADDRINUSE'
     ? `端口 ${error.port || process.env.PORT || 8787} 已被占用。本程序不会关闭或干扰现有服务。`

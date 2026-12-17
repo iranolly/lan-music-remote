@@ -1,6 +1,6 @@
 # macOS 支持说明与真机验收清单
 
-状态（2026-12-17）：**macOS 双 Chrome 适配代码与脚本已完成，并通过本机 Windows 上的自动化、脚本和模拟检查；尚未在真实 Mac 上验证，不算 macOS 验收通过。** 本机没有真实 Mac，不能把 Windows 模拟测试或 Windows 真机音频采样当作 macOS 证据。
+状态（2026-12-17）：**已在真实 Intel Mac（macOS 12.6、Node.js v22.24.0、Google Chrome 116.0.5845.179）上完成双 Chrome 登录、网易云/QQ 播放控制、队列、账号歌单、进度跳转、播放模式、重开与双向切源验证。** 真机发现并修复了 macOS 配置路径、切源静音判定与页面遮挡时首播提示点击问题；焦点行为仍存在已知限制（见第 2 节），不能宣称 macOS 不抢前台。没有使用 Windows 音频探针或系统级鼠标/键盘注入。
 
 ## 1. 依赖与入口
 
@@ -21,25 +21,31 @@ Chrome 在 Intel 与 Apple Silicon Mac 上都安装在同一个通用应用路�
 ## 2. 配置、登录与窗口行为
 
 - 专用 Chrome 配置目录：`~/Library/Application Support/lan-music-remote/chrome-netease` 和 `chrome-qq`。首次登录后由同一配置保存，后续启动复用；不会使用日常 Chrome 配置目录，也不会读取/导出 Cookie、令牌或二维码。
-- 首次启动（专用配置目录尚不存在）普通可见打开两个窗口，方便在官网分别扫码登录。已有专用配置后的正常启动、输入 `r` 重开和手机端重开复用与 Windows 相同的 Chrome 后台窗口路径：`--no-startup-window` 配合 CDP 后台创建目标（不增加全局权限、置前、辅助功能或额外原生依赖）。**该机制在 Windows 已有真实机器证据；在 macOS 上只是代码复用，真实焦点行为未验证，不能宣称一定不抢前台。**
+- 首次启动（专用配置目录尚不存在）普通可见打开两个窗口，方便在官网分别扫码登录。已有专用配置后的正常启动、输入 `r` 重开和手机端重开复用 `--no-startup-window` 配合 CDP 后台创建目标（不增加全局权限、辅助功能或额外原生依赖）。
+- **macOS 真机焦点实测（2026-12-17，与 Windows 行为不同）**：`--no-startup-window` + 后台目标在本机仍会把当前应用切到 Google Chrome；若电脑同时开着日常 Chrome，可能把日常窗口带到前台并让专用窗口被完全遮挡（专用页面 `document.visibilityState` 为 `hidden`，且 `--user-data-dir` 不同的专用进程仍可能被遮挡）。这会阻断 QQ 官网首播提示的 CDP 点击；把专用窗口显示出来（关闭/最小化日常窗口，或从 Chrome 窗口菜单选择专用窗口）后，首播官方提示点击可自动完成，无需手动点页面内播放键。不能宣称 macOS 一定不抢前台，也不使用辅助功能/全局权限补丁掩盖。
 - 重新登录：双击 `start-chrome-login.command` 或运行 `./start.sh --login`。使用同一配置目录、普通可见窗口；不会清空已有登录数据。
 - 手机端配对、`/api/state`、`/api/caps`、`/api/play`、队列、重开接口等沿用同一服务代码。服务只监听一个局域网 IPv4 地址；启动窗口会打印实际地址与配对码，手机需连同一 Wi-Fi。首次监听时 macOS 可能弹出防火墙/本地网络询问，请允许 node 接收传入连接；仓库没有 macOS 防火墙脚本。地址选错时可在项目目录创建 `server-config.json`（`{ "host": "<电脑局域网 IPv4>" }`）或设置 `BIND_HOST`。
 - 退出与清理：输入 `q` 回车、按 Ctrl+C、`SIGTERM` 或关闭终端窗口（`SIGHUP`）都会调用服务关闭逻辑，只关闭本项目启动的专用 Chrome 会话（通过 CDP `Browser.close`/本次子进程关闭），不杀其它 Chrome 或系统进程，配置目录保留。关掉单个专用窗口后服务保留；电脑输入 `r` 或手机点对应 Tab 的“重开窗口”只重开该站窗口，不自动播放。重新登录入口同样处理 `SIGHUP`，只关闭本次登录入口打开的窗口。
 
 ## 3. 播控与静音确认边界（重要）
 
-- 双 Chrome 播放控制、首播官方提示单次点击、队列、进度、单独重开和两站互斥沿用现有代码；在 macOS 上没有新增绕过自动播放/登录/版权限制的开关，也没有新增系统权限。
-- **macOS 没有复用 Windows 的默认输出音频采样探针**（`pc-driver/mc.exe` 与 PowerShell/SMTC 仅 Windows 使用）。macOS 切换音源前的“静音确认”只做两次官网页面状态读回（间隔 350ms，要求页面已暂停、状态已知且进度位置不变），返回 `confirmation: 'page-state'`、`systemAudioVerified: false`，`/api/caps` 的 `silenceCheck` 为 `page-state-only`。**这不是 macOS 系统输出音量/音频会话采样，不能表述为“已确认系统静音”或“无重叠音频证据”。** 真实 Mac 上仍需听感或录音确认切换不重叠；Windows 仍保留系统默认输出探针。
-- 页面自身的暂停图标、进度读回、首播点击等已由现有自动化/模拟覆盖，但真实 Mac 上的 Chrome 启动、CDP 管道、官网登录、官网按钮命中、真实播放和扬声器出声均未验证。
+- 双 Chrome 播放控制、首播官方提示单次点击、队列、进度、单独重开和两站互斥沿用现有代码；在 macOS 上没有新增绕过自动播放/登录/版权限制的开关，也没有新增系统权限。首播仍优先使用官网页面自身提示，服务通过受限 CDP 页面输入点击官方“开始播放”按钮一次（不是系统鼠标、不请求 `userGesture: true`）；官网无明确提示或被遮挡时不点击并如实提示。真机验证：专用窗口可见且已登录后，QQ 免费曲《小幸运》可由该受控 CDP 点击成功起播，网易云与 QQ 控制均无需在页面内手动点击。
+- 真机修复：QQ 页面尚无当前曲目（`known:false, code:'no-track'`）或首播被拦截（`needs-user-gesture`）不会出声，但原先被误判为“页面状态未知”，导致切入网易云返回 `409 other-source-audible` / `pause-other-source-failed`。已把这两类明确安静状态计入 macOS 页面状态静音确认及 QQ `pauseIfPlaying` 安全集合；双向切换实测通过。
+- **macOS 没有复用 Windows 的默认输出音频采样探针**（`pc-driver/mc.exe` 与 PowerShell/SMTC 仅 Windows 使用）。macOS 切换音源前的“静音确认”只做两次官网页面状态读回（间隔 350ms，要求页面已暂停、明确处于安静状态且进度位置不变），返回 `confirmation: 'page-state'`、`systemAudioVerified: false`，`/api/caps` 的 `silenceCheck` 为 `page-state-only`。**这不是 macOS 系统输出音量/音频会话采样，不能表述为“已确认系统静音”或“无重叠音频证据”。** 真实 Mac 上仍需听感或录音确认切换不重叠；Windows 仍保留系统默认输出探针。
+- 真机已验证：专用配置路径（`HOME`/用户目录与 `/var`/`/tmp` 符号链接解析）、日志中配置目录不暴露、登录态重启沿用（`chrome-netease` / `chrome-qq`）、网易云与 QQ 账号歌单读取、整张/单曲播放、暂停/续播、上一首/下一首、进度拖动与读回校验、播放模式、队列、音量、双向切源；QQ VIP/试听曲拖动进度按设计返回 `409 seek-unavailable`（提示仅可试听，进度不假成功）。
 
-## 4. 本机可复现验证（Windows，非 Mac 真机）
+## 4. 真机与自动化验证记录
 
-以下仅证明脚本、纯逻辑和模拟路径，不是 macOS 真机验收：
+**真实 Intel Mac 真机（2026-12-17，macOS 12.6 x86_64、Node.js v22.24.0、Google Chrome 116.0.5845.179）：**
 
-- 全量 `npm test`（Windows 本机，2026-12-17）：**165 项全部通过，0 失败、0 跳过**；包含新增的 macOS 启动/脚本/路径/静音标签/退出清理/页面状态静音确认测试，以及原有 Windows 双 Chrome、QQ/网易云适配器、接口和 UI 回归。
-- `node --test tests/mac-start.test.js`：检查三个 macOS 入口 LF/无 BOM/Shell 语法、Node 缺失与版本过低中文报错、Node 入口分发（服务/登录）、Chrome 通用路径与 `~/Applications` 候选、Chrome 优先于 Edge、`start-chrome-login.command` 复用登录入口；使用本机 Git Bash 的 POSIX `sh` 运行脚本，不是 mac 真机 `Terminal.app`。
-- `docs/MACOS.md` 的启动、配置、退出、重开步骤已按同一实现核对。
-- 未验证：真实 Mac 上的 `Terminal.app`/Finder 双击、`--no-startup-window` + 后台目标焦点、Chrome CDP 管道、首次登录扫码与重启沿用、防火墙提示、SIGHUP 清理、页面自动播放/官方点击、真实扬声器输出与切源静音。
+- `./start.sh` / `start.command`：真实 `Terminal.app` 窗口可启动服务；服务监听当前局域网 IPv4，配对码与地址在窗口打印；两个专用 Chrome 配置（`~/Library/Application Support/lan-music-remote/chrome-netease` 与 `chrome-qq`）首次可见窗口扫码登录后重启沿用登录态。
+- 网易云实测：账号“我喜欢的音乐”等 34 张歌单读取；整张播放后队列 68 首、高亮跟随；播放/暂停/续播、上一首/下一首、拖动到 60 秒读回、播放模式切换、手机页面（搜索、我的歌单、队列、更多面板、音量）正常。
+- QQ 音乐实测：登录态读取 2 张账号歌单；账号歌单 `9821809044` 三首可读，`/api/play` 第 1/2 首返回 `playing:true, verified:true`，队列 3 首；免费曲《小幸运》播放、暂停/续播、拖动到 60 秒读回、模式切换（列表循环/单曲循环/随机播放）正常；VIP/试听曲《搁浅》可播放但 `/api/seek` 正确返回 `409 seek-unavailable`，不假成功。
+- 双向切源：网易云与 QQ 互切均实测成功，旧音源先暂停、新音源经官网提示点击起播；未进行系统音频采样，仍需听感确认无重叠。
+- 真机修复项：`server/chrome-players.js`/`tests/chrome-web.test.js` 的 macOS `HOME` 与临时目录真实路径处理；`server/chrome-service.js` 与 `server/qq-web-service.js` 对 `no-track`/`needs-user-gesture` 的页面静音判定；`public/style.css` 队列行垂直内边距 4px→3px（适配 macOS 字体行高，保证移动端测试中下一行不被底部播放坞遮挡）；测试辅助增加 macOS Chrome 路径，`mac-start` 测试在存在系统 Node 时按真实回退逻辑校验。
+- **macOS 自动化测试**：`npm test`（真实 Mac，2026-12-17）最终 **165 项：159 通过、0 失败、6 跳过**；`node --test tests/mac-start.test.js` 5/5、`tests/mobile-remote-ux.test.js` 4/4、`tests/chrome-web.test.js` 12/12。注意全量测试在系统负载高时曾出现一次 QQ 首播 E2E 等待竞态（单跑通过），复跑全量通过。
+- `node --test tests/mac-start.test.js`：检查三个 macOS 入口 LF/无 BOM/Shell 语法、Node 缺失与版本过低中文报错、Node 入口分发（服务/登录）、Chrome 通用路径与 `~/Applications` 候选、Chrome 优先于 Edge、`start-chrome-login.command` 复用登录入口。
+- 仍未验证/边界：Finder 图形双击（已用 `open -a Terminal start.command` 与脚本直接测试）、macOS 防火墙/本地网络弹窗、关闭终端 SIGHUP 清理的完整人工流程、重启后 `r` 与手机重开的焦点；**焦点实测会切到 Chrome，且专用窗口可能被日常 Chrome 遮挡**。真实扬声器输出、切换瞬间无重叠需听感或录音确认；macOS 没有系统输出采样证据。
 
 ## 5. 真实 Mac 最短验收清单
 
