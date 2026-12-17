@@ -44,7 +44,7 @@ test('歌词展开布局：大块歌词区、滚动查看时按钮不重叠、�
     assert.equal(closed.toggleRemoved, true, '横条已经能控制歌词展开，歌词开关按钮应已删除');
 
     await browser.evalJs("document.getElementById('lyricsHandle').click()");
-    await browser.waitFor("document.getElementById('lyricsScroll').children.length === 16 && document.getElementById('playerDock').classList.contains('lyrics-open')");
+    await browser.waitFor("document.getElementById('lyricsScroll').children.length === 16 && document.getElementById('playerDock').classList.contains('lyrics-open') && document.getElementById('playerDock').getBoundingClientRect().height >= 400 && !document.getElementById('playerDock').classList.contains('snapping')");
     const open = await browser.evalJs(`(() => {
       const dock = document.getElementById('playerDock').getBoundingClientRect();
       const scroll = document.getElementById('lyricsScroll').getBoundingClientRect();

@@ -100,7 +100,7 @@ test('手机歌词：触摸浏览、跳转读回、失败、换曲与换源、�
   await js("$('code').value = '246810'; $('pairBtn').click()");
   await wait("$('pair').hidden && !$('lyricsHandle').hidden");
   await tap('lyricsHandle');
-  await wait("$('lyricsScroll').children.length === 7");
+  await wait("$('lyricsScroll').children.length === 7 && !$('playerDock').classList.contains('snapping')");
   // 歌词提前 0.6 秒切换：第一句时间是 0.25 秒，进度为 0 时已经亮起。
   assert.equal(await js("document.querySelector('.lyrics-line[aria-current]')?.textContent || ''"), '纸片穿过风');
   ne.position = 0.25;

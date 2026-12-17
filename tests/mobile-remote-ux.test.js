@@ -90,8 +90,8 @@ test('首版布局：三尺寸不横溢、播放坞常驻与来源分离、320 �
     })()`);
     assert.equal(base390.viewport.w, 390);
     assert.equal(base390.scrollWidth <= base390.clientWidth, true, `390 横向溢出 ${JSON.stringify(base390)}`);
-    assert.ok(Math.abs(base390.dock.left - 12) <= 1);
-    assert.ok(Math.abs(base390.dock.right - (390 - 12)) <= 1);
+    assert.ok(Math.abs(base390.dock.left - 16) <= 1);
+    assert.ok(Math.abs(base390.dock.right - (390 - 16)) <= 1);
     assert.ok(base390.dock.height >= 160 && base390.dock.height <= 184, `播放坞高度异常 ${base390.dock.height}`);
     assert.ok(base390.dock.bottom <= 844 && base390.dock.bottom >= 844 - 16);
     assert.ok(base390.toggle.w >= 60 && base390.toggle.h >= 52, `播放键尺寸 ${JSON.stringify(base390.toggle)}`);

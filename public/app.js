@@ -486,7 +486,7 @@ function syncBrowseTabUI() {
     b.classList.toggle('on', on);
     b.setAttribute('aria-selected', String(on));
   });
-  $('q').placeholder = '搜歌曲、歌单或粘贴链接';
+  $('q').placeholder = '搜歌曲、歌单或链接';
 }
 
 function autoMineAllowed(p = platform) {
@@ -943,6 +943,8 @@ function setLyricsOpen(open) {
     dock.classList.toggle('dragging', hadDragging);
     dock.style.height = prevHeight;
     panel.hidden = prevPanelHidden;
+    // 把测高时的临时展开/收起状态刷回去，避免下一次过渡从临时高度开始。
+    void dock.offsetHeight;
     return height;
   };
   const clearDragHeight = () => {
@@ -951,8 +953,8 @@ function setLyricsOpen(open) {
     dock.classList.remove('snapping');
   };
   // 松手后用高度过渡滑到完全展开或收起，避免中途松手时卡片突然跳一下。
-  const animateDockHeight = (targetHeight, done) => {
-    const fromHeight = dock.getBoundingClientRect().height;
+  const animateDockHeight = (targetHeight, done, fromOverride) => {
+    const fromHeight = fromOverride !== undefined ? fromOverride : dock.getBoundingClientRect().height;
     if (Math.abs(targetHeight - fromHeight) < 1) {
       clearDragHeight();
       if (done) done();
@@ -1027,8 +1029,12 @@ function setLyricsOpen(open) {
     }
     const dy = event.clientY - current.startY;
     if (!current.moved) {
-      clearDragHeight();
-      setLyricsOpen(!current.startOpen);
+      if (current.startOpen) {
+        animateDockHeight(current.closedHeight, () => setLyricsOpen(false));
+      } else {
+        setLyricsOpen(true);
+        animateDockHeight(current.openHeight, null, current.closedHeight);
+      }
       return;
     }
     const extra = Math.max(1, current.openHeight - current.closedHeight);
@@ -1044,9 +1050,23 @@ function setLyricsOpen(open) {
   handle.addEventListener('pointerup', event => finish(event, false));
   handle.addEventListener('pointercancel', event => finish(event, true));
   handle.addEventListener('click', event => {
-    if (event.detail !== 0 || dock.classList.contains('snapping')) return;
+    if (event.detail !== 0) return;
+    if (dock.classList.contains('snapping')) {
+      // 快速连点：先落定当前动画再反向切换，不让点按失灵。
+      clearDragHeight();
+      setLyricsOpen(panel.hidden);
+      return;
+    }
+    const startOpen = !panel.hidden;
+    const closedHeight = measureDockHeight(false);
+    const openHeight = measureDockHeight(true);
     clearDragHeight();
-    setLyricsOpen(panel.hidden);
+    if (startOpen) {
+      animateDockHeight(closedHeight, () => setLyricsOpen(false));
+    } else {
+      setLyricsOpen(true);
+      animateDockHeight(openHeight, null, closedHeight);
+    }
   });
 })();
 $('lyricsRetry').onclick = () => {
@@ -1495,7 +1515,9 @@ async function openSharedLink(link) {
 function renderPlaylistCards(list) {
   return list.map(p => `
     <button class="card" data-id="${esc(p.id)}">
-      ${p.pic || p.cover ? `<img src="${esc(p.pic || p.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<img alt="">'}
+      <span class="cover" aria-hidden="true">${p.pic || p.cover
+        ? `<img src="${esc(p.pic || p.cover)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.classList.add('is-broken')">`
+        : '<img alt="">'}</span>
       <div class="meta">
         <div class="name">${p.isLiked ? '<span class="tag-like">♥</span>' : ''}${esc(p.name)}</div>
         <div class="sub">${p.count ? p.count + ' 首' : ''}${p.creator ? ' · ' + esc(p.creator) : ''}${p.play ? ' · ' + fmt(p.play) + ' 次播放' : ''}</div>
@@ -2236,7 +2258,7 @@ async function openPlaylist(id, options = {}) {
   queueData = null;
   detail.hidden = false;
   $('results').hidden = true;
-  detail.innerHTML = '<div class="empty-hint" role="status">正在读取歌单…</div>';
+  detail.innerHTML = '<p class="play-status detail-loading" role="status">正在读取歌单…</p>';
   await loadCaps();
   if (detail.hidden || platform !== selectedPlatform) return;
   const bindBack = () => {
@@ -2257,7 +2279,7 @@ async function openPlaylist(id, options = {}) {
       const msg = selectedPlatform === 'qq'
         ? qqWebControlError(r, '读取失败')
         : (r?.error || '读取失败');
-      detail.innerHTML = `<button type="button" class="back-btn" id="detailBack" aria-label="返回">← 返回</button><p class="play-status" role="status">${esc(msg)}</p>`;
+      detail.innerHTML = `<button type="button" class="back-btn" id="detailBack" aria-label="返回">← 返回</button><p class="play-status has-error" role="status">${esc(msg)}</p>`;
       bindBack();
       if (selectedPlatform === 'qq' && (r.code === 'login-required' || r.code === 'player-not-running')) {
         await tick(true);
