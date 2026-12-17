@@ -22,14 +22,14 @@ Chrome 在 Intel 与 Apple Silicon Mac 上都安装在同一个通用应用路�
 
 - 专用 Chrome 配置目录：`~/Library/Application Support/lan-music-remote/chrome-netease` 和 `chrome-qq`。首次登录后由同一配置保存，后续启动复用；不会使用日常 Chrome 配置目录，也不会读取/导出 Cookie、令牌或二维码。
 - 首次启动（专用配置目录尚不存在）普通可见打开两个窗口，方便在官网分别扫码登录。已有专用配置后的正常启动、输入 `r` 重开和手机端重开复用 `--no-startup-window` 配合 CDP 后台创建目标（不增加全局权限、辅助功能或额外原生依赖）。
-- **macOS 真机焦点实测（2026-12-17，与 Windows 行为不同）**：`--no-startup-window` + 后台目标在本机仍会把当前应用切到 Google Chrome；若电脑同时开着日常 Chrome，可能把日常窗口带到前台并让专用窗口被完全遮挡（专用页面 `document.visibilityState` 为 `hidden`，且 `--user-data-dir` 不同的专用进程仍可能被遮挡）。这会阻断 QQ 官网首播提示的 CDP 点击；把专用窗口显示出来（关闭/最小化日常窗口，或从 Chrome 窗口菜单选择专用窗口）后，首播官方提示点击可自动完成，无需手动点页面内播放键。不能宣称 macOS 一定不抢前台，也不使用辅助功能/全局权限补丁掩盖。
+- **macOS 真机焦点实测（2026-12-17，与 Windows 行为不同）**：`--no-startup-window` + 后台目标在本机仍会把当前应用切到 Google Chrome；若电脑同时开着日常 Chrome，可能把日常窗口带到前台并让专用窗口被完全遮挡（专用页面 `document.visibilityState` 为 `hidden`，且 `--user-data-dir` 不同的专用进程仍可能被遮挡）。此前这会阻断 QQ 官网首播提示的 CDP 鼠标点击；现在首次播放改为带用户手势的受控页面内点击并自动关闭试听告知弹窗，不再依赖窗口可见，但该改动尚未在 macOS 真机复验焦点表现。不能宣称 macOS 一定不抢前台，也不使用辅助功能/全局权限补丁掩盖。
 - 重新登录：双击 `start-chrome-login.command` 或运行 `./start.sh --login`。使用同一配置目录、普通可见窗口；不会清空已有登录数据。
 - 手机端配对、`/api/state`、`/api/caps`、`/api/play`、队列、重开接口等沿用同一服务代码。服务只监听一个局域网 IPv4 地址；启动窗口会打印实际地址与配对码，手机需连同一 Wi-Fi。首次监听时 macOS 可能弹出防火墙/本地网络询问，请允许 node 接收传入连接；仓库没有 macOS 防火墙脚本。地址选错时可在项目目录创建 `server-config.json`（`{ "host": "<电脑局域网 IPv4>" }`）或设置 `BIND_HOST`。
 - 退出与清理：输入 `q` 回车、按 Ctrl+C、`SIGTERM` 或关闭终端窗口（`SIGHUP`）都会调用服务关闭逻辑，只关闭本项目启动的专用 Chrome 会话（通过 CDP `Browser.close`/本次子进程关闭），不杀其它 Chrome 或系统进程，配置目录保留。关掉单个专用窗口后服务保留；电脑输入 `r` 或手机点对应 Tab 的“重开窗口”只重开该站窗口，不自动播放。重新登录入口同样处理 `SIGHUP`，只关闭本次登录入口打开的窗口。
 
 ## 3. 播控与静音确认边界（重要）
 
-- 双 Chrome 播放控制、首播官方提示单次点击、队列、进度、单独重开和两站互斥沿用现有代码；在 macOS 上没有新增绕过自动播放/登录/版权限制的开关，也没有新增系统权限。首播仍优先使用官网页面自身提示，服务通过受限 CDP 页面输入点击官方“开始播放”按钮一次（不是系统鼠标、不请求 `userGesture: true`）；官网无明确提示或被遮挡时不点击并如实提示。真机验证：专用窗口可见且已登录后，QQ 免费曲《小幸运》可由该受控 CDP 点击成功起播，网易云与 QQ 控制均无需在页面内手动点击。
+- 双 Chrome 播放控制、首播官方提示单次点击、队列、进度、单独重开和两站互斥沿用现有代码；在 macOS 上没有新增绕过登录/版权限制的开关，也没有新增系统权限。首播仍优先使用官网页面自身提示：仅在官网明确出现“无法自动播放”提示时，服务自动关闭官网“30秒试听片段”告知弹窗，并通过受控页面内点击（CDP `userGesture: true`）激活官方“开始播放”按钮一次；官网无明确提示时不点击并如实提示。历史真机验证（旧版可见窗口坐标点击）：专用窗口可见且已登录后，QQ 免费曲《小幸运》可成功起播；新版页面内点击与弹窗关闭的 macOS 真机表现待复验。
 - 真机修复：QQ 页面尚无当前曲目（`known:false, code:'no-track'`）或首播被拦截（`needs-user-gesture`）不会出声，但原先被误判为“页面状态未知”，导致切入网易云返回 `409 other-source-audible` / `pause-other-source-failed`。已把这两类明确安静状态计入 macOS 页面状态静音确认及 QQ `pauseIfPlaying` 安全集合；双向切换实测通过。
 - **macOS 没有复用 Windows 的默认输出音频采样探针**（`pc-driver/mc.exe` 仅 Windows 使用）。macOS 切换音源前的“静音确认”只做两次官网页面状态读回（间隔 350ms，要求页面已暂停、明确处于安静状态且进度位置不变），返回 `confirmation: 'page-state'`、`systemAudioVerified: false`，`/api/caps` 的 `silenceCheck` 为 `page-state-only`。**这不是 macOS 系统输出音量/音频会话采样，不能表述为“已确认系统静音”或“无重叠音频证据”。** 真实 Mac 上仍需听感或录音确认切换不重叠；Windows 仍保留系统默认输出探针。
 - 真机已验证：专用配置路径（`HOME`/用户目录与 `/var`/`/tmp` 符号链接解析）、日志中配置目录不暴露、登录态重启沿用（`chrome-netease` / `chrome-qq`）、网易云与 QQ 账号歌单读取、整张/单曲播放、暂停/续播、上一首/下一首、进度拖动与读回校验、播放模式、队列、音量、双向切源；QQ VIP/试听曲拖动进度按设计返回 `409 seek-unavailable`（提示仅可试听，进度不假成功）。

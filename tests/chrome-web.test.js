@@ -492,3 +492,57 @@ test('Chrome QQ 打开前在页面内观察官网暂停控件，就绪后立即�
     try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {}
   }
 });
+
+test('Chrome 专用窗口启动偶发失败会重试一次；仍失败时如实提示启动超时或配置占用', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { openChromePlayer } = require('../server/chrome-players');
+  if (!['win32', 'darwin'].includes(process.platform)) return;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lmr-chrome-retry-'));
+  const env = process.platform === 'win32'
+    ? { ...process.env, LOCALAPPDATA: tmp }
+    : { ...process.env, HOME: tmp };
+  const missing = () => Object.assign(new Error('专用浏览器启动失败（专用配置可能已被占用，或启动超时）'), { code: 'browser-start-failed' });
+  const session = {
+    isAlive: () => true,
+    async navigate() { return { ok: true }; },
+    async evaluate(expression) {
+      if (String(expression).includes('/* op:startup-audio-hold */')) {
+        return { __wrongPage: true, originOk: true, pathOk: false, pageReady: true, active: false, paused: false, method: '' };
+      }
+      return true;
+    },
+    async close() { return { ok: true }; },
+    info() { return { targetId: 'fake', pid: 0 }; }
+  };
+  try {
+    let attempts = 0;
+    const opened = await openChromePlayer('qq', {
+      platform: process.platform, env,
+      exists: p => /chrome\.exe$|Google Chrome$/i.test(p),
+      retryDelayMs: 1,
+      createSession: async () => {
+        attempts++;
+        if (attempts === 1) throw missing();
+        return session;
+      }
+    });
+    assert.equal(opened, session);
+    assert.equal(attempts, 2, '首次启动失败后应重试一次');
+
+    let failedAttempts = 0;
+    await assert.rejects(openChromePlayer('qq', {
+      platform: process.platform, env,
+      exists: p => /chrome\.exe$|Google Chrome$/i.test(p),
+      retryDelayMs: 1,
+      createSession: async () => {
+        failedAttempts++;
+        throw missing();
+      }
+    }), error => error && error.code === 'browser-start-failed' && /启动超时/.test(error.message));
+    assert.equal(failedAttempts, 2);
+  } finally {
+    try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {}
+  }
+});

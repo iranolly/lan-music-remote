@@ -175,7 +175,10 @@ function playerHtml() {
     document.querySelector('.song_info__singer').textContent = '歌手：' + t.artist;
     document.querySelector('.song_info__album').textContent = '专辑：' + t.album;
     if (isPlay && state.activated) startPlaying();
-    else stopPlaying();
+    else {
+      stopPlaying();
+      if (isPlay && window.__showAutoplayPrompt) window.__showAutoplayPrompt();
+    }
     updateProgress();
   }
   function applyMode() {
@@ -295,6 +298,31 @@ function playerHtml() {
   };
   window.__previewDialogVisible = function () {
     var el = document.getElementById('previewDialog');
+    return Boolean(el && !el.hidden && el.getClientRects().length);
+  };
+  window.__startClicks = 0;
+  window.__startClicksWithoutGesture = 0;
+  window.__showAutoplayPrompt = function () {
+    var wrap = document.getElementById('autoplayPrompt');
+    if (!wrap) {
+      wrap = document.createElement('div');
+      wrap.className = 'yqq-dialog-wrap';
+      wrap.id = 'autoplayPrompt';
+      wrap.innerHTML = '<div class="mod_popup"><h3>QQ音乐提醒您 由于您的浏览器设置，音乐无法自动播放，请手动点击播放。</h3><button type="button" id="startPlayBtn">开始播放</button></div>';
+      wrap.querySelector('#startPlayBtn').addEventListener('click', function () {
+        window.__startClicks++;
+        var ua = navigator.userActivation;
+        if (!(ua && ua.hasBeenActive)) { window.__startClicksWithoutGesture++; return; }
+        state.activated = true;
+        wrap.hidden = true;
+        startPlaying();
+      });
+      document.body.appendChild(wrap);
+    }
+    wrap.hidden = false;
+  };
+  window.__autoplayPromptVisible = function () {
+    var el = document.getElementById('autoplayPrompt');
     return Boolean(el && !el.hidden && el.getClientRects().length);
   };
   window.__docMarker = function () { return state.docMarker; };
@@ -635,6 +663,100 @@ test('QQ 网页适配器（本地模拟 DOM + 真实无头浏览器）：登录�
     assert.equal(previewPause.playing, false);
     assert.equal(previewPause.documentId, docId);
     assert.equal(adapter.diagnostics().documentChanges, 0);
+  } finally {
+    if (adapter) await adapter.close();
+    if (session && session.isAlive()) await session.close().catch(() => {});
+    try { server.close(); } catch {}
+    await new Promise((resolve) => server.close(resolve));
+    for (let i = 0; i < 5; i++) {
+      try { fs.rmSync(dir, { recursive: true, force: true }); break; } catch { await new Promise((r) => setTimeout(r, 100)); }
+    }
+  }
+});
+
+test('QQ 网页适配器（本地模拟 DOM + 真实无头浏览器）：首次播放先关闭试听弹窗，再用页面内点击官方“开始播放”完成激活', async (t) => {
+  const browser = findBrowserBinary();
+  if (!browser) return t.skip('未找到可用于本地模拟页面测试的 Edge/Chrome');
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/n/ryqq_v2/player') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(playerHtml());
+      return;
+    }
+    res.writeHead(404);
+    res.end('not found');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmr-qq-firstplay-'));
+  const profileDir = path.join(dir, 'profile');
+  fs.mkdirSync(profileDir, { recursive: true });
+  let session = null;
+  let adapter = null;
+  try {
+    session = await createBrowserSession({
+      executablePath: browser,
+      profileDir,
+      muteAudio: true,
+      allowInputClick: true,
+      startupTimeoutMs: 12000,
+      evaluateTimeoutMs: 5000
+    });
+    await session.navigate(`${origin}/n/ryqq_v2/player`);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    adapter = createQQWebAdapter({
+      enabled: true,
+      allowLocalFixture: true,
+      baseUrl: origin,
+      profileDir,
+      executablePath: browser,
+      preserveDocument: true,
+      autoReconnect: false,
+      allowPageRecovery: false,
+      allowOfficialPromptClick: true,
+      requireObservedAutoplayBlock: true,
+      bootstrapEmptyQueue: true,
+      settleMs: 100,
+      pollMs: 20,
+      navigationTimeoutMs: 3000,
+      sameDocumentSwitchTimeoutMs: 3000,
+      evaluateTimeoutMs: 4000,
+      playVerifyTimeoutMs: 2500,
+      progressSampleMs: 200,
+      minProgress: 0.15,
+      pauseObserveMs: 120,
+      sessionFactory: async () => session
+    });
+    assert.equal((await adapter.start()).ok, true);
+    // 页面处于官网“无法自动播放”提示 + 试听告知弹窗盖在上面的状态。
+    await session.evaluate('window.__showAutoplayPrompt(); window.__showPreviewDialog();');
+    const before = await adapter.status();
+    assert.equal(before.code, 'needs-user-gesture');
+    assert.equal(before.firstPlayRequired, true);
+    assert.equal(before.userActivated, false);
+    const queue = [
+      { mid: WARPATH, name: 'Warpath', singer: [{ name: 'MIKS' }], interval: 150 },
+      { mid: NEXT, name: '上上签', singer: [{ name: '幸儿ECHASL' }], interval: 246 }
+    ];
+    const selected = await adapter.select(NEXT, { queue, officialPromptClick: true });
+    assert.equal(selected.ok, true, JSON.stringify(selected));
+    assert.equal(selected.selected, true);
+    assert.equal(selected.code, 'needs-user-gesture');
+    assert.equal(selected.mid, NEXT);
+    assert.equal(await session.evaluate('window.__previewDialogVisible()'), false, '试听告知弹窗应被关闭');
+    assert.equal(await session.evaluate('window.__previewDialogClicks.cancel'), 1);
+    assert.equal(await session.evaluate('window.__previewDialogClicks.vip'), 0, '不得点击会员按钮');
+    const played = await adapter.act('play', { officialPromptClick: true, expectedMid: NEXT, originalQueue: queue });
+    assert.equal(played.ok, true, JSON.stringify(played));
+    assert.equal(played.playing, true);
+    assert.equal(played.verified, true);
+    assert.equal(played.mid, NEXT);
+    assert.equal(played.userActivated, true);
+    assert.equal(played.officialPromptClick, true);
+    assert.equal(await session.evaluate('window.__startClicks'), 1);
+    assert.equal(await session.evaluate('window.__startClicksWithoutGesture'), 0, '页面内点击必须携带用户手势');
+    assert.equal(await session.evaluate('window.__autoplayPromptVisible()'), false);
   } finally {
     if (adapter) await adapter.close();
     if (session && session.isAlive()) await session.close().catch(() => {});

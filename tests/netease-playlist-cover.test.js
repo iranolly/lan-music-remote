@@ -193,7 +193,6 @@ test('网易云“我的歌单”封面在隔离浏览器中真实解码，无�
       "document.getElementById('pair').hidden === true && document.querySelector('.tab[data-platform=\"ne\"]').classList.contains('on')",
       8000
     );
-    await browser.evalJs("document.getElementById('mine').click(); true");
     await browser.waitFor(
       "document.querySelectorAll('#results .card').length === 3 && document.getElementById('results').getAttribute('aria-busy') === 'false'",
       8000

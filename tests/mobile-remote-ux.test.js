@@ -39,7 +39,7 @@ function rectDiff(a, b) {
 }
 
 const DOCK_BUTTONS_JS = `(() => {
-  const ids = ['prev', 'toggle', 'next', 'more', 'fav'];
+  const ids = ['prev', 'toggle', 'next', 'mode'];
   const out = {};
   for (const id of ids) {
     const r = document.getElementById(id).getBoundingClientRect();
@@ -69,7 +69,7 @@ test('首版布局：三尺寸不横溢、播放坞常驻与来源分离、320 �
       const toggle = document.getElementById('toggle').getBoundingClientRect();
       const prev = document.getElementById('prev').getBoundingClientRect();
       const next = document.getElementById('next').getBoundingClientRect();
-      const more = document.getElementById('more').getBoundingClientRect();
+      const mode = document.getElementById('mode').getBoundingClientRect();
       const seek = document.getElementById('seek').getBoundingClientRect();
       const searchbox = document.querySelector('.searchbox').getBoundingClientRect();
       return {
@@ -78,7 +78,7 @@ test('首版布局：三尺寸不横溢、播放坞常驻与来源分离、320 �
         clientWidth: document.documentElement.clientWidth,
         dock: { left: dock.left, right: dock.right, top: dock.top, bottom: dock.bottom, width: dock.width, height: dock.height },
         toggle: { w: toggle.width, h: toggle.height, bottom: toggle.bottom },
-        prev: { w: prev.width, h: prev.height }, next: { w: next.width, h: next.height }, more: { w: more.width, h: more.height },
+        prev: { w: prev.width, h: prev.height }, next: { w: next.width, h: next.height }, mode: { w: mode.width, h: mode.height },
         seek: { h: seek.height },
         searchbox: { top: searchbox.top, bottom: searchbox.bottom },
         source: document.getElementById('soundSource').dataset.source,
@@ -95,7 +95,7 @@ test('首版布局：三尺寸不横溢、播放坞常驻与来源分离、320 �
     assert.ok(base390.dock.height >= 160 && base390.dock.height <= 184, `播放坞高度异常 ${base390.dock.height}`);
     assert.ok(base390.dock.bottom <= 844 && base390.dock.bottom >= 844 - 16);
     assert.ok(base390.toggle.w >= 60 && base390.toggle.h >= 52, `播放键尺寸 ${JSON.stringify(base390.toggle)}`);
-    assert.ok(base390.prev.w >= 44 && base390.prev.h >= 44 && base390.next.w >= 44 && base390.next.h >= 44 && base390.more.w >= 44 && base390.more.h >= 44);
+    assert.ok(base390.prev.w >= 44 && base390.prev.h >= 44 && base390.next.w >= 44 && base390.next.h >= 44 && base390.mode.w >= 44 && base390.mode.h >= 44);
     assert.ok(base390.seek.h >= 44, `进度条触控高度 ${base390.seek.h}`);
     assert.ok(base390.searchbox.top >= 0 && base390.searchbox.bottom <= base390.dock.top, `搜索框不在首屏或被测栏遮挡 ${JSON.stringify(base390.searchbox)} ${JSON.stringify(base390.dock)}`);
     assert.ok(844 - base390.toggle.bottom <= 200, '播放键距底超过 200');
@@ -340,13 +340,11 @@ test('首版布局：三尺寸不横溢、播放坞常驻与来源分离、320 �
     await browser.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
     await browser.waitFor("document.getElementById('badge').textContent === '播放中'");
     assert.equal(fixture.model.qq.playing, true);
-    // 更多面板：键盘打开、Escape 关闭，模式/音量仍在面板内可操作。
-    await browser.evalJs("document.getElementById('more').click()");
-    await browser.waitFor("!document.getElementById('sheet').hidden");
-    assert.equal(await browser.evalJs("document.getElementById('morePanel').hidden"), false);
-    await browser.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-    await browser.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-    await browser.waitFor("document.getElementById('sheet').hidden");
+    // 播放模式直接在播放坞右下角切换，不再需要更多面板。
+    const modeBefore = await browser.evalJs("document.getElementById('mode').dataset.mode");
+    await browser.evalJs("document.getElementById('mode').click()");
+    await browser.waitFor(`document.getElementById('mode').dataset.mode !== '${modeBefore}'`);
+    assert.equal(await browser.evalJs("Boolean(document.getElementById('more'))"), false);
 
     // 1280×800：两栏并排，左 360 固定播放卡，右侧浏览列滚动时播放卡不动。
     await setViewport(browser, 1280, 800, false);
@@ -710,7 +708,7 @@ test('搜索与队列：最后搜索获胜、慢搜索不覆盖浏览、队列�
 
     // 状态不变轮询 4 秒：控件节点与队列节点不替换、焦点不丢、滚动不重置、文案不变。
     await browser.evalJs(`(() => {
-      const ids = ['toggle', 'prev', 'next', 'more', 'mode', 'modeName', 'sheetClose', 'search', 'q'];
+      const ids = ['toggle', 'prev', 'next', 'mode', 'modeName', 'sheetClose', 'search', 'q'];
       window.__stableRefs = {};
       for (const id of ids) window.__stableRefs[id] = document.getElementById(id);
       window.__stableRefs.queueBtn = document.querySelector('#results .queue-play[data-index="25"]');
@@ -729,7 +727,7 @@ test('搜索与队列：最后搜索获胜、慢搜索不覆盖浏览、队列�
     await sleep(4200);
     const stability = await browser.evalJs(`(() => {
       const r = window.__stableRefs, s = window.__stableSnap;
-      const ids = ['toggle', 'prev', 'next', 'more', 'mode', 'modeName', 'sheetClose', 'search', 'q'];
+      const ids = ['toggle', 'prev', 'next', 'mode', 'modeName', 'sheetClose', 'search', 'q'];
       return {
         sameIds: ids.filter(id => document.getElementById(id) !== r[id]),
         sameQueuePlay: document.querySelector('#results .queue-play[data-index="25"]') === r.queueBtn,

@@ -1,0 +1,379 @@
+'use strict';
+
+// 歌词展开布局回归：歌词不再是塞在迷你播放器中间的小窗口，展开后歌词区占据播放卡中间大部分空间；
+// 「播放这句」用播放图标+时间呈现，播放卡顶部横条用来展开或收起歌词；三种视口下控件仍在屏内。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createFixture, PAIR_CODE } = require('./mobile-remote-ux-fixture');
+const { findEdgeBinary, launchEdgeCdp } = require('./edge-cdp-helper');
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function lyricCaps() {
+  return {
+    ok: true, chrome: true, os: 'win32',
+    ne: { webPlayer: true, loggedIn: true, transport: true, status: true, timeline: true, seek: true, mode: true, queue: true, volume: true, favorite: true, accountPlaylists: true, playlistPlay: true, playlistOpen: true },
+    qq: { webPlayer: true, transport: false, status: true, timeline: true, seek: true, queue: true, mode: true, trackPlay: true, playlistPlay: true, playlistOpen: true, accountPlaylists: true, volume: true, favorite: true, loggedIn: null },
+    reopen: { supported: false, sources: [] }
+  };
+}
+
+test('歌词展开布局：大块歌词区、滚动查看时按钮不重叠、手机与桌面控件保持可见', { timeout: 45000 }, async (t) => {
+  if (!findEdgeBinary()) { t.skip('Edge/Chrome unavailable'); return; }
+  const fx = await createFixture().start();
+  fx.setCaps(lyricCaps);
+  let browser = null;
+  try {
+    browser = await launchEdgeCdp(fx.url, { touch: true });
+    await browser.waitFor("!document.getElementById('pair').hidden");
+    await browser.evalJs(`(() => { document.getElementById('code').value = '${PAIR_CODE}'; document.getElementById('pairBtn').click(); })()`);
+    await browser.waitFor("document.getElementById('pair').hidden && document.getElementById('song').textContent === '海风信号（模拟曲目）'");
+    await browser.setViewport(390, 844, true);
+    await sleep(120);
+
+    const closed = await browser.evalJs(`(() => {
+      const dock = document.getElementById('playerDock').getBoundingClientRect();
+      return {
+        height: dock.height,
+        handleHidden: document.getElementById('lyricsHandle').hidden,
+        toggleRemoved: !document.getElementById('lyricsToggle')
+      };
+    })()`);
+    assert.ok(Math.abs(closed.height - 176) <= 1, `收起高度应保持 ${closed.height}`);
+    assert.equal(closed.handleHidden, false);
+    assert.equal(closed.toggleRemoved, true, '横条已经能控制歌词展开，歌词开关按钮应已删除');
+
+    await browser.evalJs("document.getElementById('lyricsHandle').click()");
+    await browser.waitFor("document.getElementById('lyricsScroll').children.length === 16 && document.getElementById('playerDock').classList.contains('lyrics-open')");
+    const open = await browser.evalJs(`(() => {
+      const dock = document.getElementById('playerDock').getBoundingClientRect();
+      const scroll = document.getElementById('lyricsScroll').getBoundingClientRect();
+      const handle = document.getElementById('lyricsHandle');
+      return {
+        dock: { top: dock.top, bottom: dock.bottom, height: dock.height },
+        scroll: { top: scroll.top, height: scroll.height },
+        ariaExpanded: handle.getAttribute('aria-expanded'),
+        ariaLabel: handle.getAttribute('aria-label'),
+        current: document.querySelector('.lyrics-line[aria-current="true"]')?.textContent || '',
+        overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        controlsInView: ['prev', 'toggle', 'next', 'seek'].every(id => {
+          const r = document.getElementById(id).getBoundingClientRect();
+          return r.top >= 0 && r.bottom <= innerHeight;
+        })
+      };
+    })()`);
+    assert.ok(open.dock.height >= 400, `展开后播放卡应向上长高：${JSON.stringify(open.dock)}`);
+    assert.ok(open.scroll.height >= 240, `歌词区高度不足：${JSON.stringify(open.scroll)}`);
+    assert.equal(open.ariaExpanded, 'true');
+    assert.equal(open.ariaLabel, '向下拖动收起歌词');
+    assert.equal(open.overflowX, 0);
+    assert.equal(open.controlsInView, true);
+    assert.equal(open.current, '远处的海面慢慢亮起');
+
+    // 触摸拖动进入浏览：选中句出现高亮、播放图标+时间按钮；顶部横条保持可见，不与按钮重叠。
+    const point = await browser.evalJs("(() => { const r = document.getElementById('lyricsScroll').getBoundingClientRect(); return { x: r.x + 40, y: r.y + r.height - 30 }; })()");
+    await browser.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: point.x, y: point.y }] });
+    for (const dy of [20, 45, 70, 90]) {
+      await browser.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: point.x, y: point.y - dy }] });
+    }
+    await browser.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await browser.waitFor("!document.getElementById('lyricsJump').hidden && document.querySelector('.lyrics-line.is-selected')");
+    const browsing = await browser.evalJs(`(() => {
+      const jump = document.getElementById('lyricsJump').getBoundingClientRect();
+      const handle = document.getElementById('lyricsHandle');
+      const handleRect = handle.getBoundingClientRect();
+      const sel = document.querySelector('.lyrics-line.is-selected');
+      const index = Number(document.getElementById('lyricsJump').dataset.index);
+      const lines = [...lyricLines];
+      const overlap = !(jump.right <= handleRect.left || jump.left >= handleRect.right || jump.bottom <= handleRect.top || jump.top >= handleRect.bottom);
+      return {
+        jump: { w: jump.width, h: jump.height },
+        jumpText: document.getElementById('lyricsJump').textContent,
+        expectedTime: mmss(lines[index].time),
+        followExists: Boolean(document.getElementById('lyricsFollow')),
+        handle: { w: handleRect.width, h: handleRect.height, hidden: handle.hidden, visibility: getComputedStyle(handle).visibility },
+        selected: sel ? sel.textContent : '',
+        overlap
+      };
+    })()`);
+    assert.equal(browsing.followExists, false);
+    assert.equal(browsing.overlap, false, `跳到按钮与歌词横条重叠：${JSON.stringify(browsing)}`);
+    assert.ok(browsing.jump.h >= 44 && browsing.jump.w >= 44);
+    assert.equal(browsing.handle.hidden, false);
+    assert.equal(browsing.handle.visibility, 'visible');
+    assert.ok(browsing.handle.w >= 44 && browsing.handle.h >= 44);
+    assert.ok(browsing.selected.length > 0);
+    assert.ok(browsing.jumpText.includes(browsing.expectedTime), `播放这句按钮应带时间：${JSON.stringify(browsing)}`);
+
+    // 点播放图标+时间：跳转成功后回到当前句，顶部横条仍然可见。
+    const beforeSeeks = fx.calls.filter(c => c.path === '/api/seek').length;
+    await browser.evalJs("document.getElementById('lyricsJump').click()");
+    await browser.waitFor("document.getElementById('lyricsStatus').textContent.startsWith('已跳到') && document.getElementById('lyricsJump').hidden");
+    assert.equal(fx.calls.filter(c => c.path === '/api/seek').length, beforeSeeks + 1);
+    assert.equal(await browser.evalJs("getComputedStyle(document.getElementById('lyricsHandle')).visibility === 'visible' && document.getElementById('lyricsHandle').getAttribute('aria-expanded') === 'true'"), true);
+
+    // 滑动后既没点跳转也没继续滑动：几秒后自动回到正在唱的那句，顶部横条保持可用。
+    await browser.evalJs("document.getElementById('lyricsScroll').dispatchEvent(new WheelEvent('wheel'))");
+    await browser.waitFor("!document.getElementById('lyricsJump').hidden");
+    await browser.waitFor("document.getElementById('lyricsJump').hidden && !document.querySelector('.lyrics-line.is-selected')", 7000);
+    assert.equal(await browser.evalJs("!document.getElementById('lyricsHandle').hidden && getComputedStyle(document.getElementById('lyricsHandle')).visibility === 'visible'"), true);
+
+    // 横屏矮视口：保留歌词与全部播控，卡片不顶出屏幕。
+    await browser.setViewport(568, 320, true);
+    await sleep(160);
+    const landscape = await browser.evalJs(`(() => {
+      const dock = document.getElementById('playerDock').getBoundingClientRect();
+      return {
+        top: dock.top,
+        height: dock.height,
+        controlsInView: ['prev', 'toggle', 'next', 'seek'].every(id => {
+          const r = document.getElementById(id).getBoundingClientRect();
+          return r.top >= 0 && r.bottom <= innerHeight;
+        }),
+        overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth
+      };
+    })()`);
+    assert.ok(landscape.top > 0 && landscape.height <= 270, `横屏歌词卡高度异常：${JSON.stringify(landscape)}`);
+    assert.equal(landscape.controlsInView, true);
+    assert.equal(landscape.overflowX, 0);
+
+    // 桌面两栏：左卡 360 宽、歌词区足够高。
+    await browser.setViewport(1280, 900, false);
+    await sleep(200);
+    const desktop = await browser.evalJs(`(() => {
+      const dock = document.getElementById('playerDock').getBoundingClientRect();
+      const scroll = document.getElementById('lyricsScroll').getBoundingClientRect();
+      return { width: dock.width, bottom: dock.bottom, scrollHeight: scroll.height, overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+    })()`);
+    assert.ok(Math.abs(desktop.width - 360) <= 2, `桌面歌词卡宽度 ${desktop.width}`);
+    assert.ok(desktop.scrollHeight >= 240, `桌面歌词区高度不足：${JSON.stringify(desktop)}`);
+    assert.ok(desktop.bottom <= 900, `桌面歌词卡超出视口：${JSON.stringify(desktop)}`);
+    assert.equal(desktop.overflowX, 0);
+    assert.deepEqual(browser.pageErrors, []);
+  } finally {
+    if (browser) await browser.close();
+    await fx.close();
+  }
+});
+
+test('歌词卡横条：上下拖动可直接展开或收起歌词，歌词换句平滑滚动', { timeout: 45000 }, async (t) => {
+  if (!findEdgeBinary()) { t.skip('Edge/Chrome unavailable'); return; }
+  const fx = await createFixture().start();
+  fx.setCaps(lyricCaps);
+  let browser = null;
+  try {
+    browser = await launchEdgeCdp(fx.url, { touch: true });
+    await browser.waitFor("!document.getElementById('pair').hidden");
+    await browser.evalJs(`(() => { document.getElementById('code').value = '${PAIR_CODE}'; document.getElementById('pairBtn').click(); })()`);
+    await browser.waitFor("document.getElementById('pair').hidden && document.getElementById('song').textContent === '海风信号（模拟曲目）'");
+    await browser.setViewport(390, 844, true);
+    await sleep(120);
+
+    const handleInfo = await browser.evalJs(`(() => {
+      const handle = document.getElementById('lyricsHandle');
+      const bar = handle.querySelector('.dock-handle-bar');
+      const h = handle.getBoundingClientRect();
+      const b = bar.getBoundingClientRect();
+      const d = document.getElementById('playerDock').getBoundingClientRect();
+      return {
+        tag: handle.tagName,
+        hidden: handle.hidden,
+        w: h.width, h: h.height,
+        barW: b.width, barH: b.height,
+        centerDelta: Math.abs((h.left + h.width / 2) - (d.left + d.width / 2)),
+        topOffset: h.top - d.top,
+        x: h.left + h.width / 2,
+        y: h.top + 14,
+        controlsBottom: document.getElementById('dockControls').getBoundingClientRect().bottom,
+        expanded: handle.getAttribute('aria-expanded'),
+        label: handle.getAttribute('aria-label'),
+        overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth
+      };
+    })()`);
+    assert.equal(handleInfo.tag, 'BUTTON');
+    assert.equal(handleInfo.hidden, false);
+    assert.ok(handleInfo.w >= 44 && handleInfo.h >= 44, `横条触控范围不足：${JSON.stringify(handleInfo)}`);
+    assert.ok(handleInfo.barW >= 32 && handleInfo.barH >= 2 && handleInfo.barH <= 6, `横条外观异常：${JSON.stringify(handleInfo)}`);
+    assert.ok(handleInfo.centerDelta <= 2, `横条未居中：${JSON.stringify(handleInfo)}`);
+    assert.ok(Math.abs(handleInfo.topOffset) <= 1, `横条应在卡片顶部：${JSON.stringify(handleInfo)}`);
+    assert.equal(handleInfo.expanded, 'false');
+    assert.equal(handleInfo.label, '向上拖动展开歌词');
+    assert.equal(handleInfo.overflowX, 0);
+
+    // 让歌词读取保持一小会儿“正在读取”状态，验证拖动时加载区不会把播控挤到下方。
+    await browser.evalJs(`(() => {
+      const orig = window.fetch.bind(window);
+      window.fetch = (...args) => {
+        const u = String(args[0] || '');
+        if (u.startsWith('/api/lyrics')) return new Promise(resolve => setTimeout(() => resolve(orig(...args)), 360));
+        return orig(...args);
+      };
+    })()`);
+    const inspectDrag = () => browser.evalJs(`(() => {
+      const d = document.getElementById('playerDock');
+      const dr = d.getBoundingClientRect();
+      const hr = document.getElementById('lyricsHandle').getBoundingClientRect();
+      const cr = document.getElementById('dockControls').getBoundingClientRect();
+      return {
+        top: dr.top, height: dr.height, bottom: dr.bottom, handleTop: hr.top,
+        controlsTop: cr.top, controlsBottom: cr.bottom,
+        dragging: d.classList.contains('dragging'),
+        snapping: d.classList.contains('snapping'),
+        expanded: document.getElementById('lyricsHandle').getAttribute('aria-expanded'),
+        panelState: document.getElementById('lyricsPanel').dataset.state
+      };
+    })()`);
+    const drag = async (x, y, direction, inspect) => {
+      await browser.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      for (const dy of [12, 28, 48, 70]) {
+        await browser.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + dy * direction }] });
+        if (inspect && (dy === 28 || dy === 48)) {
+          await sleep(30);
+          inspect[dy === 28 ? 'midEarly' : 'mid'] = await inspectDrag();
+        }
+      }
+      await browser.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    };
+
+    // 向上拖动横条：拖动过程中卡片和横条跟随手指实时上移，松手后展开歌词卡。
+    const dragUp = {};
+    await drag(handleInfo.x, handleInfo.y, -1, dragUp);
+    assert.equal(dragUp.midEarly.panelState, 'loading');
+    assert.ok(Math.abs(dragUp.midEarly.controlsBottom - handleInfo.controlsBottom) <= 1,
+      `拖动时播控按钮不应被挤到下方：${JSON.stringify({ closed: handleInfo.controlsBottom, during: dragUp.midEarly })}`);
+    assert.ok(dragUp.midEarly.controlsBottom <= dragUp.midEarly.bottom - 1, '拖动时播控按钮应留在卡片内');
+    const justReleasedUp = await inspectDrag();
+    assert.equal(justReleasedUp.snapping, true, '松手后应进入展开动画');
+    assert.ok(justReleasedUp.height < 440, `松手瞬间不应直接跳到完全展开：${JSON.stringify(justReleasedUp)}`);
+    assert.equal(justReleasedUp.controlsBottom <= justReleasedUp.bottom, true);
+    assert.equal(dragUp.mid.dragging, true, '拖动中应处于跟手状态');
+    assert.equal(dragUp.mid.expanded, 'true');
+    assert.ok(Math.abs(dragUp.mid.top - (656 - 48)) <= 3, `拖动 48 像素时卡片顶部应跟随上移：${JSON.stringify(dragUp.mid)}`);
+    assert.ok(Math.abs(dragUp.mid.handleTop - (handleInfo.y - 14 - 48)) <= 3, `拖动时横条应跟随手指：${JSON.stringify(dragUp.mid)}`);
+    assert.ok(Math.abs(dragUp.mid.height - (176 + 48)) <= 3, `拖动时卡片高度应随手指增加：${JSON.stringify(dragUp.mid)}`);
+    await browser.waitFor("!document.getElementById('lyricsPanel').hidden && document.getElementById('lyricsScroll').children.length === 16 && !document.getElementById('playerDock').classList.contains('snapping')");
+    const afterOpen = await browser.evalJs(`(() => ({
+      panelHidden: document.getElementById('lyricsPanel').hidden,
+      dockOpen: document.getElementById('playerDock').classList.contains('lyrics-open'),
+      handleExpanded: document.getElementById('lyricsHandle').getAttribute('aria-expanded'),
+      handleLabel: document.getElementById('lyricsHandle').getAttribute('aria-label'),
+      selected: Boolean(document.querySelector('.lyrics-line.is-selected')),
+      height: document.getElementById('playerDock').getBoundingClientRect().height,
+      dockTop: document.getElementById('playerDock').getBoundingClientRect().top,
+      dockHeight: document.getElementById('playerDock').getBoundingClientRect().height
+    }))()`);
+    assert.equal(afterOpen.panelHidden, false);
+    assert.equal(afterOpen.dockOpen, true);
+    assert.equal(afterOpen.handleExpanded, 'true');
+    assert.equal(afterOpen.handleLabel, '向下拖动收起歌词');
+    assert.equal(afterOpen.selected, false);
+    assert.ok(afterOpen.height >= 400);
+    await sleep(240);
+    const releasedBar = await browser.evalJs(`(() => {
+      const h = document.getElementById('lyricsHandle');
+      const b = h.querySelector('.dock-handle-bar');
+      const cs = getComputedStyle(b);
+      return { dragging: h.classList.contains('dragging'), color: cs.backgroundColor, width: cs.width };
+    })()`);
+    assert.equal(releasedBar.dragging, false, '松手后横条不应仍停在拖动状态');
+    assert.equal(releasedBar.color, 'rgb(91, 98, 109)', '手机松手后横条应恢复普通颜色，不能常亮');
+    assert.equal(releasedBar.width, '40px');
+
+    // 不依赖手动刷新状态：下一句时间 16 秒、提前 0.6 秒，本地时钟走到 15.4 秒时自动切句。
+    fx.setState('ne', { position: 14.85, playing: true });
+    await browser.evalJs('tick(true)');
+    await sleep(60);
+    assert.equal(await browser.evalJs("document.querySelector('.lyrics-line[aria-current=\"true\"]')?.textContent || ''"), '远处的海面慢慢亮起');
+    const localStart = Date.now();
+    await browser.waitFor("document.querySelector('.lyrics-line[aria-current=\"true\"]')?.textContent === '有人把名字写在纸条上'", 900);
+    const localDelay = Date.now() - localStart;
+    assert.ok(localDelay >= 250 && localDelay < 700, `下一句应在提前 0.6 秒附近自动切到（实际等待 ${localDelay}ms）`);
+    // 同步回来的进度短时略落后（整秒取整/缓存）时，不能把刚切到下一句的歌词瞬间跳回上一句再跳回来。
+    fx.setState('ne', { position: 14.9, playing: true });
+    const bounce = await browser.evalJs(`new Promise(resolve => {
+      const seen = [];
+      const read = () => document.querySelector('.lyrics-line[aria-current="true"]')?.textContent || '';
+      const start = performance.now();
+      tick(true);
+      const timer = setInterval(() => {
+        const text = read();
+        if (seen[seen.length - 1] !== text) seen.push(text);
+        if (performance.now() - start > 420) {
+          clearInterval(timer);
+          resolve(seen);
+        }
+      }, 12);
+    })`);
+    assert.deepEqual(bounce, ['有人把名字写在纸条上'], `进度短时落后不应让歌词来回跳：${JSON.stringify(bounce)}`);
+    await sleep(120);
+
+    // 换到后面的歌词句：提前 0.6 秒进入下一句，并在连续几帧里逐步滚动过去，而不是一步跳行。
+    const scrollBefore = await browser.evalJs("document.getElementById('lyricsScroll').scrollTop");
+    fx.setState('ne', { position: 30.5 });
+    const scrollRun = await browser.evalJs(`new Promise(resolve => {
+      const el = document.getElementById('lyricsScroll');
+      const frames = [];
+      const start = performance.now();
+      tick(true);
+      function loop() {
+        frames.push({
+          t: Math.round(performance.now() - start),
+          top: Math.round(el.scrollTop * 10) / 10,
+          current: document.querySelector('.lyrics-line[aria-current="true"]')?.textContent || ''
+        });
+        if (performance.now() - start < 800) requestAnimationFrame(loop);
+        else resolve(frames);
+      }
+      requestAnimationFrame(loop);
+    })`);
+    const final = scrollRun[scrollRun.length - 1];
+    const finalCurrent = await browser.evalJs("document.querySelector('.lyrics-line[aria-current=\"true\"]')?.textContent || ''");
+    assert.equal(finalCurrent, '你说今晚不要急着回去');
+    assert.ok(final.top > scrollBefore + 100, `应滚动到后面的歌词句：${scrollBefore} -> ${JSON.stringify(final)}`);
+    const intermediate = [];
+    let previousTop = scrollBefore;
+    for (const frame of scrollRun) {
+      if (frame.top > previousTop + 0.5 && frame.top < final.top - 0.5) intermediate.push(frame);
+      if (frame.top > final.top - 0.5) break;
+      previousTop = Math.max(previousTop, frame.top);
+    }
+    assert.ok(intermediate.length >= 1, `歌词应逐帧平滑滚动，不能直接跳到终点：${JSON.stringify(scrollRun.slice(0, 15))}`);
+    assert.ok(intermediate[0].t <= 500, '平滑滚动应在换句后开始');
+    const arrived = scrollRun.find(frame => frame.top >= final.top - 0.5);
+    assert.ok(arrived && arrived.t >= 300 && arrived.t <= 780,
+      `换句滚动应稍慢一点并在一帧内平滑到达（实际到达 ${arrived ? arrived.t : '未到达'}ms）`);
+    assert.equal(await browser.evalJs("document.getElementById('lyricsScroll').classList.contains('is-smooth')"), false);
+
+    // 向下拖动横条：拖动中卡片和横条跟随手指实时下移，松手后收起歌词卡。
+    const handleNow = await browser.evalJs("(() => { const h = document.getElementById('lyricsHandle').getBoundingClientRect(); return { x: h.left + h.width / 2, y: h.top + 14 }; })()");
+    const dragDown = {};
+    await drag(handleNow.x, handleNow.y, 1, dragDown);
+    const justReleasedDown = await inspectDrag();
+    assert.equal(justReleasedDown.snapping, true, '松手后应进入收起动画');
+    assert.ok(justReleasedDown.height > 200, `松手瞬间不应直接跳到完全收起：${JSON.stringify(justReleasedDown)}`);
+    assert.equal(dragDown.mid.dragging, true, '向下拖动中应处于跟手状态');
+    assert.ok(Math.abs(dragDown.mid.top - (afterOpen.dockTop + 48)) <= 3, `向下拖动 48 像素时卡片顶部应跟手下移：${JSON.stringify(dragDown.mid)}`);
+    assert.ok(Math.abs(dragDown.mid.handleTop - (handleNow.y - 14 + 48)) <= 3, `向下拖动时横条应跟随手指：${JSON.stringify(dragDown.mid)}`);
+    assert.ok(dragDown.mid.height < afterOpen.dockHeight - 40, `向下拖动 48 像素时卡片应实时变矮：${JSON.stringify(dragDown.mid)}`);
+    assert.ok(Math.abs(dragDown.mid.controlsBottom - handleInfo.controlsBottom) <= 1, '向下拖动时播控按钮位置应保持稳定');
+    await browser.waitFor("document.getElementById('lyricsPanel').hidden && !document.getElementById('playerDock').classList.contains('lyrics-open') && !document.getElementById('playerDock').classList.contains('snapping')");
+    const afterClose = await browser.evalJs(`(() => ({
+      handleExpanded: document.getElementById('lyricsHandle').getAttribute('aria-expanded'),
+      handleLabel: document.getElementById('lyricsHandle').getAttribute('aria-label'),
+      height: document.getElementById('playerDock').getBoundingClientRect().height
+    }))()`);
+    assert.equal(afterClose.handleExpanded, 'false');
+    assert.equal(afterClose.handleLabel, '向上拖动展开歌词');
+    assert.ok(Math.abs(afterClose.height - 176) <= 1);
+
+    // 横条本身也可点按展开和收起。
+    await browser.evalJs("document.getElementById('lyricsHandle').click()");
+    await browser.waitFor("!document.getElementById('lyricsPanel').hidden && document.getElementById('lyricsHandle').getAttribute('aria-expanded') === 'true'");
+    await browser.evalJs("document.getElementById('lyricsHandle').click()");
+    await browser.waitFor("document.getElementById('lyricsPanel').hidden && document.getElementById('lyricsHandle').getAttribute('aria-expanded') === 'false'");
+    assert.deepEqual(browser.pageErrors, []);
+  } finally {
+    if (browser) await browser.close();
+    await fx.close();
+  }
+});

@@ -166,7 +166,8 @@ function makeFakeNeteaseSession(options = {}) {
         return true;
       }
       if (op === 'play-button') return { ok: false, code: 'button-missing' };
-      if (op === 'mine' || op === 'playlist') return null;
+      if (op === 'mine') return { created: [], subscribed: [] };
+      if (op === 'playlist') return null;
       throw new Error('unexpected op: ' + op);
     }
   };

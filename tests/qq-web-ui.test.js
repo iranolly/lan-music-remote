@@ -305,7 +305,7 @@ test('无头 Edge 手机宽度 E2E：QQ 网页选曲播放、暂停恢复、切�
     }))()`);
     assert.equal(detailUi.playAll, '▶ 播放整张');
     assert.equal(detailUi.playAllDisabled, false);
-    assert.match(detailUi.status, /点歌曲或“播放整张”交给电脑 QQ/);
+    assert.equal(detailUi.status, '', 'QQ 歌单初始不应显示多余文字提示');
     assert.deepEqual(detailUi.trackDisabled, [false, false, true]);
     assert.match(detailUi.thirdLabel, /缺少官方歌曲标识/);
     assert.match(detailUi.thirdText, /缺少官方歌曲标识/);
@@ -635,8 +635,9 @@ test('无头 Edge 手机/桌面 E2E：QQ 登录/首播引导、完整播控、�
         modeDisabled: document.getElementById('mode').disabled,
         seekDisabled: document.getElementById('seek').disabled,
         toggleDisabled: document.getElementById('toggle').disabled,
-        favHidden: document.getElementById('fav').hidden,
+        favRemoved: !document.getElementById('fav'),
         importNe: document.getElementById('importNe'),
+        resultsText: document.getElementById('results').textContent,
         mediaCount: document.querySelectorAll('audio, video').length
       };
     })()`);
@@ -657,8 +658,9 @@ test('无头 Edge 手机/桌面 E2E：QQ 登录/首播引导、完整播控、�
     assert.equal(loginUi.modeDisabled, false);
     assert.equal(loginUi.seekDisabled, false);
     assert.equal(loginUi.toggleDisabled, false);
-    assert.equal(loginUi.favHidden, false);
+    assert.equal(loginUi.favRemoved, true);
     assert.equal(loginUi.importNe, null);
+    assert.equal(loginUi.resultsText.trim(), '', '未登录 QQ 自动加载不应重复显示登录文字');
     assert.equal(loginUi.mediaCount, 0);
 
     await browser.evalJs("document.getElementById('qqGuideRefresh').click()");
@@ -896,7 +898,7 @@ test('无头 Edge 手机/桌面 E2E：QQ 登录/首播引导、完整播控、�
     assert.equal(accountDetail.playAll, '▶ 播放整张');
     assert.equal(accountDetail.playAllDisabled, false);
     assert.equal(accountDetail.importNe, null);
-    assert.match(accountDetail.status, /点歌曲或/);
+    assert.equal(accountDetail.status, '', 'QQ 个人歌单初始不应显示多余文字提示');
     await browser.evalJs("document.querySelector('#detail .playall').click()");
     await browser.waitFor("document.getElementById('song').textContent === 'Warpath' && document.getElementById('badge').textContent === '播放中' && document.getElementById('playStatus').textContent.includes('已在电脑 QQ 开始播放')");
     assert.equal(adapter.calls.some((c) => c.method === 'accountPlaylist' && c.id === '9821809044'), true);

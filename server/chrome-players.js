@@ -106,11 +106,22 @@ async function openChromePlayer(source, options = {}) {
   if (!sameProfile || !validateDedicatedProfile(realProfile, { ...options, platform }).ok) {
     throw new Error('专用 Chrome 配置目录指向了其他位置，请恢复为项目目录');
   }
-  const session = await (options.createSession || createBrowserSession)({
+  const createSession = options.createSession || createBrowserSession;
+  const startSession = () => createSession({
     executablePath, profileDir, platform, headed: true, muteAudio: false, observeAutoplay: true,
     allowInputClick: options.allowInputClick === true,
     nonActivating: options.nonActivating === true
   });
+  let session;
+  try {
+    session = await startSession();
+  } catch (error) {
+    if (!error || error.code !== 'browser-start-failed') throw error;
+    // 首次启动偶发握手超时或浏览器还没就绪时重试一次；配置真的被占用会再次失败并如实提示。
+    const retryDelayMs = options.retryDelayMs !== undefined ? Math.max(0, Number(options.retryDelayMs) || 0) : 500;
+    await delay(retryDelayMs);
+    session = await startSession();
+  }
   let mediaHold = null;
   let failed = false;
   try {

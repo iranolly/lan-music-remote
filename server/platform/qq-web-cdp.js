@@ -378,7 +378,7 @@ async function createBrowserSession(options = {}) {
   } catch (error) {
     try { await closeQuietly(); } catch {}
     if (error && (error.code === 'browser-disconnected' || error.code === 'browser-timeout' || error.code === 'browser-start-failed')) {
-      throw new QQWebError('browser-start-failed', '专用浏览器启动失败（专用配置可能已被占用）');
+      throw new QQWebError('browser-start-failed', '专用浏览器启动失败（专用配置可能已被占用，或启动超时）');
     }
     throw error;
   }
@@ -512,8 +512,25 @@ async function createBrowserSession(options = {}) {
       expression,
       returnByValue: true,
       awaitPromise: Boolean(evalOptions.awaitPromise),
-      // 永远不请求浏览器授予用户手势，避免绕过自动播放等浏览器限制。
+      // 普通读取与播控固定不携带用户手势；唯一例外是 QQ 官方提示按钮的受控点击。
       userGesture: false
+    }, sessionId, evalOptions.timeout || evaluateTimeoutMs);
+    if (!result || result.exceptionDetails) {
+      throw new QQWebError('evaluation-failed', '官网页面脚本读取失败');
+    }
+    return result.result ? result.result.value : undefined;
+  }
+
+  async function activateOfficialPrompt(expression, evalOptions = {}) {
+    if (!allowInputClick) throw new QQWebError('input-click-disabled', '未允许对页面执行点击操作');
+    if (!sessionId) await recoverPage();
+    const result = await send('Runtime.evaluate', {
+      expression,
+      returnByValue: true,
+      awaitPromise: Boolean(evalOptions.awaitPromise),
+      // 仅用于 QQ 官网自动播放提示里的官方“开始播放”按钮：页面内点击一次并携带用户手势，
+      // 让被遮挡或处于后台的专用窗口也能完成首次激活。
+      userGesture: true
     }, sessionId, evalOptions.timeout || evaluateTimeoutMs);
     if (!result || result.exceptionDetails) {
       throw new QQWebError('evaluation-failed', '官网页面脚本读取失败');
@@ -552,6 +569,7 @@ async function createBrowserSession(options = {}) {
   return {
     navigate,
     evaluate,
+    activateOfficialPrompt,
     clickAt,
     holdStartupMedia,
     releaseStartupMedia,

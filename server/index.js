@@ -203,7 +203,11 @@ function createServer(options = {}) {
 
   function qqWebPlayErrorText(code, fallback) {
     switch (code) {
-      case 'needs-user-gesture': return '首次播放尚未激活，所选歌曲未开始；请先在电脑专用 QQ 音乐窗口点一次播放，激活后回到手机重新选择歌曲';
+      case 'needs-user-gesture': {
+        const detail = String(fallback || '').trim();
+        if (detail && !/首次播放尚未激活|浏览器要求先在官网页面手动点一次播放/.test(detail)) return detail;
+        return '首次播放尚未激活，所选歌曲未开始；请先在电脑专用 QQ 音乐窗口点一次播放，激活后回到手机重新选择歌曲';
+      }
       case 'login-required': return '请先在电脑专用 QQ 音乐窗口登录；登录完成后会自动识别，手机无需重复登录';
       case 'mode-not-changed': return '官网播放模式没有切换成功，请重试';
       case 'seek-not-verified': return '官网进度条没有跳到指定位置，已恢复实际进度，请重试';

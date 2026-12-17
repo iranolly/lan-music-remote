@@ -146,8 +146,7 @@ test('F1 首次可信状态前显示读取并禁用记忆来源播控；新鲜�
       nextDisabled: document.getElementById('next').disabled,
       seekDisabled: document.getElementById('seek').disabled,
       modeDisabled: document.getElementById('mode').disabled,
-      favHidden: document.getElementById('fav').hidden,
-      volHidden: document.getElementById('volWrap').hidden,
+      favRemoved: !document.getElementById('fav'),
       stored: localStorage.getItem('playSource')
     }))()`);
     assert.match(early1.song, /正在读取/, `首次状态前应显示正在读取而不是未在播：${JSON.stringify(early1)}`);
@@ -159,11 +158,10 @@ test('F1 首次可信状态前显示读取并禁用记忆来源播控；新鲜�
     assert.equal(early1.nextDisabled, true);
     assert.equal(early1.seekDisabled, true);
     assert.equal(early1.modeDisabled, true);
-    assert.equal(early1.favHidden, true);
-    assert.equal(early1.volHidden, true);
+    assert.equal(early1.favRemoved, true);
     assert.equal(early1.dockBusy, 'true');
     const earlyCallStart = fx.calls.length;
-    // 真实触摸禁用按钮、拖动禁用进度条；打开更多面板后点模式/音量/喜欢也不得发请求。
+    // 真实触摸禁用按钮、拖动禁用进度条；初始状态未确认时点播放模式也不得发请求。
     await touchTapSel(browser, '#toggle');
     await touchTapSel(browser, '#prev');
     await touchTapSel(browser, '#next');
@@ -171,15 +169,8 @@ test('F1 首次可信状态前显示读取并禁用记忆来源播控；新鲜�
     await browser.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: Math.round(seekBefore.left + seekBefore.width * 0.2), y: Math.round(seekBefore.y), id: 1, radiusX: 4, radiusY: 4, force: 1 }] });
     await browser.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: Math.round(seekBefore.left + seekBefore.width * 0.8), y: Math.round(seekBefore.y), id: 1, radiusX: 4, radiusY: 4, force: 1 }] });
     await touchEnd(browser);
-    await browser.evalJs("document.getElementById('more').click()");
-    await browser.waitFor("!document.getElementById('sheet').hidden");
-    await browser.evalJs(`(() => {
-      document.getElementById('mode').click();
-      document.getElementById('volUp').click();
-      document.getElementById('volDown').click();
-      document.getElementById('fav').click();
-    })()`);
-    await browser.evalJs('closeSheet()');
+    await browser.evalJs("document.getElementById('mode').click()");
+    assert.equal(await browser.evalJs("document.getElementById('mode').disabled"), true);
     await sleep(150);
     const earlyPosts1 = fx.calls.slice(earlyCallStart).filter(c => c.method === 'POST' && /\/(act|seek|play|queue)$/.test(c.path));
     assert.deepEqual(earlyPosts1.map(c => c.body), [], `首次状态确认前不得用记忆来源发播控/拖动请求：${JSON.stringify(earlyPosts1)}`);
@@ -431,7 +422,7 @@ test('F3 中间宽度 561–899px 播放坞贴合内容列且常用触控不缩�
           overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
           app: { left: app.left, right: app.right, width: app.width },
           dock: { left: dock.left, right: dock.right, width: dock.width, height: dock.height },
-          toggle: size('toggle'), prev: size('prev'), next: size('next'), more: size('more'),
+          toggle: size('toggle'), prev: size('prev'), next: size('next'), mode: size('mode'),
           seek: size('seek'), search: size('search')
         };
       })()`);
@@ -441,7 +432,7 @@ test('F3 中间宽度 561–899px 播放坞贴合内容列且常用触控不缩�
       assert.ok(Math.abs(m.dock.left - m.app.left) <= 1, `${w}x${h} 播放坞应与内容列左对齐：${JSON.stringify({ dock: m.dock, app: m.app })}`);
       assert.ok(m.dock.height >= 160 && m.dock.height <= 184);
       assert.ok(m.toggle.w >= 60 && m.toggle.h >= 52, `播放键被缩小 ${JSON.stringify(m.toggle)}`);
-      for (const [name, s] of [['prev', m.prev], ['next', m.next], ['more', m.more], ['seek', m.seek], ['search', m.search]]) {
+      for (const [name, s] of [['prev', m.prev], ['next', m.next], ['mode', m.mode], ['seek', m.seek], ['search', m.search]]) {
         assert.ok(s.w >= 44 && s.h >= 44, `${w}x${h} ${name} 触控被缩小：${JSON.stringify(s)}`);
       }
     }
@@ -559,8 +550,8 @@ test('F6 弹层 Tab 圈闭、锁背景滚动、关闭返回；桌面长列表前
     await pairOnce(browser);
     await browser.waitFor("document.getElementById('song').textContent === '海风信号（模拟曲目）'");
 
-    // 弹层焦点圈闭 + 背景滚动锁 + Esc 返回原按钮。
-    await browser.evalJs("document.getElementById('more').focus(); document.getElementById('more').click()");
+    // 弹层（失败详情等共用的说明层）焦点圈闭 + 背景滚动锁 + Esc 返回原按钮。
+    await browser.evalJs("document.getElementById('mode').focus(); openErrorDetail('模拟失败详情', document.getElementById('mode'))");
     await browser.waitFor("!document.getElementById('sheet').hidden");
     const opened = await browser.evalJs(`(() => ({
       active: document.activeElement?.id,
@@ -585,7 +576,7 @@ test('F6 弹层 Tab 圈闭、锁背景滚动、关闭返回；桌面长列表前
       active: document.activeElement?.id,
       bodyOverflow: getComputedStyle(document.body).overflow
     }))()`);
-    assert.equal(closed.active, 'more', '关闭弹层后焦点应返回触发按钮');
+    assert.equal(closed.active, 'mode', '关闭弹层后焦点应返回触发按钮');
     assert.notEqual(closed.bodyOverflow, 'hidden', '关闭弹层后应恢复背景滚动');
 
     // 桌面：播放坞在 DOM 面板顺序上先于浏览长列表，键盘 Tab 可先到播控；手机保持浏览在前。
@@ -614,7 +605,7 @@ test('F6 弹层 Tab 圈闭、锁背景滚动、关闭返回；桌面长列表前
       const browse = document.getElementById('browseCol').getBoundingClientRect();
       return {
         total: all.length, firstTab, firstQueue,
-        prev: idx('prev'), toggle: idx('toggle'), next: idx('next'), more: idx('more'),
+        prev: idx('prev'), toggle: idx('toggle'), next: idx('next'), mode: idx('mode'),
         dockLeft: dock.left, browseLeft: browse.left,
         firstIds: all.slice(0, 10).map(el => el.id || el.className || el.tagName)
       };
@@ -622,7 +613,7 @@ test('F6 弹层 Tab 圈闭、锁背景滚动、关闭返回；桌面长列表前
     assert.ok(desktopOrder.dockLeft < desktopOrder.browseLeft);
     assert.ok(desktopOrder.toggle >= 0 && desktopOrder.toggle < desktopOrder.firstTab, `桌面播放键应在浏览页签前：${JSON.stringify(desktopOrder)}`);
     assert.ok(desktopOrder.toggle < desktopOrder.firstQueue, `桌面播放键应在长队列前：${JSON.stringify(desktopOrder)}`);
-    for (const id of ['prev', 'toggle', 'next', 'more']) {
+    for (const id of ['prev', 'toggle', 'next', 'mode']) {
       assert.ok(desktopOrder[id] < desktopOrder.firstQueue, `桌面 ${id} 应在队列前可聚焦：${JSON.stringify(desktopOrder)}`);
     }
 

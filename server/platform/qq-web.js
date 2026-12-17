@@ -3,8 +3,9 @@
 // 约束：
 // - 只操作本项目专用无头浏览器里的官方公开播放器页面，使用页面公开控件和标准媒体能力；
 // - 不读取或转存 Cookie/令牌/二维码，不使用日常浏览器配置，不删除专用配置；
-// - 默认不模拟键鼠输入、不激活/置前窗口、不传 userGesture=true；仅 Chrome 专用 QQ 窗口在显式开启后，
-//   可对真实出现的官方自动播放提示按钮执行一次浏览器级点击；不绕过登录/会员/版权或自动播放策略；
+// - 默认不模拟键鼠输入、不激活/置前窗口；仅 Chrome 专用 QQ 窗口在显式开启后，
+//   可对真实出现的官方自动播放提示按钮执行一次页面内点击（带 userGesture，使后台/被遮挡窗口也能完成首次激活），
+//   并自动关闭官网的试听告知弹窗；不绕过登录/会员/版权限制；
 // - 不静默回落或切换到网易云；页面提示登录/自动播放拦截/版权限制时如实降级。
 const {
   QQWebError,
@@ -414,15 +415,9 @@ function pageOfficialPrompt() {
     if (selfHit) { chosen = { el, rect, cx, cy, hit, selfHit }; break; }
   }
   if (!chosen) return { ok: false, code: 'button-offscreen', dialogText };
-  if (!chosen.selfHit) {
-    return {
-      ok: false,
-      code: 'button-obscured',
-      dialogText,
-      hitTag: chosen.hit ? chosen.hit.tagName : '',
-      hitText: chosen.hit ? clean(chosen.hit.innerText || chosen.hit.textContent).slice(0, 60) : ''
-    };
-  }
+  // 提示按钮可能被官网自己的试听告知弹窗盖住；点击改由页面内官方按钮完成，
+  // 这里只读地记录是否被遮挡，不再因此取消官方提示点击。
+  const hitText = chosen.hit ? clean(chosen.hit.innerText || chosen.hit.textContent).slice(0, 60) : '';
   let queueFirstMid = '';
   let queueCurrentMid = '';
   let queueIndex = null;
@@ -447,9 +442,10 @@ function pageOfficialPrompt() {
     x: chosen.cx,
     y: chosen.cy,
     rect: { x: chosen.rect.left, y: chosen.rect.top, width: chosen.rect.width, height: chosen.rect.height },
-    hitOk: true,
+    hitOk: Boolean(chosen.selfHit),
     hitTag: chosen.hit ? chosen.hit.tagName : '',
-    hitIsSelfOrChild: true,
+    hitText,
+    hitIsSelfOrChild: Boolean(chosen.selfHit),
     pointerEvents: getComputedStyle(chosen.el).pointerEvents || '',
     queueFirstMid,
     queueCurrentMid,
@@ -457,6 +453,56 @@ function pageOfficialPrompt() {
     queueCount,
     dialogCount: dialogs.length
   };
+}
+
+function pageDismissTrialNotice() {
+  const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+  if (location.origin !== 'https://y.qq.com' && !/^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(location.origin)) {
+    return { ok: false, code: 'wrong-origin' };
+  }
+  const isVisible = (el) => {
+    if (!el || !el.getClientRects().length) return false;
+    const style = getComputedStyle(el);
+    return style.visibility !== 'hidden' && style.display !== 'none';
+  };
+  const dialogs = [...document.querySelectorAll('.yqq-dialog-wrap,[role="dialog"]')].filter(isVisible);
+  let dismissed = 0;
+  for (const dialog of dialogs) {
+    const text = clean(dialog.innerText || dialog.textContent);
+    // 只关闭官网的“30秒试听片段”告知弹窗，不动自动播放提示，也不点会员/播放等其它按钮。
+    if (!/正在播放30秒歌曲试听片段|开通会员畅享VIP歌曲/.test(text)) continue;
+    if (/无法自动播放|手动点击播放/.test(text)) continue;
+    const controls = [...dialog.querySelectorAll('button,[role="button"],[aria-label="Close"]')];
+    const close = controls.find((el) => /^(取消|关闭|知道了)$/.test(clean(el.innerText || el.textContent))) ||
+      controls.find((el) => /close|关闭/i.test(String((el.getAttribute && el.getAttribute('aria-label')) || (el.getAttribute && el.getAttribute('title')) || '')));
+    if (!close) continue;
+    try { close.click(); dismissed++; } catch {}
+  }
+  return { ok: true, dismissed };
+}
+
+function pageActivateOfficialPrompt() {
+  const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+  if (location.origin !== 'https://y.qq.com' && !/^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(location.origin)) {
+    return { ok: false, code: 'wrong-origin' };
+  }
+  const isVisible = (el) => {
+    if (!el || !el.getClientRects().length) return false;
+    const style = getComputedStyle(el);
+    return style.visibility !== 'hidden' && style.display !== 'none';
+  };
+  const dialogs = [...document.querySelectorAll('.yqq-dialog-wrap,[role="dialog"]')].filter(isVisible);
+  const prompt = dialogs.find((el) => /无法自动播放|手动点击播放/.test(clean(el.innerText || el.textContent)));
+  if (!prompt) return { ok: false, code: 'prompt-missing' };
+  const buttons = [...prompt.querySelectorAll('button,[role="button"],a')]
+    .filter((el) => isVisible(el) && clean(el.innerText || el.textContent) === '开始播放');
+  if (!buttons.length) return { ok: false, code: 'button-missing' };
+  const button = buttons[0];
+  const rect = button.getBoundingClientRect();
+  const x = rect.left + rect.width / 2;
+  const y = rect.top + rect.height / 2;
+  try { button.click(); } catch { return { ok: false, code: 'click-failed' }; }
+  return { ok: true, clicked: true, buttonText: '开始播放', x, y };
 }
 
 function pageSeek(position, expectedMid) {
@@ -892,6 +938,14 @@ function officialPromptExpression(origin) {
   return guardExpression(origin, '/* op:official-prompt */', `(${pageOfficialPrompt.toString()})()`);
 }
 
+function dismissTrialNoticeExpression(origin) {
+  return guardExpression(origin, '/* op:dismiss-trial-notice */', `(${pageDismissTrialNotice.toString()})()`);
+}
+
+function activateOfficialPromptExpression(origin) {
+  return guardExpression(origin, '/* op:official-prompt-click */', `(${pageActivateOfficialPrompt.toString()})()`);
+}
+
 function backupActivationQueueExpression(origin) {
   return guardExpression(origin, '/* op:backup-activation-queue */', `(${pageBackupActivationQueue.toString()})()`);
 }
@@ -1042,10 +1096,26 @@ function createQQWebAdapter(options = {}) {
     }
   }
 
+  async function dismissTrialNoticeLocked() {
+    if (!session || !session.isAlive()) return 0;
+    try {
+      const result = await session.evaluate(dismissTrialNoticeExpression(origin), {
+        awaitPromise: false,
+        timeout: evaluateTimeoutMs
+      });
+      const count = result && result.ok === true ? Number(result.dismissed) : 0;
+      return Number.isFinite(count) && count > 0 ? count : 0;
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+      return 0;
+    }
+  }
+
   async function probeOfficialPromptLocked() {
-    if (!session || !session.isAlive() || typeof session.clickAt !== 'function') {
+    if (!session || !session.isAlive() || typeof session.activateOfficialPrompt !== 'function') {
       return { ok: false, code: 'input-click-disabled' };
     }
+    if (await dismissTrialNoticeLocked() > 0) await sleep(Math.min(400, Math.max(120, pollMs)));
     try {
       return await session.evaluate(officialPromptExpression(origin), {
         awaitPromise: false,
@@ -1613,7 +1683,7 @@ function createQQWebAdapter(options = {}) {
     const officialClickContext = Boolean(
       allowOfficialPromptClick &&
       context && context.officialPromptClick === true &&
-      session && typeof session.clickAt === 'function'
+      session && typeof session.activateOfficialPrompt === 'function'
     );
     if (beforeSnap.loggedIn === false || (beforeSnap.flags && beforeSnap.flags.loginRequired)) {
       const state = normalizeState(beforeSnap, { action: 'select', selected: false });
@@ -2234,7 +2304,7 @@ function createQQWebAdapter(options = {}) {
     const beforeState = normalizeState(beforeSnap);
     const beforeTarget = currentTargetId();
     const beforeDoc = beforeSnap.documentId || null;
-    if (!session || !session.isAlive() || typeof session.clickAt !== 'function') {
+    if (!session || !session.isAlive() || typeof session.activateOfficialPrompt !== 'function') {
       return {
         ...beforeState,
         ok: false,
@@ -2336,7 +2406,10 @@ function createQQWebAdapter(options = {}) {
     }
     let clicked;
     try {
-      clicked = await session.clickAt(pointX, pointY);
+      clicked = await session.activateOfficialPrompt(activateOfficialPromptExpression(origin), {
+        awaitPromise: false,
+        timeout: Math.min(evaluateTimeoutMs, 5000)
+      });
     } catch (clickError) {
       if (isTransportError(clickError) || clickError.code === 'page-closed') throw clickError;
       clicked = { ok: false, code: clickError.code || 'click-failed' };
@@ -3557,6 +3630,8 @@ module.exports = {
   selectQueueExpression,
   startupAudioHoldExpression,
   officialPromptExpression,
+  dismissTrialNoticeExpression,
+  activateOfficialPromptExpression,
   backupActivationQueueExpression,
   restoreActivationQueueExpression,
   seekExpression,
@@ -3565,6 +3640,8 @@ module.exports = {
   accountPlaylistsExpression,
   accountPlaylistExpression,
   pageSnapshot,
+  pageDismissTrialNotice,
+  pageActivateOfficialPrompt,
   pagePause,
   pagePlay,
   pageStartupAudioHold,

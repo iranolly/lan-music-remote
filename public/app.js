@@ -1,6 +1,16 @@
 'use strict';
 // 手机端界面逻辑：与电脑端同一个网页，安卓壳里也用这一套。
 const $ = id => document.getElementById(id);
+// 播放与播放模式图标来自 Lucide（https://lucide.dev，ISC License）。
+const TOGGLE_PLAY_SVG = "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z\" /></svg>";
+const TOGGLE_PAUSE_SVG = "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"14\" y=\"3\" width=\"5\" height=\"18\" rx=\"1\" /><rect x=\"5\" y=\"3\" width=\"5\" height=\"18\" rx=\"1\" /></svg>";
+function setToggleGlyph(glyph) {
+  const btn = $('toggle');
+  if (!btn || btn.dataset.glyph === glyph) return;
+  btn.dataset.glyph = glyph;
+  btn.innerHTML = (glyph === '⏸' ? TOGGLE_PAUSE_SVG : TOGGLE_PLAY_SVG) +
+    `<span class="state-glyph" aria-hidden="true">${glyph === '⏸' ? '⏸' : '▶'}</span>`;
+}
 const store = {
   get token() { return localStorage.getItem('token') || ''; },
   set token(v) { localStorage.setItem('token', v); },
@@ -22,19 +32,19 @@ const FALLBACK_POLL_MS = 4000;
 const PLAY_MODES = {
   0: {
     name: '顺序播放',
-    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>'
+    icon: "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m17 2 4 4-4 4\" /> <path d=\"M3 11v-1a4 4 0 0 1 4-4h14\" /> <path d=\"m7 22-4-4 4-4\" /> <path d=\"M21 13v1a4 4 0 0 1-4 4H3\" /></svg>"
   },
   1: {
     name: '单曲循环',
-    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/><path d="M11 10h1v5" stroke-width="2.2"/></svg>'
+    icon: "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m17 2 4 4-4 4\" /> <path d=\"M3 11v-1a4 4 0 0 1 4-4h14\" /> <path d=\"m7 22-4-4 4-4\" /> <path d=\"M21 13v1a4 4 0 0 1-4 4H3\" /> <path d=\"M11 10h1v4\" /></svg>"
   },
   2: {
     name: '随机播放',
-    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>'
+    icon: "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m18 14 4 4-4 4\" /> <path d=\"m18 2 4 4-4 4\" /> <path d=\"M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22\" /> <path d=\"M2 6h1.972a4 4 0 0 1 3.6 2.2\" /> <path d=\"M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45\" /></svg>"
   },
   3: {
     name: '心动模式',
-    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z"/></svg>'
+    icon: "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5\" /></svg>"
   }
 };
 
@@ -60,6 +70,9 @@ let seekCommitSeq = 0;
 let currentDuration = 0;
 let activeView = '';
 let mineRequest = null;
+// 个人歌单按平台留在页面内存里：切换回来先直接显示，过期后再在后台悄悄更新。
+const MINE_CACHE_MS = 60 * 1000;
+const mineCache = { ne: null, qq: null };
 let playRequestBusy = false;
 let currentDetailAccount = false;
 let guideSignature = '';
@@ -72,7 +85,6 @@ let searchSeq = 0;
 let searchAbort = null;
 let queueData = null;
 let queueLoadSeq = 0;
-let sheetMode = '';
 let sheetReturnFocus = null;
 let sheetPrevBodyOverflow = '';
 let sheetPrevHtmlOverflow = '';
@@ -118,15 +130,9 @@ function showPair() {
   dualActive = false;
   renderLoadingDock();
   $('pair').hidden = false;
-  setConn(false);
 }
 function hidePair() { $('pair').hidden = true; }
 
-function setConn(ok) {
-  const c = $('conn');
-  c.className = 'dot' + (ok ? ' on' : '');
-  c.setAttribute('aria-label', ok ? '已连接' : '未连接');
-}
 
 function setToolbarActive(view) {
   if (view !== 'mine' && mineRequest) {
@@ -169,6 +175,8 @@ async function pair() {
     const j = await r.json();
     if (!j.ok) { $('pairErr').textContent = '配对码不正确'; return; }
     store.token = j.token;
+    mineCache.ne = null;
+    mineCache.qq = null;
     $('pairErr').textContent = '';
     $('code').value = '';
     stateEpoch += 1;
@@ -181,6 +189,7 @@ async function pair() {
     await loadCaps();
     syncBrowseTabUI();
     await tick(true);
+    if (autoMineAllowed(platform)) void loadMine();
     schedulePoll();
   } catch (e) {
     $('pairErr').textContent = '连接失败';
@@ -228,7 +237,7 @@ function renderMode(modeVal, enabled, source) {
     : { ...PLAY_MODES[m], name: playModeName(m, src) };
   const iconKey = isQQ ? 'q' + (m % 3) : 'n' + m;
   if (modeIconKey !== iconKey || !$('modeName')) {
-    btn.innerHTML = info.icon + `<span class="mode-label" id="modeName">${esc(playModeName(m, src))}</span>`;
+    btn.innerHTML = info.icon + `<span class="mode-label sr-only" id="modeName">${esc(playModeName(m, src))}</span>`;
     modeIconKey = iconKey;
   }
   const name = isQQ ? QQ_PLAY_MODES[m] : info.name;
@@ -456,37 +465,6 @@ function bindGuideRefresh() {
   };
 }
 
-function renderExtras(d, source) {
-  const c = (caps && source && caps[source]) || {};
-  const favBtn = $('fav');
-  const volWrap = $('volWrap');
-  const canFav = Boolean(c.favorite) && Boolean(d && d.ok);
-  const canVol = Boolean(c.volume) && Boolean(d && d.ok);
-
-  favBtn.hidden = !canFav;
-  if (!canFav) favBtn.disabled = true;
-  if (canFav) {
-    const hasSong = Boolean(d.currentSong || d.title);
-    const liked = Boolean(d.favorite);
-    if (favBtn.disabled !== !hasSong) favBtn.disabled = !hasSong;
-    const txt = liked ? '♥' : '♡';
-    if (favBtn.textContent !== txt) favBtn.textContent = txt;
-    favBtn.classList.toggle('on', liked);
-    const aria = liked ? '取消喜欢' : '喜欢当前歌曲';
-    if (favBtn.getAttribute('aria-label') !== aria) favBtn.setAttribute('aria-label', aria);
-  }
-
-  volWrap.hidden = !canVol;
-  ['volDown', 'volUp'].forEach(id => {
-    const btn = $(id);
-    if (btn) btn.disabled = !canVol;
-  });
-  if (canVol) {
-    const pct = Math.round(Math.max(0, Math.min(1, Number(d.volume ?? 1))) * 100);
-    const text = pct + '%';
-    if ($('volVal').textContent !== text) $('volVal').textContent = text;
-  }
-}
 
 function cancelPendingSearch() {
   searchSeq++;
@@ -508,12 +486,29 @@ function syncBrowseTabUI() {
     b.classList.toggle('on', on);
     b.setAttribute('aria-selected', String(on));
   });
-  const what = caps?.chrome ? '歌曲、歌单' : '歌单';
-  $('q').placeholder = `搜${platform === 'qq' ? ' QQ ' : '网易云'}${what}或粘贴官方链接`;
+  $('q').placeholder = '搜歌曲、歌单或粘贴链接';
 }
 
-function setPlatform(p) {
+function autoMineAllowed(p = platform) {
+  if (p === 'qq') {
+    if (!platformCaps().webPlayer) return false;
+    const q = lastState && lastState.qq;
+    if (q && (q.loginRequired || q.loggedIn === false || q.code === 'login-required')) return false;
+  }
+  return true;
+}
+
+function setPlatform(p, options = {}) {
   if (p !== 'ne' && p !== 'qq') p = 'ne';
+  const autoMine = options.autoMine !== false;
+  let autoMineStarted = false;
+  const startAutoMine = () => {
+    if (!autoMine || autoMineStarted || platform !== p) return;
+    if (p === 'qq' && !stateLoaded) return;
+    autoMineStarted = true;
+    if (!autoMineAllowed(p)) return;
+    void loadMine();
+  };
   platform = p; store.platform = p;
   syncBrowseTabUI();
   cancelPendingSearch();
@@ -533,11 +528,12 @@ function setPlatform(p) {
   guideSignature = '';
   playerReopenSignature = '';
   playerReopenMessage = '';
+  startAutoMine();
   if (stateLoaded && lastState && lastStateEpoch === stateEpoch) renderState(lastState);
   else if (!stateLoaded) renderLoadingDock();
   else if (!lastState) renderSoundSource(null);
   loadCaps().finally(() => {
-    tick(true).finally(() => { schedulePoll(); });
+    tick(true).finally(() => { startAutoMine(); schedulePoll(); });
   });
 }
 
@@ -546,11 +542,23 @@ function mmss(v) {
   return Math.floor(v / 60) + ':' + String(v % 60).padStart(2, '0');
 }
 
+function updateSeekFill() {
+  const seek = $('seek');
+  const max = Number(seek.max) || 100;
+  const value = Number(seek.value) || 0;
+  const pct = Math.max(0, Math.min(100, max > 0 ? (value / max) * 100 : 0));
+  seek.style.setProperty('--seek-fill', pct.toFixed(2) + '%');
+}
+
 function renderProgress(source, d) {
   const seek = $('seek');
   const c = (caps && source && caps[source]) || {};
   const isQQWeb = source === 'qq' && Boolean(c.webPlayer || (d && d.web));
   const previewOnly = isQQWeb && Boolean(d && d.notice === 'preview-only');
+  const showTime = Boolean(source && d && d.ok && d.duration > 0);
+  const timeVisibility = showTime ? '' : 'hidden';
+  if ($('pos').style.visibility !== timeVisibility) $('pos').style.visibility = timeVisibility;
+  if ($('dur').style.visibility !== timeVisibility) $('dur').style.visibility = timeVisibility;
   const canSeek = source === 'ne'
     ? Boolean(c.seek) && Boolean(d && d.ok && d.duration > 0 && d.seekable !== false)
     : (source === 'qq' && isQQWeb && Boolean(c.seek) && Boolean(d && d.duration > 0 && d.ok && d.loggedIn === true && d.seekable !== false && !previewOnly));
@@ -590,6 +598,7 @@ function renderProgress(source, d) {
     if (seek.getAttribute('aria-label') !== '播放进度不可用') seek.setAttribute('aria-label', '播放进度不可用');
     if (seek.title !== '') seek.title = '';
   }
+  updateSeekFill();
   renderLyrics(source, d, canSeek);
 }
 
@@ -604,30 +613,80 @@ let lyricLines = [];
 let lyricKind = '';
 let lyricBrowsing = false;
 let lyricCurrent = -1;
-let lyricPosition = 0;
+let lyricBasePosition = 0;
+let lyricBaseAt = 0;
+let lyricRunning = false;
+let lyricClockTimer = null;
+let lyricClockResync = false;
 let lyricCanSeek = false;
 let lyricReadOnly = '';
 let lyricSettle = null;
 let lyricJumping = false;
 let lyricFeedback = '';
+let lyricFeedbackTone = 'quiet';
+let lyricReturn = null;
+let lyricCentered = false;
+let lyricScrollMotion = null;
+const LYRIC_RETURN_MS = 3000;
+// 歌词比音频时间提前 0.6 秒切到下一句，减少画面慢半拍的感觉。
+const LYRIC_LEAD_SECONDS = 0.6;
+// 电脑读回的进度可能因整秒取整或缓存短时落后一点；同一次播放里不因这点回退把歌词跳回上一句。
+const LYRIC_CLOCK_BACK_TOLERANCE = 1.5;
+
+function stopLyricReturn() {
+  clearTimeout(lyricReturn);
+  lyricReturn = null;
+}
+
+function scheduleLyricReturn() {
+  stopLyricReturn();
+  lyricReturn = setTimeout(() => {
+    lyricReturn = null;
+    if (!lyricBrowsing) return;
+    if (lyricJumping) { scheduleLyricReturn(); return; }
+    followLyrics();
+  }, LYRIC_RETURN_MS);
+}
+
+function setLyricsStatus(text, tone) {
+  const p = $('lyricsStatus');
+  if (p.textContent !== text) p.textContent = text;
+  const head = p.parentElement;
+  if (head) {
+    const next = tone || (text ? 'info' : 'quiet');
+    if (head.dataset.tone !== next) head.dataset.tone = next;
+  }
+}
 
 function resetLyrics(track) {
   lyricRequest?.abort();
   lyricRequest = null;
   clearTimeout(lyricSettle);
   lyricSettle = null;
+  stopLyricReturn();
+  clearLyricClock();
+  lyricRunning = false;
+  lyricBasePosition = 0;
+  lyricBaseAt = 0;
+  lyricClockResync = false;
+  stopLyricScrollMotion();
+  lyricCentered = false;
   lyricTrack = track;
   lyricLines = [];
   lyricKind = '';
   lyricFeedback = '';
+  lyricFeedbackTone = 'quiet';
+  setLyricsStatus('', 'quiet');
   lyricBrowsing = false;
   lyricJumping = false;
   lyricCurrent = -1;
   lyricScroll.replaceChildren();
+  lyricScroll.removeAttribute('data-kind');
   $('lyricsView').hidden = true;
-  $('lyricsFollow').hidden = true;
   $('lyricsRetry').hidden = true;
   $('lyricsJump').hidden = true;
+  $('lyricsJumpTime').textContent = '';
+  $('lyricsPanel').dataset.state = 'idle';
 }
 
 async function loadLyrics() {
@@ -636,7 +695,8 @@ async function loadLyrics() {
   const request = new AbortController();
   lyricRequest = request;
   $('lyricsRetry').hidden = true;
-  $('lyricsStatus').textContent = '正在读取歌词…';
+  $('lyricsPanel').dataset.state = 'loading';
+  setLyricsStatus('正在读取歌词…', 'info');
   try {
     const data = await api(`/api/lyrics?platform=${track.source}&id=${encodeURIComponent(track.id)}`,
       { signal: request.signal });
@@ -646,6 +706,7 @@ async function loadLyrics() {
     lyricKind = data.kind;
     lyricLines = data.lines;
     lyricScroll.dataset.kind = lyricKind;
+    $('lyricsPanel').dataset.state = lyricKind;
     lyricScroll.replaceChildren(...lyricLines.map(({ text }) => {
       const line = document.createElement('p');
       line.className = 'lyrics-line';
@@ -653,13 +714,16 @@ async function loadLyrics() {
       return line;
     }));
     $('lyricsView').hidden = !lyricLines.length;
-    $('lyricsStatus').textContent = lyricKind === 'empty' ? '这首歌没有歌词'
+    const statusText = lyricKind === 'empty' ? '这首歌没有歌词'
       : lyricKind === 'plain' ? '歌词没有时间标记' : lyricReadOnly;
+    setLyricsStatus(statusText, lyricKind === 'empty' ? 'info' : 'quiet');
     updateCurrentLyric();
+    scheduleLyricClock();
   } catch (_) {
     if (lyricRequest !== request) return;
     if (epoch !== stateEpoch) { lyricRequest = null; return; }
-    $('lyricsStatus').textContent = '歌词暂时取不到';
+    $('lyricsPanel').dataset.state = 'error';
+    setLyricsStatus('歌词暂时取不到', 'error');
     $('lyricsRetry').hidden = false;
   }
 }
@@ -668,40 +732,137 @@ function renderLyrics(source, state, canSeek) {
   const id = source === 'qq' ? state?.mid : state?.id;
   const available = Boolean(caps?.chrome && id && state?.ok && state.known !== false && !state.loginRequired &&
     (source !== 'qq' || state.loggedIn === true));
-  $('lyricsToggle').hidden = !available;
+  const handle = $('lyricsHandle');
   const changed = !available || lyricTrack?.source !== source || lyricTrack.id !== String(id);
   if (changed && (available || lyricTrack)) resetLyrics(available ? { source, id: String(id) } : null);
-  const open = available && $('lyricsToggle').getAttribute('aria-expanded') === 'true';
+  const open = available && Boolean(handle && handle.getAttribute('aria-expanded') === 'true');
   $('lyricsPanel').hidden = !open;
-  if (!open) return;
-  lyricPosition = Number(state.position) || 0;
+  playerDock.classList.toggle('lyrics-open', open);
+  if (handle) {
+    if (handle.hidden === available) handle.hidden = !available;
+    const expanded = String(open);
+    if (handle.getAttribute('aria-expanded') !== expanded) handle.setAttribute('aria-expanded', expanded);
+    const dragLabel = open ? '向下拖动收起歌词' : '向上拖动展开歌词';
+    if (handle.getAttribute('aria-label') !== dragLabel) handle.setAttribute('aria-label', dragLabel);
+  }
+  const forceBackward = lyricClockResync;
+  lyricClockResync = false;
+  if (!open) {
+    lyricRunning = false;
+    clearLyricClock();
+    return;
+  }
+  const serverPos = Math.max(0, Number(state.position) || 0);
+  const nowAt = performance.now();
+  const running = state.playing === true && !isSeeking && !seekCommitLock;
+  const wasRunning = lyricRunning;
+  const effective = wasRunning ? lyricNowPosition() : lyricBasePosition;
+  let nextBase = serverPos;
+  if (!forceBackward && wasRunning && running && serverPos < effective) {
+    nextBase = effective - serverPos <= LYRIC_CLOCK_BACK_TOLERANCE ? effective : serverPos;
+  }
+  lyricBasePosition = nextBase;
+  lyricBaseAt = nowAt;
+  lyricRunning = running;
   const seekChanged = lyricCanSeek !== canSeek;
   lyricCanSeek = canSeek;
   lyricReadOnly = canSeek ? '' : state.notice === 'preview-only' ? '试听片段不可跳转' : '当前进度不可跳转';
   if (changed || !lyricRequest) void loadLyrics();
   if (lyricKind === 'timed') {
     const message = lyricFeedback || lyricReadOnly;
-    if ($('lyricsStatus').textContent !== message) $('lyricsStatus').textContent = message;
+    setLyricsStatus(message, lyricFeedbackTone === 'error' ? 'error' : 'quiet');
     updateCurrentLyric();
+    scheduleLyricClock();
     if (seekChanged && !lyricSettle) selectCenteredLyric();
     if (!canSeek) $('lyricsJump').hidden = true;
+  } else {
+    clearLyricClock();
   }
 }
 
-function centerLyric(index) {
-  const line = lyricScroll.children[index];
-  if (line) lyricScroll.scrollTop = line.offsetTop + (line.offsetHeight - lyricScroll.clientHeight) / 2;
+function stopLyricScrollMotion() {
+  if (lyricScrollMotion) {
+    cancelAnimationFrame(lyricScrollMotion.frame);
+    lyricScrollMotion = null;
+  }
+  lyricScroll.classList.remove('is-smooth');
 }
 
-function updateCurrentLyric() {
+// 歌词换句时自己控制滚动时间，比浏览器默认的平滑滚动稍慢一点，便于看清换到哪一句。
+function centerLyric(index, smooth = false) {
+  const line = lyricScroll.children[index];
+  if (!line) return;
+  const target = Math.max(0, line.offsetTop + (line.offsetHeight - lyricScroll.clientHeight) / 2);
+  stopLyricScrollMotion();
+  const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const from = lyricScroll.scrollTop;
+  const distance = target - from;
+  if (!smooth || reduceMotion || Math.abs(distance) <= 1) {
+    lyricScroll.scrollTop = target;
+    return;
+  }
+  // 一句约半秒，离得越远稍慢一点，但最长不超过约 0.75 秒。
+  const duration = Math.min(750, 460 + Math.abs(distance));
+  const token = {};
+  const scroll = lyricScroll;
+  const startAt = performance.now();
+  scroll.classList.add('is-smooth');
+  const step = now => {
+    if (!lyricScrollMotion || lyricScrollMotion.token !== token) return;
+    const t = Math.min(1, Math.max(0, (now - startAt) / duration));
+    const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    scroll.scrollTop = from + distance * eased;
+    if (t < 1) {
+      lyricScrollMotion.frame = requestAnimationFrame(step);
+    } else {
+      lyricScrollMotion = null;
+      scroll.scrollTop = target;
+      scroll.classList.remove('is-smooth');
+    }
+  };
+  lyricScrollMotion = { token, frame: requestAnimationFrame(step) };
+}
+
+function clearLyricClock() {
+  clearTimeout(lyricClockTimer);
+  lyricClockTimer = null;
+}
+
+function lyricNowPosition() {
+  if (!lyricRunning) return lyricBasePosition;
+  return lyricBasePosition + Math.max(0, (performance.now() - lyricBaseAt) / 1000);
+}
+
+// 状态轮询间隔比一句歌词长时，靠本地时钟在下一句该亮起的时刻准时切句，不等到下一次轮询。
+function scheduleLyricClock() {
+  clearLyricClock();
+  if (!lyricRunning || lyricKind !== 'timed' || !lyricLines.length || $('lyricsPanel').hidden) return;
+  const pos = lyricNowPosition();
+  const index = lyricLines.findLastIndex(line => line.time <= pos + LYRIC_LEAD_SECONDS);
+  const next = lyricLines[index + 1];
+  if (!next) return;
+  const waitMs = Math.max(0, (next.time - LYRIC_LEAD_SECONDS - pos) * 1000) + 20;
+  lyricClockTimer = setTimeout(() => {
+    lyricClockTimer = null;
+    updateCurrentLyric();
+    scheduleLyricClock();
+  }, waitMs);
+}
+
+function updateCurrentLyric(options = {}) {
   if (lyricKind !== 'timed') return;
-  const index = lyricLines.findLastIndex(line => line.time <= lyricPosition);
-  if (lyricCurrent !== index) {
+  const index = lyricLines.findLastIndex(line => line.time <= lyricNowPosition() + LYRIC_LEAD_SECONDS);
+  const changed = lyricCurrent !== index;
+  if (changed) {
     lyricScroll.children[lyricCurrent]?.removeAttribute('aria-current');
     lyricScroll.children[index]?.setAttribute('aria-current', 'true');
     lyricCurrent = index;
   }
-  if (!lyricBrowsing) centerLyric(Math.max(0, index));
+  if (lyricBrowsing) return;
+  if (!changed && !options.force) return;
+  const smooth = options.smooth !== undefined ? Boolean(options.smooth) : (changed && lyricCentered);
+  centerLyric(Math.max(0, index), smooth);
+  if (lyricScroll.children.length) lyricCentered = true;
 }
 
 function selectCenteredLyric() {
@@ -720,14 +881,16 @@ function selectCenteredLyric() {
   jump.dataset.index = String(selected);
   jump.hidden = !line || !lyricCanSeek || line.time >= currentDuration;
   jump.setAttribute('aria-disabled', String(lyricJumping));
+  const timeText = line ? mmss(line.time) : '';
+  if ($('lyricsJumpTime').textContent !== timeText) $('lyricsJumpTime').textContent = timeText;
   if (line) jump.setAttribute('aria-label', `跳到 ${mmss(line.time)}：${line.text}`);
 }
 
 function browseLyrics() {
   if (lyricKind !== 'timed' || lyricJumping) return;
   lyricBrowsing = true;
-  $('lyricsFollow').hidden = false;
   $('lyricsJump').hidden = true;
+  scheduleLyricReturn();
   clearTimeout(lyricSettle);
   lyricSettle = setTimeout(() => {
     lyricSettle = null;
@@ -736,28 +899,161 @@ function browseLyrics() {
 }
 
 function followLyrics() {
-  if (document.activeElement === $('lyricsJump') || document.activeElement === $('lyricsFollow')) {
+  stopLyricReturn();
+  clearTimeout(lyricSettle);
+  lyricSettle = null;
+  if (document.activeElement === $('lyricsJump')) {
     lyricScroll.focus({ preventScroll: true });
   }
   lyricBrowsing = false;
-  $('lyricsFollow').hidden = true;
   $('lyricsJump').hidden = true;
   lyricScroll.querySelector('.is-selected')?.classList.remove('is-selected');
-  updateCurrentLyric();
+  updateCurrentLyric({ smooth: true, force: true });
 }
 
-$('lyricsToggle').onclick = () => {
-  const open = $('lyricsPanel').hidden;
-  $('lyricsToggle').setAttribute('aria-expanded', String(open));
-  if (!open) resetLyrics(lyricTrack);
+function setLyricsOpen(open) {
+  const handle = $('lyricsHandle');
+  const want = Boolean(open);
+  if (!handle || handle.hidden) return;
+  if (handle.getAttribute('aria-expanded') === String(want)) return;
+  handle.setAttribute('aria-expanded', String(want));
+  if (!want) resetLyrics(lyricTrack);
   renderProgress(playTarget, lastState?.[playTarget]);
-};
+}
+
+(() => {
+  const handle = $('lyricsHandle');
+  if (!handle) return;
+  const dock = playerDock;
+  const panel = $('lyricsPanel');
+  let drag = null;
+
+  // 拖动时用卡片真实高度变化让手指和顶部横条同步移动；临时切换状态量出收起/展开两端高度，不触发重绘。
+  const measureDockHeight = open => {
+    const hadOpen = dock.classList.contains('lyrics-open');
+    const hadDragging = dock.classList.contains('dragging');
+    const prevHeight = dock.style.height;
+    const prevPanelHidden = panel.hidden;
+    dock.classList.remove('dragging');
+    dock.classList.toggle('lyrics-open', open);
+    dock.style.height = '';
+    if (!open) panel.hidden = true;
+    const height = dock.offsetHeight;
+    dock.classList.toggle('lyrics-open', hadOpen);
+    dock.classList.toggle('dragging', hadDragging);
+    dock.style.height = prevHeight;
+    panel.hidden = prevPanelHidden;
+    return height;
+  };
+  const clearDragHeight = () => {
+    dock.style.height = '';
+    dock.classList.remove('dragging');
+    dock.classList.remove('snapping');
+  };
+  // 松手后用高度过渡滑到完全展开或收起，避免中途松手时卡片突然跳一下。
+  const animateDockHeight = (targetHeight, done) => {
+    const fromHeight = dock.getBoundingClientRect().height;
+    if (Math.abs(targetHeight - fromHeight) < 1) {
+      clearDragHeight();
+      if (done) done();
+      return;
+    }
+    dock.classList.remove('dragging');
+    dock.classList.add('snapping');
+    dock.style.height = fromHeight + 'px';
+    void dock.offsetHeight;
+    dock.style.height = targetHeight + 'px';
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      dock.removeEventListener('transitionend', onEnd);
+      clearTimeout(fallback);
+      dock.classList.remove('snapping');
+      dock.style.height = '';
+      if (done) done();
+    };
+    const onEnd = event => {
+      if (event.target === dock && event.propertyName === 'height') finish();
+    };
+    dock.addEventListener('transitionend', onEnd);
+    const fallback = setTimeout(finish, 280);
+  };
+
+  handle.addEventListener('pointerdown', event => {
+    if (handle.hidden || dock.classList.contains('snapping') || (event.button !== undefined && event.button !== 0)) return;
+    const startOpen = !panel.hidden;
+    const startHeight = dock.offsetHeight;
+    drag = {
+      id: event.pointerId,
+      startY: event.clientY,
+      startOpen,
+      startHeight,
+      closedHeight: measureDockHeight(false),
+      openHeight: measureDockHeight(true),
+      moved: false,
+      opened: startOpen
+    };
+    handle.classList.add('dragging');
+    try { handle.setPointerCapture(event.pointerId); } catch (_) {}
+  });
+  handle.addEventListener('pointermove', event => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const dy = event.clientY - drag.startY;
+    if (!drag.moved) {
+      if (Math.abs(dy) < 4) return;
+      drag.moved = true;
+      dock.classList.add('dragging');
+    }
+    const raw = drag.startHeight - dy;
+    if (!drag.startOpen && !drag.opened && raw > drag.closedHeight + 1) {
+      drag.opened = true;
+      setLyricsOpen(true);
+    }
+    const height = Math.max(drag.closedHeight, Math.min(drag.openHeight, raw));
+    dock.style.height = height + 'px';
+    if (event.cancelable) event.preventDefault();
+  });
+  const finish = (event, cancelled) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const current = drag;
+    drag = null;
+    handle.classList.remove('dragging');
+    try { handle.releasePointerCapture(current.id); } catch (_) {}
+    if (cancelled) {
+      setLyricsOpen(current.startOpen);
+      clearDragHeight();
+      return;
+    }
+    const dy = event.clientY - current.startY;
+    if (!current.moved) {
+      clearDragHeight();
+      setLyricsOpen(!current.startOpen);
+      return;
+    }
+    const extra = Math.max(1, current.openHeight - current.closedHeight);
+    const threshold = Math.min(64, Math.max(24, extra * 0.25));
+    const targetOpen = current.startOpen ? dy < threshold : dy <= -threshold;
+    if (targetOpen) {
+      setLyricsOpen(true);
+      animateDockHeight(current.openHeight);
+    } else {
+      animateDockHeight(current.closedHeight, () => setLyricsOpen(false));
+    }
+  };
+  handle.addEventListener('pointerup', event => finish(event, false));
+  handle.addEventListener('pointercancel', event => finish(event, true));
+  handle.addEventListener('click', event => {
+    if (event.detail !== 0 || dock.classList.contains('snapping')) return;
+    clearDragHeight();
+    setLyricsOpen(panel.hidden);
+  });
+})();
 $('lyricsRetry').onclick = () => {
   if (lyricTrack) void loadLyrics();
 };
-$('lyricsFollow').onclick = followLyrics;
-lyricScroll.addEventListener('touchmove', browseLyrics, { passive: true });
-lyricScroll.addEventListener('wheel', browseLyrics, { passive: true });
+lyricScroll.addEventListener('touchmove', () => { stopLyricScrollMotion(); browseLyrics(); }, { passive: true });
+lyricScroll.addEventListener('wheel', () => { stopLyricScrollMotion(); browseLyrics(); }, { passive: true });
 lyricScroll.addEventListener('scroll', () => { if (lyricBrowsing) browseLyrics(); }, { passive: true });
 lyricScroll.addEventListener('keydown', event => {
   if (lyricKind !== 'timed' || lyricJumping) return;
@@ -772,7 +1068,7 @@ lyricScroll.addEventListener('keydown', event => {
   if (lyricBrowsing) selectCenteredLyric();
   const index = lyricBrowsing ? Number($('lyricsJump').dataset.index) : Math.max(0, lyricCurrent);
   browseLyrics();
-  centerLyric(Math.max(0, Math.min(lyricLines.length - 1, index + step)));
+  centerLyric(Math.max(0, Math.min(lyricLines.length - 1, index + step)), true);
 });
 $('lyricsJump').onclick = async () => {
   const track = lyricTrack;
@@ -780,9 +1076,14 @@ $('lyricsJump').onclick = async () => {
   const line = lyricLines[index];
   if (!line || !lyricBrowsing || !lyricCanSeek || lyricJumping || seekCommitLock ||
       busy || playRequestBusy || lastStateEpoch !== stateEpoch || line.time >= currentDuration) return;
+  stopLyricReturn();
+  clearTimeout(lyricSettle);
+  lyricSettle = null;
   lyricJumping = true;
   $('lyricsJump').setAttribute('aria-disabled', 'true');
-  lyricFeedback = $('lyricsStatus').textContent = '正在跳转…';
+  lyricFeedback = '正在跳转…';
+  lyricFeedbackTone = 'quiet';
+  setLyricsStatus(lyricFeedback, 'quiet');
   const alreadyCurrent = lyricCurrent === index;
   let result;
   if (alreadyCurrent) await tick(true);
@@ -791,10 +1092,12 @@ $('lyricsJump').onclick = async () => {
   lyricJumping = false;
   const confirmed = lyricCurrent === index && (alreadyCurrent || result?.ok);
   if (confirmed) followLyrics();
-  else selectCenteredLyric();
-  lyricFeedback = $('lyricsStatus').textContent = confirmed
+  else { selectCenteredLyric(); scheduleLyricReturn(); }
+  lyricFeedback = confirmed
     ? (alreadyCurrent || result?.alreadyAtTarget ? '已在这句' : `已跳到 ${mmss(line.time)}`)
     : (result?.error || '未确认跳到这句，请重试');
+  lyricFeedbackTone = confirmed ? 'quiet' : 'error';
+  setLyricsStatus(lyricFeedback, lyricFeedbackTone);
 };
 
 function qqWebDownBadge(code) {
@@ -920,13 +1223,6 @@ function setPlayTarget(source) {
   if (store.playSource !== source) store.playSource = source;
 }
 
-function updateSheetFullTitle(title, artist) {
-  const t = $('sheetFullTitle');
-  const a = $('sheetFullArtist');
-  if (t && t.textContent !== (title || '—')) t.textContent = title || '—';
-  const artistText = artist || '';
-  if (a && a.textContent !== artistText) a.textContent = artistText;
-}
 
 function renderLoadingDock() {
   const dock = $('playerDock');
@@ -935,7 +1231,7 @@ function renderLoadingDock() {
   dock.dataset.target = 'none';
   dock.setAttribute('aria-busy', 'true');
   if ($('song').textContent !== '正在读取播放状态…') $('song').textContent = '正在读取播放状态…';
-  if ($('artist').textContent !== '请稍候…') $('artist').textContent = '请稍候…';
+  if ($('artist').textContent !== '') $('artist').textContent = '';
   if ($('badge').textContent !== '读取中') $('badge').textContent = '读取中';
   $('badge').className = 'badge';
   const sourceEl = $('soundSource');
@@ -944,15 +1240,13 @@ function renderLoadingDock() {
     sourceEl.setAttribute('aria-label', '正在读取电脑状态…');
   }
   if ($('soundSourceText').textContent !== '正在读取电脑状态…') $('soundSourceText').textContent = '正在读取电脑状态…';
-  if ($('toggle').textContent !== '▶') $('toggle').textContent = '▶';
+  setToggleGlyph('▶');
   $('dualWarning').hidden = true;
   $('dockControls').hidden = false;
   transportOn = false;
   updateTransport();
   renderProgress(null, null);
   renderMode(0, false, platform);
-  renderExtras(null, null);
-  updateSheetFullTitle('正在读取播放状态…', '请稍候…');
 }
 
 function renderDockEmpty() {
@@ -960,18 +1254,16 @@ function renderDockEmpty() {
   dock.dataset.source = 'none';
   dock.dataset.target = 'none';
   if ($('song').textContent !== '未在播放') $('song').textContent = '未在播放';
-  if ($('artist').textContent !== '点歌后由电脑播放') $('artist').textContent = '点歌后由电脑播放';
+  if ($('artist').textContent !== '') $('artist').textContent = '';
   if ($('badge').textContent !== '—') $('badge').textContent = '—';
   $('badge').className = 'badge';
-  if ($('toggle').textContent !== '▶') $('toggle').textContent = '▶';
+  setToggleGlyph('▶');
   $('dualWarning').hidden = true;
   $('dockControls').hidden = false;
   transportOn = false;
   updateTransport();
   renderProgress(null, null);
   renderMode(0, false, platform);
-  renderExtras(null, null);
-  updateSheetFullTitle('—', '');
 }
 
 function renderDockFromView(source, d, view) {
@@ -982,7 +1274,7 @@ function renderDockFromView(source, d, view) {
   if ($('artist').textContent !== view.artist) $('artist').textContent = view.artist;
   if ($('badge').textContent !== view.badge) $('badge').textContent = view.badge;
   $('badge').className = view.badgeClass;
-  if ($('toggle').textContent !== view.toggle) $('toggle').textContent = view.toggle;
+  setToggleGlyph(view.toggle);
   $('dualWarning').hidden = true;
   $('dockControls').hidden = false;
   transportOn = !!(d && d.transport);
@@ -993,8 +1285,6 @@ function renderDockFromView(source, d, view) {
     ? Boolean(c.mode) && Boolean(d && d.ok)
     : (Boolean(c.webPlayer) && Boolean(c.mode) && Boolean(d && d.web) && d.loggedIn !== false && !d.loginRequired && (d.ok || d.running === true));
   renderMode(d && typeof d.playMode === 'number' ? d.playMode : 0, modeEnabled, source);
-  renderExtras(d, source);
-  updateSheetFullTitle(d && d.title ? d.title : view.song, d && d.artist ? d.artist : view.artist);
 }
 
 function renderDualDock() {
@@ -1005,15 +1295,13 @@ function renderDualDock() {
   if ($('artist').textContent !== '点下面按钮直接暂停') $('artist').textContent = '点下面按钮直接暂停';
   if ($('badge').textContent !== '警告') $('badge').textContent = '警告';
   $('badge').className = 'badge danger';
-  if ($('toggle').textContent !== '▶') $('toggle').textContent = '▶';
+  setToggleGlyph('▶');
   $('dualWarning').hidden = false;
   $('dockControls').hidden = true;
   transportOn = false;
   updateTransport();
   renderProgress(null, null);
   renderMode(0, false, null);
-  renderExtras(null, null);
-  updateSheetFullTitle('两边同时播放', '请立即暂停一边');
 }
 
 function renderDock(s) {
@@ -1048,6 +1336,8 @@ function renderState(s) {
   if (dock) dock.setAttribute('aria-busy', 'false');
   const ne = s && s.ne;
   const qq = s && s.qq;
+  if (ne && (ne.loginRequired === true || ne.loggedIn === false)) mineCache.ne = null;
+  if (qq && (qq.loginRequired === true || qq.loggedIn === false || qq.code === 'login-required')) mineCache.qq = null;
   const nePlaying = Boolean(ne && ne.playing === true);
   const qqPlaying = Boolean(qq && qq.playing === true);
   dualActive = nePlaying && qqPlaying;
@@ -1057,7 +1347,6 @@ function renderState(s) {
   }
   renderSoundSource(s);
   const browseView = sourceView(platform, platform === 'qq' ? qq : ne);
-  setConn(Boolean(browseView.conn));
   renderQQGuide(s, qq);
   renderPlayerReopenState(s);
   if (dualActive) renderDualDock();
@@ -1106,7 +1395,6 @@ async function tick(force) {
     hidePair();
   } catch (e) {
     if (stale()) return;
-    setConn(false);
     if (!stateLoaded) {
       renderLoadingDock();
     } else {
@@ -1114,7 +1402,6 @@ async function tick(force) {
       transportOn = false;
       updateTransport();
       renderMode(0, false, null);
-      renderExtras(null, null);
     }
   } finally {
     if (stateAbort === controller) stateAbort = null;
@@ -1138,14 +1425,6 @@ async function actForSource(source, action) {
       if (action === 'mode' && typeof r.playMode === 'number') {
         renderMode(r.playMode, true, source);
         toast(playModeName(r.playMode, source));
-      } else if (action === 'favorite' && typeof r.isFavorite === 'boolean') {
-        const favBtn = $('fav');
-        favBtn.textContent = r.isFavorite ? '♥' : '♡';
-        favBtn.classList.toggle('on', r.isFavorite);
-        favBtn.setAttribute('aria-label', r.isFavorite ? '取消喜欢' : '喜欢当前歌曲');
-        toast(r.isFavorite ? '已喜欢' : '已取消喜欢');
-      } else if ((action === 'volumeUp' || action === 'volumeDown') && typeof r.volume === 'number') {
-        $('volVal').textContent = Math.round(Math.max(0, Math.min(1, r.volume)) * 100) + '%';
       }
     }
   } catch (e) {
@@ -1171,6 +1450,7 @@ async function commitSeek(rawPos, track) {
   if (!stateLoaded || !playTarget || dualActive || (!track && lyricJumping)) return;
   const source = playTarget;
   if (track && (track !== lyricTrack || track.source !== source || $('seek').disabled)) return;
+  lyricClockResync = true;
   const isQQWeb = source === 'qq' && Boolean(caps?.qq?.webPlayer);
   if (source !== 'ne' && !isQQWeb) return;
   const maxDur = currentDuration > 0 ? currentDuration : Number($('seek').max || 0);
@@ -1207,7 +1487,8 @@ function looksLikeShareInput(q) {
 
 async function openSharedLink(link) {
   $('q').value = '';
-  setPlatform(link.platform);
+  updateSearchClear();
+  setPlatform(link.platform, { autoMine: false });
   await openPlaylist(link.id);
 }
 
@@ -1495,9 +1776,13 @@ function qqPlaySuccessText(r, fallback) {
 
 function qqWebControlError(r, fallback) {
   if (!r) return fallback;
-  if (r.code === 'needs-user-gesture') return caps?.chrome
-    ? '首次播放尚未激活，所选歌曲未开始；请在手机重试点选目标，或到电脑专用 QQ 音乐窗口点一次播放'
-    : '首次播放尚未激活，所选歌曲未开始；请先在电脑 QQ 音乐官网点一次播放，激活后再点选';
+  if (r.code === 'needs-user-gesture') {
+    const detail = String(r.error || '').trim();
+    if (detail && !/首次播放尚未激活|浏览器要求先在官网页面手动点一次播放/.test(detail)) return detail;
+    return caps?.chrome
+      ? '首次播放尚未激活，所选歌曲未开始；请在手机重试点选目标，或到电脑专用 QQ 音乐窗口点一次播放'
+      : '首次播放尚未激活，所选歌曲未开始；请先在电脑 QQ 音乐官网点一次播放，激活后再点选';
+  }
   if (r.code === 'login-required') return '请先在电脑专用 QQ 音乐窗口登录，完成后会自动识别';
   if (r.code === 'playback-restricted') return r.error || '当前歌曲受版权或会员限制，无法播放';
   if (r.code === 'preview-only') return r.error || '当前歌曲仅可试听，未开始原曲播放';
@@ -1516,6 +1801,29 @@ function qqWebControlError(r, fallback) {
     return r.error || '另一播放器未能暂停，已取消切换';
   }
   return r.error || fallback;
+}
+
+function showMineData(entry) {
+  const results = $('results');
+  const created = entry.account ? entry.created.map((x) => ({ ...x, account: true })) : entry.created;
+  const subscribed = entry.account ? entry.subscribed.map((x) => ({ ...x, account: true })) : entry.subscribed;
+  if (!created.length && !subscribed.length) {
+    results.innerHTML = `<div class="empty-hint">${entry.isQQ ? '还没有个人歌单，可在电脑 QQ 音乐官网创建或收藏' : '暂无歌单'}</div>`;
+    results.scrollTop = 0;
+    return;
+  }
+  let html = '';
+  const titleCreated = entry.isQQ ? '我创建的歌单' : '创建歌单';
+  const titleSubscribed = entry.isQQ ? '我收藏的歌单' : '收藏歌单';
+  if (created.length) {
+    html += `<div class="sec-title">${titleCreated} · ${created.length}</div>${renderPlaylistCards(created)}`;
+  }
+  if (subscribed.length) {
+    html += `<div class="sec-title">${titleSubscribed} · ${subscribed.length}</div>${renderPlaylistCards(subscribed)}`;
+  }
+  results.innerHTML = html;
+  results.scrollTop = 0;
+  bindCardClicks(results, { account: entry.account });
 }
 
 async function loadMine() {
@@ -1545,53 +1853,63 @@ async function loadMine() {
   results.hidden = false;
   currentDetailAccount = false;
   setToolbarActive('mine');
-  results.innerHTML = '<div class="empty-hint" role="status">正在读取歌单…</div>';
+  const isQQ = platform === 'qq';
+  const cacheKey = isQQ ? 'qq' : 'ne';
+  const requestPlatform = platform;
+  const cached = mineCache[cacheKey];
+  if (cached) {
+    showMineData(cached);
+    if (Date.now() - cached.at < MINE_CACHE_MS) return;
+  } else {
+    results.innerHTML = '<div class="empty-hint" role="status">正在读取歌单…</div>';
+  }
   const request = new AbortController();
   mineRequest = request;
-  const isQQ = platform === 'qq';
   try {
-    const r = await api('/api/mine?platform=' + (isQQ ? 'qq' : 'ne'), { signal: request.signal });
+    const r = await api('/api/mine?platform=' + cacheKey, { signal: request.signal });
     if (request.signal.aborted) return;
     if (!r || !r.ok) {
       if (isQQ) {
         const msg = qqWebControlError(r, '读取个人歌单失败');
-        results.innerHTML = `<div class="empty-hint" role="status">${esc(msg)}</div>`;
         if (r && r.code === 'login-required') {
+          mineCache.qq = null;
+          if (platform === requestPlatform && activeView === 'mine' && detail.hidden) {
+            results.innerHTML = `<div class="empty-hint" role="status">${esc(msg)}</div>`;
+          }
           await tick(true);
-        } else {
+        } else if (!cached) {
+          if (platform === requestPlatform && activeView === 'mine' && detail.hidden) {
+            results.innerHTML = `<div class="empty-hint" role="status">${esc(msg)}</div>`;
+          }
           toast(msg);
         }
         return;
       }
-      setToolbarActive('');
-      results.innerHTML = '';
-      toast(r?.error || '读取歌单失败');
+      if (!cached) {
+        setToolbarActive('');
+        results.innerHTML = '';
+        toast(r?.error || '读取歌单失败');
+      }
       return;
     }
     const created = Array.isArray(r.created) ? r.created : [];
     const subscribed = Array.isArray(r.subscribed) ? r.subscribed : [];
-    const createdAt = (isQQ || caps?.chrome) ? created.map((x) => ({ ...x, account: true })) : created;
-    const subscribedAt = (isQQ || caps?.chrome) ? subscribed.map((x) => ({ ...x, account: true })) : subscribed;
-    if (!created.length && !subscribed.length) {
-      results.innerHTML = `<div class="empty-hint">${isQQ ? '还没有个人歌单，可在电脑 QQ 音乐官网创建或收藏' : '暂无歌单'}</div>`;
-      return;
+    const sig = JSON.stringify([created, subscribed]);
+    const entry = {
+      created, subscribed, isQQ, account: isQQ || Boolean(caps?.chrome),
+      sig, at: Date.now()
+    };
+    mineCache[cacheKey] = entry;
+    if (platform === requestPlatform && activeView === 'mine') {
+      if (!cached || cached.sig !== sig) showMineData(entry);
     }
-    let html = '';
-    const titleCreated = isQQ ? '我创建的歌单' : '创建歌单';
-    const titleSubscribed = isQQ ? '我收藏的歌单' : '收藏歌单';
-    if (created.length) {
-      html += `<div class="sec-title">${titleCreated} · ${created.length}</div>${renderPlaylistCards(createdAt)}`;
-    }
-    if (subscribed.length) {
-      html += `<div class="sec-title">${titleSubscribed} · ${subscribed.length}</div>${renderPlaylistCards(subscribedAt)}`;
-    }
-    results.innerHTML = html;
-    results.scrollTop = 0;
-    bindCardClicks(results, { account: isQQ || caps?.chrome });
   } catch (e) {
     if (request.signal.aborted) return;
+    if (cached) return;
     if (!isQQ) setToolbarActive('');
-    results.innerHTML = e && e.message !== '需要配对' ? `<div class="empty-hint" role="status">读取歌单失败</div>` : '';
+    if (platform === requestPlatform && activeView === 'mine' && detail.hidden) {
+      results.innerHTML = e && e.message !== '需要配对' ? '<div class="empty-hint" role="status">读取歌单失败</div>' : '';
+    }
     if (e && e.message !== '需要配对') toast('读取歌单失败');
   } finally {
     if (mineRequest === request) mineRequest = null;
@@ -1957,9 +2275,7 @@ async function openPlaylist(id, options = {}) {
     const initialStatus = webQq
       ? (qqLoggedOut
         ? '请先在电脑专用 QQ 音乐窗口登录，完成后会自动识别'
-        : (songs.length
-          ? (c.chrome ? '点歌曲或“播放整张”交给电脑 QQ；首次播放由电脑自动点击官网提示' : '点歌曲或“播放整张”交给电脑 QQ；首次播放可能需在电脑点一次')
-          : '歌单里还没有歌曲'))
+        : (songs.length ? '' : '歌单里还没有歌曲'))
       : '';
     const accountTag = account ? '<span class="tag-account">我的歌单</span>' : '';
 
@@ -2024,6 +2340,7 @@ function seekValueAtX(clientX) {
 function previewSeekValue(value) {
   seekEl.value = String(value);
   $('pos').textContent = mmss(value);
+  updateSeekFill();
 }
 function seekTouchIdOf(t) {
   return t && t.identifier != null ? t.identifier : 0;
@@ -2065,6 +2382,7 @@ seekEl.addEventListener('input', () => {
   if (seekEl.disabled || touchSeekActive) return;
   isSeeking = true;
   $('pos').textContent = mmss(seekEl.value);
+  updateSeekFill();
 });
 seekEl.addEventListener('change', () => {
   if (seekEl.disabled || touchSeekActive) return;
@@ -2077,7 +2395,7 @@ seekEl.addEventListener('change', () => {
   });
 });
 
-function openSheet(kind, title, trigger) {
+function openSheet(title, trigger) {
   const sheet = $('sheet');
   if (sheet.hidden) {
     sheetReturnFocus = trigger || document.activeElement;
@@ -2086,16 +2404,9 @@ function openSheet(kind, title, trigger) {
     document.body.style.overflow = 'hidden';
     document.documentElement.style.overflow = 'hidden';
   }
-  sheetMode = kind;
-  $('sheetTitle').textContent = title || (kind === 'more' ? '更多' : '');
-  if (kind === 'more') {
-    $('morePanel').hidden = false;
-    $('guidePanel').hidden = true;
-    $('sheetBody').scrollTop = 0;
-  } else if (kind === 'guide') {
-    $('morePanel').hidden = true;
-    $('guidePanel').hidden = false;
-  }
+  $('sheetTitle').textContent = title || '';
+  $('guidePanel').hidden = false;
+  $('sheetBody').scrollTop = 0;
   $('sheetBackdrop').hidden = false;
   sheet.hidden = false;
   const close = $('sheetClose');
@@ -2107,7 +2418,6 @@ function closeSheet() {
   if (sheet.hidden) return;
   sheet.hidden = true;
   $('sheetBackdrop').hidden = true;
-  sheetMode = '';
   document.body.style.overflow = sheetPrevBodyOverflow;
   document.documentElement.style.overflow = sheetPrevHtmlOverflow;
   sheetPrevBodyOverflow = '';
@@ -2124,14 +2434,14 @@ function openGuideSheet(title, detailsEl, trigger) {
   const panel = $('guidePanel');
   const html = detailsEl.innerHTML.replace(/\sid="[^"]*"/g, '');
   panel.innerHTML = html;
-  openSheet('guide', title, trigger || document.activeElement);
+  openSheet(title, trigger || document.activeElement);
 }
 
 function openErrorDetail(message, trigger) {
   const panel = $('guidePanel');
   const full = String(message || '未能确认播放');
   panel.innerHTML = `<p class="guide-lead">${esc(full)}</p>`;
-  openSheet('guide', '播放失败详情', trigger || document.activeElement);
+  openSheet('播放失败详情', trigger || document.activeElement);
 }
 
 function sheetFocusable(sheet) {
@@ -2150,10 +2460,6 @@ $('tabs').addEventListener('click', e => {
 $('prev').onclick = () => act('prev');
 $('next').onclick = () => act('next');
 $('toggle').onclick = () => act('toggle');
-$('fav').onclick = () => act('favorite');
-$('volDown').onclick = () => act('volumeDown');
-$('volUp').onclick = () => act('volumeUp');
-$('more').onclick = () => openSheet('more', '更多', $('more'));
 $('pauseNe').onclick = () => { void pauseSource('ne'); };
 $('pauseQq').onclick = () => { void pauseSource('qq'); };
 $('mode').onclick = () => act('mode');
@@ -2162,10 +2468,26 @@ $('sheetBackdrop').onclick = closeSheet;
 $('mine').onclick = loadMine;
 $('queue').onclick = loadQueue;
 $('search').onclick = search;
+function updateSearchClear() {
+  const btn = $('searchClear');
+  if (!btn) return;
+  const has = Boolean(($('q').value || '').length);
+  if (btn.hidden === has) btn.hidden = !has;
+}
+$('q').addEventListener('input', updateSearchClear);
+$('q').addEventListener('search', updateSearchClear);
 $('q').addEventListener('keydown', e => { if (e.key === 'Enter') search(); });
+const searchClearBtn = $('searchClear');
+if (searchClearBtn) {
+  searchClearBtn.onclick = () => {
+    $('q').value = '';
+    updateSearchClear();
+    $('q').focus();
+  };
+}
+updateSearchClear();
 $('pairBtn').onclick = pair;
 $('code').addEventListener('keydown', e => { if (e.key === 'Enter') pair(); });
-$('reload').onclick = () => place();
 
 document.addEventListener('keydown', (e) => {
   const sheet = $('sheet');

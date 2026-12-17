@@ -229,6 +229,24 @@ function createFixture() {
     if (tok !== TOKEN) return json(res, { ok: false, error: '需要配对' }, 401);
 
     try {
+      if (p === '/api/lyrics' && req.method === 'GET') {
+        const platform = url.searchParams.get('platform') === 'qq' ? 'qq' : 'ne';
+        const id = url.searchParams.get('id') || '';
+        const d = model[platform];
+        const currentId = platform === 'qq' ? d.mid : d.id;
+        if (!id || id !== currentId) return json(res, { ok: false, code: 'track-changed', error: '歌曲已切换' }, 409);
+        const texts = [
+          '风从窗缝里进来', '灯光落在旧木桌', '远处的海面慢慢亮起', '有人把名字写在纸条上',
+          '雨声停了又继续', '街角的钟走过半圈', '你说今晚不要急着回去', '我把外套搭在椅背',
+          '云层后面还有一点光', '夜车沿着海岸线开远', '站牌下的影子被拉长', '最后一班船还没靠岸',
+          '潮水把脚印带走', '只留下盐的味道', '天快亮的时候风小了一些', '这段路我们慢慢走完'
+        ];
+        return json(res, {
+          ok: true, source: platform, id,
+          kind: 'timed',
+          lines: texts.map((text, i) => ({ time: i * 5 + 1, text }))
+        });
+      }
       if (p === '/api/caps') return json(res, caps());
       if (p === '/api/state') {
         if (state.networkFail) {

@@ -51,6 +51,7 @@ function createFakeWorld(overrides = {}) {
       navigateCalls: [],
       evaluateCalls: [],
       clickCalls: [],
+      activationCalls: [],
       queueSyncs: [],
       backupCalls: 0,
       restoreCalls: 0,
@@ -105,16 +106,13 @@ function createFakeWorld(overrides = {}) {
         this.alive = false;
         return { ok: true };
       },
-      async clickAt(x, y) {
-        this.clickCalls.push({ x, y });
-        this.clickCalls[this.clickCalls.length - 1].userActivatedBefore = Boolean(this.state.userActivated);
-        if (!this.alive) throw new CdpError('browser-disconnected', '连接已断开');
+      applyOfficialPromptClick() {
         if (this.clickOutcome === 'fail') return { ok: false, code: 'click-failed' };
         if (this.clickOutcome === 'no-activate') {
           this.state.flags = { ...(this.state.flags || {}), autoplayBlocked: true };
           this.state.userActivated = false;
           this.state.playing = false;
-          return { ok: true, x, y };
+          return { ok: true, clicked: true, buttonText: '开始播放', x: 123.5, y: 456.5 };
         }
         this.state.userActivated = true;
         this.state.flags = { ...(this.state.flags || {}), autoplayBlocked: false };
@@ -127,11 +125,23 @@ function createFakeWorld(overrides = {}) {
           this.state.duration = wrong.duration;
           this.state.playing = true;
           this.state.position = 0;
-          return { ok: true, x, y };
+          return { ok: true, clicked: true, buttonText: '开始播放', x: 123.5, y: 456.5 };
         }
         this.state.playing = true;
         this.state.position = 0;
-        return { ok: true, x, y };
+        return { ok: true, clicked: true, buttonText: '开始播放', x: 123.5, y: 456.5 };
+      },
+      async activateOfficialPrompt(expression) {
+        if (!String(expression).includes('/* op:official-prompt-click */')) throw new Error('unexpected user gesture expression');
+        this.activationCalls.push({ expression, userActivatedBefore: Boolean(this.state.userActivated) });
+        if (!this.alive) throw new CdpError('browser-disconnected', '连接已断开');
+        return this.applyOfficialPromptClick();
+      },
+      async clickAt(x, y) {
+        this.clickCalls.push({ x, y });
+        this.clickCalls[this.clickCalls.length - 1].userActivatedBefore = Boolean(this.state.userActivated);
+        if (!this.alive) throw new CdpError('browser-disconnected', '连接已断开');
+        return this.applyOfficialPromptClick();
       },
       info() {
         return { pid: 1000 + sessions.length, targetId: this.targetId, browser: 'test', alive: this.isAlive() };
@@ -220,6 +230,14 @@ function createFakeWorld(overrides = {}) {
           if (!this.activationBackup) return { ok: false, code: 'no-backup' };
           this.state = this.activationBackup.state;
           return { ok: true, restored: 'queue' };
+        }
+        if (expression.includes('/* op:dismiss-trial-notice */')) {
+          if (this.state.trialNotice) {
+            this.state.trialNotice = false;
+            this.state.promptObscured = false;
+            return { ok: true, dismissed: 1 };
+          }
+          return { ok: true, dismissed: 0 };
         }
         if (expression.includes('/* op:official-prompt */')) {
           const st = this.state;
@@ -550,12 +568,11 @@ test('QQ 网页适配器：拒绝日常浏览器配置与不安全根目录，�
   assert.equal(resolveBrowserExecutable({ platform: 'win32', env: winEnv, executablePath: 'msedge.exe', exists: () => true }).reason, 'invalid-browser-path');
 });
 
-test('QQ 网页适配器：输入点击仅限 QQ 专用页面的单次官方提示按钮，仍禁止置前与自动播放放行', () => {
+test('QQ 网页适配器：官方提示点击是唯一的 userGesture 入口，只点官网“开始播放”并拒绝置前与其它放行开关', () => {
   const cdpSource = fs.readFileSync(path.join(__dirname, '..', 'server', 'platform', 'qq-web-cdp.js'), 'utf8');
   const adapterSource = fs.readFileSync(path.join(__dirname, '..', 'server', 'platform', 'qq-web.js'), 'utf8');
   const all = cdpSource + '\n' + adapterSource;
   for (const pattern of [
-    /userGesture:\s*true/,
     /Page\.bringToFront/,
     /Target\.activateTarget/,
     /Input\.insertText/,
@@ -566,8 +583,25 @@ test('QQ 网页适配器：输入点击仅限 QQ 专用页面的单次官方提�
   ]) {
     assert.equal(pattern.test(all), false, String(pattern));
   }
-  // 唯一允许的浏览器级输入点击位于 CDP clickAt，且必须显式 allowInputClick 才可用。
   assert.match(cdpSource, /const allowInputClick = options\.allowInputClick === true;/);
+  // 唯一允许 userGesture: true 的位置：CDP 的 activateOfficialPrompt，且必须先显式 allowInputClick。
+  const actStart = cdpSource.indexOf('async function activateOfficialPrompt(');
+  const actEnd = cdpSource.indexOf('async function clickAt(x, y)', actStart);
+  assert.ok(actStart > 0 && actEnd > actStart);
+  const actSource = cdpSource.slice(actStart, actEnd);
+  assert.match(actSource, /allowInputClick/);
+  assert.match(actSource, /Runtime\.evaluate/);
+  assert.match(actSource, /userGesture:\s*true/);
+  assert.equal(/userGesture:\s*true/.test(cdpSource.slice(0, actStart) + cdpSource.slice(actEnd) + adapterSource), false);
+  assert.match(cdpSource, /userGesture:\s*false/);
+  // QQ 适配器只调用这一个受控入口，不再用坐标输入；只有出现官网自动播放提示时才走到它。
+  assert.equal(/session\.clickAt/.test(adapterSource), false);
+  assert.match(adapterSource, /session\.activateOfficialPrompt\(activateOfficialPromptExpression\(origin\)/);
+  assert.match(adapterSource, /\/\* op:official-prompt-click \*\//);
+  // 自动关闭的只能是官网“30秒试听片段”告知弹窗里的取消/关闭按钮，不碰会员或播放键。
+  assert.match(adapterSource, /正在播放30秒歌曲试听片段\|开通会员畅享VIP歌曲/);
+  assert.match(adapterSource, /\^\(取消\|关闭\|知道了\)\$/);
+  // 仍保留的唯一坐标输入入口（网易云复用 CDP clickAt），且只有这一处 dispatchMouseEvent。
   assert.equal((cdpSource.match(/Input\.dispatchMouseEvent/g) || []).length, 1);
   assert.equal((adapterSource.match(/Input\.dispatch/g) || []).length, 0);
   const clickStart = cdpSource.indexOf('async function clickAt(x, y)');
@@ -579,8 +613,6 @@ test('QQ 网页适配器：输入点击仅限 QQ 专用页面的单次官方提�
   assert.match(clickSource, /mousePressed/);
   assert.match(clickSource, /mouseReleased/);
   assert.equal(/Input\.dispatch/.test(cdpSource.slice(0, clickStart) + cdpSource.slice(clickEnd)), false);
-  // 唯一允许 userGesture 出现的位置必须固定为 false。
-  assert.ok(/userGesture:\s*false/.test(adapterSource) || /userGesture:\s*false/.test(cdpSource));
 });
 
 test('QQ 网页适配器：后台读取曲名歌手、连续进度、暂停恢复、指定切歌与同一播放器', async () => {
@@ -1397,7 +1429,7 @@ test('QQ Chrome 首次提示点击：旧曲存在时把目标置首、点击一�
     assert.equal(selected.code, 'needs-user-gesture');
     assert.equal(selected.mid, NEXT_TRACK);
     assert.equal(selected.userActivated, false);
-    assert.equal(session.clickCalls.length, 0);
+    assert.equal(session.activationCalls.length, 0);
     assert.equal(session.backupCalls, 1);
     assert.equal(session.queueSyncs.length, 1);
     assert.equal(session.queueSyncs[0].queue[0].mid, NEXT_TRACK, '激活用队列必须把目标曲放在第一首');
@@ -1413,14 +1445,43 @@ test('QQ Chrome 首次提示点击：旧曲存在时把目标置首、点击一�
     assert.equal(played.officialPromptClick, true);
     assert.equal(played.queueRestored, true);
     assert.ok(played.positionDelta > 0.1);
-    assert.equal(session.clickCalls.length, 1, '一次播放请求只允许点击一次');
-    assert.deepEqual({ x: session.clickCalls[0].x, y: session.clickCalls[0].y }, { x: 123.5, y: 456.5 });
-    assert.equal(session.clickCalls[0].userActivatedBefore, false);
+    assert.equal(session.activationCalls.length, 1, '一次播放请求只允许执行一次官方提示点击');
+    assert.ok(session.activationCalls[0].expression.includes('/* op:official-prompt-click */'));
+    assert.equal(session.activationCalls[0].userActivatedBefore, false);
+    assert.equal(session.clickCalls.length, 0, 'QQ 官方提示点击不再走坐标输入');
     assert.equal(session.queueSyncs.length, 2);
     assert.deepEqual(session.queueSyncs[1].queue.map((x) => x.mid), [WARPATH, NEXT_TRACK], '播放成功后恢复原队列顺序');
     assert.equal(session.queueSyncs[1].target, NEXT_TRACK);
     assert.equal(world.sessions.length, 1);
     assert.equal(adapter.diagnostics().targetId, docBefore);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('QQ Chrome 首次提示点击：先关闭官网试听告知弹窗，再用页面内点击激活官方开始播放', async () => {
+  const { adapter, session } = await officialPromptAdapterWorld({
+    pageState: { trialNotice: true, promptObscured: true }
+  });
+  try {
+    const queue = officialQueue();
+    const selected = await adapter.select(NEXT_TRACK, { queue, officialPromptClick: true });
+    assert.equal(selected.ok, true, JSON.stringify(selected));
+    assert.equal(selected.selected, true);
+    assert.equal(selected.code, 'needs-user-gesture');
+    assert.equal(selected.mid, NEXT_TRACK);
+    assert.equal(session.state.trialNotice, false, '探测官方提示前应关闭试听告知弹窗');
+    assert.ok(session.evaluateCalls.some((call) => call.expression.includes('/* op:dismiss-trial-notice */')));
+    assert.equal(session.activationCalls.length, 0, '选曲阶段只准备队列，不点击开始播放');
+    const played = await adapter.act('play', { officialPromptClick: true, expectedMid: NEXT_TRACK, originalQueue: queue });
+    assert.equal(played.ok, true, JSON.stringify(played));
+    assert.equal(played.playing, true);
+    assert.equal(played.verified, true);
+    assert.equal(played.mid, NEXT_TRACK);
+    assert.equal(played.officialPromptClick, true);
+    assert.equal(session.activationCalls.length, 1);
+    assert.ok(session.activationCalls[0].expression.includes('/* op:official-prompt-click */'));
+    assert.equal(session.clickCalls.length, 0, '不再依赖坐标鼠标点击');
   } finally {
     await adapter.close();
   }
@@ -1471,7 +1532,7 @@ test('QQ Chrome 首次提示点击：当前曲目已是目标时不改写队列�
     assert.equal(played.mid, WARPATH);
     assert.equal(played.officialPromptClick, true);
     assert.equal(played.queueRestored, true);
-    assert.equal(session.clickCalls.length, 1, '只点击官方开始播放按钮一次');
+    assert.equal(session.activationCalls.length, 1, '只点击官方开始播放按钮一次');
     assert.equal(session.queueSyncs.length, 1, '播放确认后恢复原歌单顺序');
     assert.deepEqual(session.queueSyncs[0].queue.map((x) => x.mid), [NEXT_TRACK, WARPATH]);
     assert.equal(session.queueSyncs[0].target, WARPATH);
@@ -1505,7 +1566,7 @@ test('QQ Chrome 首次提示点击：空队列冷启动只播放目标，不依�
     assert.equal(played.verified, true);
     assert.equal(played.queueRestored, true);
     assert.deepEqual(session.queueSyncs[1].queue.map((x) => x.mid), [WARPATH, NEXT_TRACK], '播放后恢复原歌单顺序');
-    assert.equal(session.clickCalls.length, 1);
+    assert.equal(session.activationCalls.length, 1);
   } finally {
     await adapter.close();
   }
@@ -1526,12 +1587,12 @@ test('QQ Chrome 首次提示点击：点击失败恢复原队列且不残留请�
     assert.equal(failed.restored, true);
     assert.equal(failed.mid, WARPATH);
     assert.equal(session.restoreCalls, 1);
-    assert.equal(session.clickCalls.length, 1);
+    assert.equal(session.activationCalls.length, 1);
     assert.equal(session.state.mid, WARPATH, '失败后官网当前曲必须回到旧曲，不留目标待播意图');
     assert.equal(session.state.playing, false);
     assert.equal(session.state.userActivated, false);
     await new Promise((resolve) => setTimeout(resolve, 30));
-    assert.equal(session.clickCalls.length, 1, '失败后不得自动重试');
+    assert.equal(session.activationCalls.length, 1, '失败后不得自动重试');
     assert.equal(world.sessions.length, 1);
 
     // 手机重新点选并成功：仍然只点击一次，不沿用上次失败请求。
@@ -1541,7 +1602,7 @@ test('QQ Chrome 首次提示点击：点击失败恢复原队列且不残留请�
     const retried = await adapter.act('play', { officialPromptClick: true, expectedMid: NEXT_TRACK, originalQueue: queue });
     assert.equal(retried.ok, true, JSON.stringify(retried));
     assert.equal(retried.mid, NEXT_TRACK);
-    assert.equal(session.clickCalls.length, 2);
+    assert.equal(session.activationCalls.length, 2);
   } finally {
     await adapter.close();
   }
@@ -1561,7 +1622,7 @@ test('QQ Chrome 首次提示点击：实际播成别的曲目时立即停止并�
     assert.equal(played.mid, WARPATH);
     assert.equal(session.state.playing, false, '错误曲目必须立即停止');
     assert.equal(session.restoreCalls, 0, '已取得激活后不写回旧队列，避免旧曲再次出声');
-    assert.equal(session.clickCalls.length, 1);
+    assert.equal(session.activationCalls.length, 1);
   } finally {
     await adapter.close();
   }
@@ -1588,7 +1649,7 @@ test('QQ Chrome 首次提示点击：未显式选项或非官方提示上下文�
     assert.equal(blocked.ok, false);
     assert.equal(blocked.selected, false);
     assert.equal(blocked.code, 'needs-user-gesture');
-    assert.equal(session.clickCalls.length, 0);
+    assert.equal(session.activationCalls.length, 0);
     assert.equal(session.queueSyncs.length, 0);
     assert.equal(session.backupCalls, 0);
   } finally {
