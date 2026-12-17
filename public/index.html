@@ -4,8 +4,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#0e0f12">
+<meta name="theme-color" content="#111214">
 <title>音乐遥控</title>
 <link rel="manifest" href="/manifest.json">
 <link rel="stylesheet" href="/style.css">
@@ -19,12 +18,12 @@
   <div class="browse" id="browseCol">
     <header class="top">
       <div class="tabs" id="tabs" role="tablist" aria-label="浏览来源">
-        <button class="tab" data-platform="ne" role="tab" aria-label="浏览网易云" aria-controls="results"><svg viewBox="0 0 48 48" aria-hidden="true"><use href="#brand-ne"/></svg></button>
-        <button class="tab" data-platform="qq" role="tab" aria-label="浏览QQ音乐" aria-controls="results"><svg viewBox="0 0 48 48" aria-hidden="true"><use href="#brand-qq"/></svg></button>
+        <button class="tab" data-platform="ne" role="tab" aria-label="浏览网易云"><svg viewBox="0 0 48 48" aria-hidden="true"><use href="#brand-ne"/></svg></button>
+        <button class="tab" data-platform="qq" role="tab" aria-label="浏览QQ音乐"><svg viewBox="0 0 48 48" aria-hidden="true"><use href="#brand-qq"/></svg></button>
       </div>
       <section class="toolbar">
         <button id="mine" aria-label="我的歌单" title="我的歌单" aria-controls="results" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5" /></svg></button>
-        <button id="queue" aria-label="当前播放列表" title="当前播放列表" aria-controls="results" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 5H3" /> <path d="M11 12H3" /> <path d="M11 19H3" /> <path d="M21 16V5" /> <circle cx="18" cy="16" r="3" /></svg></button>
+        <button id="queue" aria-label="当前播放列表" title="当前播放列表" aria-controls="results"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 5H3" /> <path d="M11 12H3" /> <path d="M11 19H3" /> <path d="M21 16V5" /> <circle cx="18" cy="16" r="3" /></svg></button>
       </section>
     </header>
 
@@ -33,7 +32,7 @@
 
     <section class="searchbox" role="search">
       <div class="search-field">
-        <input id="q" type="search" placeholder="搜歌曲、歌单或链接" aria-label="搜索歌单或粘贴官方分享链接" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search">
+        <input id="q" type="search" placeholder="搜歌曲、歌单或粘贴链接" aria-label="搜索歌单或粘贴官方分享链接" autocomplete="off">
         <button class="search-clear" id="searchClear" type="button" aria-label="清空搜索" title="清空搜索" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18" /> <path d="m6 6 12 12" /></svg></button>
       </div>
       <button id="search" aria-label="搜索"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 21-4.34-4.34" /> <circle cx="11" cy="11" r="8" /></svg></button>
@@ -78,13 +77,13 @@
       </div>
       <div class="transport">
         <button class="big" id="prev" aria-label="上一首" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.971 4.285A2 2 0 0 1 21 6v12a2 2 0 0 1-3.029 1.715l-9.997-5.998a2 2 0 0 1-.003-3.432z" /> <path d="M3 20V4" /></svg></button>
-        <button class="big play" id="toggle" aria-label="播放" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" /></svg><span class="state-glyph" aria-hidden="true">▶</span></button>
+        <button class="big play" id="toggle" aria-label="播放暂停" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" /></svg><span class="state-glyph" aria-hidden="true">▶</span></button>
         <button class="big" id="next" aria-label="下一首" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 4v16" /> <path d="M6.029 4.285A2 2 0 0 0 3 6v12a2 2 0 0 0 3.029 1.715l9.997-5.998a2 2 0 0 0 .003-3.432z" /></svg></button>
         <button class="big mode-btn" id="mode" aria-label="播放模式（不可用）" data-mode="0" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m17 2 4 4-4 4" /> <path d="M3 11v-1a4 4 0 0 1 4-4h14" /> <path d="m7 22-4-4 4-4" /> <path d="M21 13v1a4 4 0 0 1-4 4H3" /></svg><span class="mode-label sr-only" id="modeName">顺序播放</span></button>
       </div>
     </div>
     <div class="dual-warning" id="dualWarning" hidden role="alert">
-      <p class="dual-text">两边同时播放</p>
+      <p class="dual-text">两边同时播放，请立即暂停一边</p>
       <div class="dual-actions">
         <button type="button" id="pauseNe" class="danger-btn" aria-label="暂停网易云音乐">暂停网易云</button>
         <button type="button" id="pauseQq" class="danger-btn" aria-label="暂停 QQ 音乐">暂停 QQ 音乐</button>
@@ -109,9 +108,9 @@
 <div class="pair" id="pair">
   <div class="pairbox">
     <h1>配对码</h1>
-    <input id="code" inputmode="numeric" maxlength="6" placeholder="6 位数字" aria-label="配对码" autocomplete="off" enterkeyhint="go" aria-describedby="pairErr">
+    <input id="code" inputmode="numeric" maxlength="6" placeholder="6 位数字" aria-label="配对码">
     <button id="pairBtn">连接</button>
-    <div class="err" id="pairErr" role="status" aria-live="polite"></div>
+    <div class="err" id="pairErr"></div>
   </div>
 </div>
 <script src="/share-link.js"></script>
