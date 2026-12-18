@@ -408,7 +408,7 @@ test('歌词卡横条：上下拖动可直接展开或收起歌词，歌词换�
   }
 });
 
-test('窄屏长歌词：浏览时选中长句只收窄一次，不在换行与不换行之间来回跳', { timeout: 45000 }, async (t) => {
+test('窄屏长歌词：文字会碰到时间按钮时隐藏时间，不挤压歌词也不闪烁', { timeout: 45000 }, async (t) => {
   if (!findEdgeBinary()) { t.skip('Edge/Chrome unavailable'); return; }
   const fx = await createFixture().start();
   fx.setCaps(lyricCaps);
@@ -437,48 +437,85 @@ test('窄屏长歌词：浏览时选中长句只收窄一次，不在换行与�
       });
       const line = kids[idx];
       const original = line.textContent;
-      line.textContent = '这一句歌词特别长用来测试宽度不够时会不会在换行和不换行之间来回跳动真的很长很长很长';
+      line.textContent = '败将的伤心 永远灭不了记忆';
       browseLyrics();
       const states = [];
+      const frames = [];
       const start = performance.now();
       let lastKey = '';
+      let stopFrames = false;
+      const frameLoop = now => {
+        const sel = scroll.querySelector('.lyrics-line.is-selected');
+        const style = sel ? getComputedStyle(sel) : null;
+        frames.push({
+          t: Math.round(now - start),
+          visible: !jump.hidden,
+          pad: style ? style.paddingLeft : '',
+          h: sel ? Math.round(sel.offsetHeight) : 0
+        });
+        if (!stopFrames) requestAnimationFrame(frameLoop);
+      };
+      requestAnimationFrame(frameLoop);
       const timer = setInterval(() => {
         const sel = scroll.querySelector('.lyrics-line.is-selected');
         const style = sel ? getComputedStyle(sel) : null;
         const key = sel
-          ? [style.paddingLeft, Math.round(sel.offsetHeight), jump.hidden, sel.classList.contains('needs-jump-space'), Math.round(scroll.scrollTop)].join('|')
+          ? [style.paddingLeft, Math.round(sel.offsetHeight), jump.hidden, Math.round(scroll.scrollTop)].join('|')
           : 'none';
         if (key !== lastKey) { states.push({ t: Math.round(performance.now() - start), key }); lastKey = key; }
         if (performance.now() - start > 900) {
           clearInterval(timer);
+          stopFrames = true;
           const range = document.createRange();
           if (sel) range.selectNodeContents(sel);
           const textRect = sel ? range.getBoundingClientRect() : null;
           const lineRect = sel ? sel.getBoundingClientRect() : null;
-          const jumpRect = jump.getBoundingClientRect();
           const info = sel ? {
             states,
+            frames,
             paddingLeft: style.paddingLeft,
             paddingRight: style.paddingRight,
+            height: Math.round(sel.offsetHeight),
+            lineRight: Math.round(lineRect.right),
+            textRight: Math.round(textRect.right),
             centerDelta: Math.abs((textRect.left + textRect.width / 2) - (lineRect.left + lineRect.width / 2)),
-            gapToJump: Math.round(jumpRect.left - textRect.right),
-            jumpHidden: jump.hidden,
-            needsNarrow: sel.classList.contains('needs-jump-space')
+            jumpHidden: jump.hidden
           } : { states };
           line.textContent = original;
-          sel?.classList.remove('needs-jump-space');
           resolve(info);
         }
       }, 25);
     })`);
-    assert.equal(result.jumpHidden, false, JSON.stringify(result));
-    assert.equal(result.needsNarrow, true, JSON.stringify(result));
-    assert.equal(result.paddingLeft, '60px');
-    assert.equal(result.paddingRight, '60px');
-    assert.ok(result.centerDelta <= 1, `收窄后选中行文字仍应居中：${JSON.stringify(result)}`);
-    assert.ok(result.gapToJump >= 2, `选中行文字不应被时间按钮压住：${JSON.stringify(result)}`);
+    assert.equal(result.paddingLeft, '10px');
+    assert.equal(result.paddingRight, '10px');
+    assert.equal(result.height, 44, `长句在窄屏不应被额外挤压换行：${JSON.stringify(result)}`);
+    assert.ok(result.centerDelta <= 1, `选中行文字仍应居中：${JSON.stringify(result)}`);
+    assert.ok(result.textRight > result.lineRight - 70, `测试句应确实伸入时间按钮区域：${JSON.stringify(result)}`);
+    assert.equal(result.jumpHidden, true, `文字放不下时不应显示时间按钮：${JSON.stringify(result)}`);
+    assert.equal(result.frames.some(f => f.visible), false, `时间按钮不应闪现：${JSON.stringify(result.frames)}`);
     const lateChanges = result.states.filter(s => s.t > 500);
     assert.equal(lateChanges.length, 0, `长歌词不应反复换行跳动：${JSON.stringify(result.states)}`);
+
+    // 换回放得下的短句时，时间按钮正常出现。
+    const shortResult = await browser.evalJs(`(() => {
+      const scroll = document.getElementById('lyricsScroll');
+      const jump = document.getElementById('lyricsJump');
+      const sel = scroll.querySelector('.lyrics-line.is-selected');
+      sel.textContent = '风从窗缝里进来';
+      selectCenteredLyric();
+      const range = document.createRange();
+      range.selectNodeContents(sel);
+      const textRect = range.getBoundingClientRect();
+      const lineRect = sel.getBoundingClientRect();
+      return {
+        jumpHidden: jump.hidden,
+        paddingLeft: getComputedStyle(sel).paddingLeft,
+        centerDelta: Math.abs((textRect.left + textRect.width / 2) - (lineRect.left + lineRect.width / 2))
+      };
+    })()`);
+    assert.equal(shortResult.jumpHidden, false, `短句应显示时间按钮：${JSON.stringify(shortResult)}`);
+    assert.equal(shortResult.paddingLeft, '10px');
+    assert.ok(shortResult.centerDelta <= 1, `短句文字应居中：${JSON.stringify(shortResult)}`);
     assert.deepEqual(browser.pageErrors, []);
   } finally {
     if (browser) await browser.close();
