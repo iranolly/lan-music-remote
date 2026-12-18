@@ -40,6 +40,13 @@ cd lan-music-remote
 - 专用 Chrome 配置保存在 `%LOCALAPPDATA%\lan-music-remote\chrome-netease` 与 `chrome-qq`，后续启动复用。退出：在启动窗口输入 `q` 回车或按 Ctrl+C，只关闭本项目专用窗口并保留配置。
 - 重新登录：先退出正在运行的正式服务，再双击 `start-chrome-login.cmd`（或运行 `node server\chrome-login.js`）；完成扫码后在登录入口按 Ctrl+C 关闭本次打开的专用窗口，再重新启动正式服务。
 
+### 安卓 App（可选）
+
+- 安装包由 `android/build.sh` 构建（需要 Android SDK build-tools 34、platform 34、JDK 21，以及环境变量 `ANDROID_HOME`、`JAVA_HOME`、`STORE_PASS`）；本机交付包放在 `release/`。
+- 首次打开填写电脑启动窗口显示的地址；连接成功后进入“历史连接”，可点“连接”快速重连、“填入”改用该地址或“移除”。
+- App 会记住每份连接的配对码，令牌失效时自动用记住的配对码完成配对；电脑端配对码更换后旧设备令牌失效，App 会提示“配对码已变化”并要求输入新配对码。
+- 检测到手机网络环境变化（切换 Wi-Fi、移动网络或断网）会回到首页并预填原地址，确认后再连接。连接时先检查电脑服务，连不上、地址错误或服务异常都会显示简短提示，不再出现黑屏。
+
 换网络后地址可能变化：可在项目根目录创建 `server-config.json`，例如 `{ "host": "<电脑局域网 IPv4>" }`，或设置环境变量 `BIND_HOST` 指定监听地址。实际地址与配对码以启动窗口显示为准；配对码保存在本机 `.pair-code`，不会提交到仓库。
 
 ## 测试与打包

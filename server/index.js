@@ -143,16 +143,26 @@ function createServer(options = {}) {
     }
   }
   const PAIR_CODE = loadCode();
+  // 配对码更换后，旧设备令牌全部失效，需要重新输入新配对码。
+  const pairCodeTag = crypto.createHash('sha256').update(PAIR_CODE).digest('hex').slice(0, 16);
   const tokenFile = path.join(root, '.tokens.json');
   const tokens = new Set();
+  let savedCodeTag = null;
+  let hadTokenFile = false;
   try {
-    (JSON.parse(fs.readFileSync(tokenFile, 'utf8')).tokens || []).forEach((t) => tokens.add(t));
+    const parsed = JSON.parse(fs.readFileSync(tokenFile, 'utf8'));
+    hadTokenFile = true;
+    if (!parsed.pairCodeTag || parsed.pairCodeTag === pairCodeTag) {
+      (parsed.tokens || []).forEach((t) => tokens.add(t));
+      savedCodeTag = parsed.pairCodeTag || null;
+    }
   } catch (_) {}
   function saveTokens() {
     try {
-      fs.writeFileSync(tokenFile, JSON.stringify({ tokens: [...tokens] }));
+      fs.writeFileSync(tokenFile, JSON.stringify({ tokens: [...tokens], pairCodeTag }));
     } catch (_) {}
   }
+  if (hadTokenFile && savedCodeTag !== pairCodeTag) saveTokens();
 
   // 配对码尝试限速：同一来源 10 分钟内最多 10 次失败。
   const pairFails = new Map();

@@ -22,7 +22,7 @@ OUT="build"
 rm -rf "$OUT"; mkdir -p "$OUT/res" "$OUT/classes" "$OUT/dex"
 "$BT/aapt2.exe" compile --dir res -o "$(W "$OUT/res/compiled.zip")"
 "$BT/aapt2.exe" link -o "$(W "$OUT/app-unsigned.apk")" -I "$(W "$ANDROID_JAR")" --manifest "$(W AndroidManifest.xml)" "$(W "$OUT/res/compiled.zip")"
-"$JAVA_HOME/bin/javac.exe" -source 8 -target 8 -bootclasspath "$(W "$ANDROID_JAR")" -d "$(W "$OUT/classes")" $(find java -name '*.java' | while read f; do W "$f"; done)
+"$JAVA_HOME/bin/javac.exe" -source 8 -target 8 -parameters -bootclasspath "$(W "$ANDROID_JAR")" -d "$(W "$OUT/classes")" $(find java -name '*.java' | while read f; do W "$f"; done)
 CLASSES=$(find "$OUT/classes" -name '*.class' | while read f; do W "$f"; done)
 "$BT/d8.bat" --min-api 24 --lib "$(W "$ANDROID_JAR")" --output "$(W "$OUT/dex")" $CLASSES
 cp "$OUT/app-unsigned.apk" "$OUT/app-with-dex.apk"
