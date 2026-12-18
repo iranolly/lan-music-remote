@@ -370,8 +370,9 @@ button:active:not(:disabled):not(.lyrics-jump):not(.dock-handle):not(.mode-btn) 
 }
 .lyrics-scroll[data-kind="plain"] .lyrics-line { color: var(--fg); padding-block: 10px; }
 .lyrics-scroll[data-kind="timed"] .lyrics-line { scroll-snap-align: center; }
-/* 只有浏览歌词出现“跳到这句”按钮时才给选中的那一行左右对称留出按钮位置：文字保持居中，其它行不动。 */
-.lyrics-view:has(.lyrics-jump:not([hidden])) .lyrics-scroll[data-kind="timed"] .lyrics-line.is-selected { padding-inline: 62px; }
+/* 浏览歌词时只有会碰到“跳到这句”按钮的选中行才左右对称收窄，文字保持居中；
+   其它行不改变宽度，也不随按钮显隐反复切换，避免窄屏来回换行跳动。 */
+.lyrics-line.needs-jump-space { padding-inline: 60px; }
 .lyrics-line[aria-current="true"] { color: var(--accent); font-weight: 700; }
 /* 居中排版：两侧各留一个 3px 装饰位，文字保持真正居中；当前句在文字左侧亮起绿色竖条。 */
 .lyrics-line::before,

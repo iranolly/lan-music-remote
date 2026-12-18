@@ -127,7 +127,8 @@ test('歌词展开布局：大块歌词区、滚动查看时按钮不重叠、�
     assert.equal(browsing.handle.visibility, 'visible');
     assert.ok(browsing.handle.w >= 44 && browsing.handle.h >= 44);
     assert.ok(browsing.selected.length > 0);
-    assert.deepEqual(browsing.selectedPadding, { left: '62px', right: '62px' }, '选中行应左右对称留出按钮位置');
+    assert.equal(browsing.selectedPadding.left, browsing.selectedPadding.right, '选中行左右内边距应对称');
+    assert.equal(browsing.selectedPadding.left, '10px', '短句选中行不应无谓收窄换行');
     assert.ok(browsing.selectedCenterDelta <= 1, `选中行文字应保持居中：${browsing.selectedCenterDelta}`);
     assert.equal(browsing.otherPaddingEnd, '10px', '其它歌词行的位置和宽度不应被按钮改变');
     assert.ok(browsing.jumpText.includes(browsing.expectedTime), `播放这句按钮应带时间：${JSON.stringify(browsing)}`);
@@ -400,6 +401,84 @@ test('歌词卡横条：上下拖动可直接展开或收起歌词，歌词换�
     await browser.waitFor("!document.getElementById('lyricsPanel').hidden && document.getElementById('lyricsHandle').getAttribute('aria-expanded') === 'true'");
     await browser.evalJs("document.getElementById('lyricsHandle').click()");
     await browser.waitFor("document.getElementById('lyricsPanel').hidden && document.getElementById('lyricsHandle').getAttribute('aria-expanded') === 'false'");
+    assert.deepEqual(browser.pageErrors, []);
+  } finally {
+    if (browser) await browser.close();
+    await fx.close();
+  }
+});
+
+test('窄屏长歌词：浏览时选中长句只收窄一次，不在换行与不换行之间来回跳', { timeout: 45000 }, async (t) => {
+  if (!findEdgeBinary()) { t.skip('Edge/Chrome unavailable'); return; }
+  const fx = await createFixture().start();
+  fx.setCaps(lyricCaps);
+  let browser = null;
+  try {
+    browser = await launchEdgeCdp(fx.url, { touch: true });
+    await browser.waitFor("!document.getElementById('pair').hidden");
+    await browser.evalJs(`(() => { document.getElementById('code').value = '${PAIR_CODE}'; document.getElementById('pairBtn').click(); })()`);
+    await browser.waitFor("document.getElementById('pair').hidden && document.getElementById('song').textContent === '海风信号（模拟曲目）'");
+    await browser.setViewport(320, 568, true);
+    await sleep(120);
+    await browser.evalJs("document.getElementById('lyricsHandle').click()");
+    await browser.waitFor("document.getElementById('lyricsScroll').children.length === 16 && !document.getElementById('playerDock').classList.contains('snapping')");
+    await sleep(250);
+    await browser.evalJs('tick(true)');
+    await sleep(120);
+    const result = await browser.evalJs(`new Promise(resolve => {
+      const scroll = document.getElementById('lyricsScroll');
+      const jump = document.getElementById('lyricsJump');
+      const kids = [...scroll.children];
+      const center = scroll.scrollTop + scroll.clientHeight / 2;
+      let idx = 0, best = Infinity;
+      kids.forEach((el, i) => {
+        const d = Math.abs(el.offsetTop + el.offsetHeight / 2 - center);
+        if (d < best) { best = d; idx = i; }
+      });
+      const line = kids[idx];
+      const original = line.textContent;
+      line.textContent = '这一句歌词特别长用来测试宽度不够时会不会在换行和不换行之间来回跳动真的很长很长很长';
+      browseLyrics();
+      const states = [];
+      const start = performance.now();
+      let lastKey = '';
+      const timer = setInterval(() => {
+        const sel = scroll.querySelector('.lyrics-line.is-selected');
+        const style = sel ? getComputedStyle(sel) : null;
+        const key = sel
+          ? [style.paddingLeft, Math.round(sel.offsetHeight), jump.hidden, sel.classList.contains('needs-jump-space'), Math.round(scroll.scrollTop)].join('|')
+          : 'none';
+        if (key !== lastKey) { states.push({ t: Math.round(performance.now() - start), key }); lastKey = key; }
+        if (performance.now() - start > 900) {
+          clearInterval(timer);
+          const range = document.createRange();
+          if (sel) range.selectNodeContents(sel);
+          const textRect = sel ? range.getBoundingClientRect() : null;
+          const lineRect = sel ? sel.getBoundingClientRect() : null;
+          const jumpRect = jump.getBoundingClientRect();
+          const info = sel ? {
+            states,
+            paddingLeft: style.paddingLeft,
+            paddingRight: style.paddingRight,
+            centerDelta: Math.abs((textRect.left + textRect.width / 2) - (lineRect.left + lineRect.width / 2)),
+            gapToJump: Math.round(jumpRect.left - textRect.right),
+            jumpHidden: jump.hidden,
+            needsNarrow: sel.classList.contains('needs-jump-space')
+          } : { states };
+          line.textContent = original;
+          sel?.classList.remove('needs-jump-space');
+          resolve(info);
+        }
+      }, 25);
+    })`);
+    assert.equal(result.jumpHidden, false, JSON.stringify(result));
+    assert.equal(result.needsNarrow, true, JSON.stringify(result));
+    assert.equal(result.paddingLeft, '60px');
+    assert.equal(result.paddingRight, '60px');
+    assert.ok(result.centerDelta <= 1, `收窄后选中行文字仍应居中：${JSON.stringify(result)}`);
+    assert.ok(result.gapToJump >= 2, `选中行文字不应被时间按钮压住：${JSON.stringify(result)}`);
+    const lateChanges = result.states.filter(s => s.t > 500);
+    assert.equal(lateChanges.length, 0, `长歌词不应反复换行跳动：${JSON.stringify(result.states)}`);
     assert.deepEqual(browser.pageErrors, []);
   } finally {
     if (browser) await browser.close();

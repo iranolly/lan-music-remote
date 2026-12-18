@@ -874,16 +874,28 @@ function selectCenteredLyric() {
     const delta = Math.abs(line.offsetTop + line.offsetHeight / 2 - center);
     if (delta < distance) { selected = index; distance = delta; }
   });
-  lyricScroll.querySelector('.is-selected')?.classList.remove('is-selected');
-  lyricScroll.children[selected]?.classList.add('is-selected');
+  const prev = lyricScroll.querySelector('.lyrics-line.is-selected');
+  const next = lyricScroll.children[selected] || null;
+  if (prev && prev !== next) prev.classList.remove('is-selected', 'needs-jump-space');
+  if (next) next.classList.add('is-selected');
   const jump = $('lyricsJump');
   const line = lyricLines[selected];
+  const showJump = Boolean(line && lyricCanSeek && line.time < currentDuration);
   jump.dataset.index = String(selected);
-  jump.hidden = !line || !lyricCanSeek || line.time >= currentDuration;
+  jump.hidden = !showJump;
   jump.setAttribute('aria-disabled', String(lyricJumping));
   const timeText = line ? mmss(line.time) : '';
   if ($('lyricsJumpTime').textContent !== timeText) $('lyricsJumpTime').textContent = timeText;
   if (line) jump.setAttribute('aria-label', `跳到 ${mmss(line.time)}：${line.text}`);
+  if (!next) return;
+  if (!showJump) { next.classList.remove('needs-jump-space'); return; }
+  // 已经收窄过的选中行保持现状，避免滚动回调里反复测量/还原导致换行抖动。
+  if (next.classList.contains('needs-jump-space')) return;
+  const range = document.createRange();
+  range.selectNodeContents(next);
+  const textRect = range.getBoundingClientRect();
+  const jumpRect = jump.getBoundingClientRect();
+  if (textRect.right > jumpRect.left - 6) next.classList.add('needs-jump-space');
 }
 
 function browseLyrics() {
@@ -907,7 +919,8 @@ function followLyrics() {
   }
   lyricBrowsing = false;
   $('lyricsJump').hidden = true;
-  lyricScroll.querySelector('.is-selected')?.classList.remove('is-selected');
+  const selectedLine = lyricScroll.querySelector('.is-selected');
+  selectedLine?.classList.remove('is-selected', 'needs-jump-space');
   updateCurrentLyric({ smooth: true, force: true });
 }
 
