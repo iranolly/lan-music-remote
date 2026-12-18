@@ -360,17 +360,22 @@ button:active:not(:disabled):not(.lyrics-jump):not(.dock-handle):not(.mode-btn) 
 }
 .lyrics-scroll[data-kind="timed"].is-smooth { scroll-snap-type: none; }
 .lyrics-line {
-  position: relative; display: grid; align-items: center; min-height: 44px; padding: 4px 10px; margin: 0;
-  border-radius: 10px; color: var(--dim); overflow-wrap: anywhere; font-size: 14.5px; line-height: 1.4;
+  position: relative; display: flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 44px; padding: 4px 10px; margin: 0;
+  border-radius: 10px; color: var(--dim); text-align: center; overflow-wrap: anywhere; font-size: 14.5px; line-height: 1.4;
   transition: color .16s ease, background-color .16s ease, box-shadow .16s ease;
 }
 .lyrics-scroll[data-kind="plain"] .lyrics-line { color: var(--fg); padding-block: 10px; }
-.lyrics-scroll[data-kind="timed"] .lyrics-line { scroll-snap-align: center; padding-inline-end: 62px; }
+.lyrics-scroll[data-kind="timed"] .lyrics-line { scroll-snap-align: center; }
+/* 只有浏览歌词出现“跳到这句”按钮时才在右侧留出它的位置，跟唱时歌词行用满整宽。 */
+.lyrics-view:has(.lyrics-jump:not([hidden])) .lyrics-scroll[data-kind="timed"] .lyrics-line { padding-inline-end: 62px; }
 .lyrics-line[aria-current="true"] { color: var(--accent); font-weight: 700; }
-.lyrics-line[aria-current="true"]::before {
-  content: ""; position: absolute; left: 0; top: 50%; width: 3px; height: 16px; margin-top: -8px;
-  border-radius: 99px; background: var(--accent); opacity: .9;
+/* 居中排版：两侧各留一个 3px 装饰位，文字保持真正居中；当前句在文字左侧亮起绿色竖条。 */
+.lyrics-line::before,
+.lyrics-line::after {
+  content: ""; flex: none; width: 3px; height: 16px; border-radius: 99px; background: transparent;
 }
+.lyrics-line[aria-current="true"]::before { background: var(--accent); opacity: .9; }
 .lyrics-line.is-selected { background: rgba(255, 255, 255, .045); color: var(--fg); font-weight: 700; }
 .lyrics-line.is-selected[aria-current="true"] { color: var(--accent); }
 .lyrics-jump {
@@ -606,7 +611,7 @@ button:active:not(:disabled):not(.lyrics-jump):not(.dock-handle):not(.mode-btn) 
   .dock-sub { height: 18px; gap: 7px; }
   .dock .artist { font-size: 13.5px; line-height: 18px; height: 18px; }
 
-  .lyrics-line { font-size: 15px; padding-inline-start: 12px; }
+  .lyrics-line { font-size: 15px; padding-inline: 12px; }
   .lyrics-head p { font-size: 12px; }
   .dock-controls { height: auto; flex: 0 0 auto; }
   .progress { margin-top: 8px; font-size: 12px; }

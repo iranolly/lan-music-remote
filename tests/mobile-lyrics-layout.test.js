@@ -49,12 +49,23 @@ test('歌词展开布局：大块歌词区、滚动查看时按钮不重叠、�
       const dock = document.getElementById('playerDock').getBoundingClientRect();
       const scroll = document.getElementById('lyricsScroll').getBoundingClientRect();
       const handle = document.getElementById('lyricsHandle');
+      const line = document.querySelector('.lyrics-line');
+      const range = document.createRange();
+      range.selectNodeContents(line);
+      const lineRect = line.getBoundingClientRect();
+      const textRect = range.getBoundingClientRect();
+      const currentLine = document.querySelector('.lyrics-line[aria-current="true"]');
       return {
         dock: { top: dock.top, bottom: dock.bottom, height: dock.height },
         scroll: { top: scroll.top, height: scroll.height },
         ariaExpanded: handle.getAttribute('aria-expanded'),
         ariaLabel: handle.getAttribute('aria-label'),
-        current: document.querySelector('.lyrics-line[aria-current="true"]')?.textContent || '',
+        current: currentLine?.textContent || '',
+        linePaddingEnd: getComputedStyle(line).paddingInlineEnd,
+        lineTextAlign: getComputedStyle(line).textAlign,
+        centerDelta: Math.abs((textRect.left + textRect.width / 2) - (lineRect.left + lineRect.width / 2)),
+        currentBar: currentLine ? getComputedStyle(currentLine, '::before').backgroundColor : '',
+        currentColor: currentLine ? getComputedStyle(currentLine).color : '',
         overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
         controlsInView: ['prev', 'toggle', 'next', 'seek'].every(id => {
           const r = document.getElementById(id).getBoundingClientRect();
@@ -69,6 +80,10 @@ test('歌词展开布局：大块歌词区、滚动查看时按钮不重叠、�
     assert.equal(open.overflowX, 0);
     assert.equal(open.controlsInView, true);
     assert.equal(open.current, '远处的海面慢慢亮起');
+    assert.equal(open.linePaddingEnd, '10px', '跳转按钮隐藏时歌词行不应预留右侧空间');
+    assert.equal(open.lineTextAlign, 'center');
+    assert.ok(open.centerDelta <= 1, `歌词文字应水平居中：${open.centerDelta}`);
+    assert.equal(open.currentBar, open.currentColor, '当前句绿色竖条应贴在居中文字左侧');
 
     // 触摸拖动进入浏览：选中句出现高亮、播放图标+时间按钮；顶部横条保持可见，不与按钮重叠。
     const point = await browser.evalJs("(() => { const r = document.getElementById('lyricsScroll').getBoundingClientRect(); return { x: r.x + 40, y: r.y + r.height - 30 }; })()");
@@ -93,6 +108,7 @@ test('歌词展开布局：大块歌词区、滚动查看时按钮不重叠、�
         followExists: Boolean(document.getElementById('lyricsFollow')),
         handle: { w: handleRect.width, h: handleRect.height, hidden: handle.hidden, visibility: getComputedStyle(handle).visibility },
         selected: sel ? sel.textContent : '',
+        linePaddingEnd: getComputedStyle(document.querySelector('.lyrics-line')).paddingInlineEnd,
         overlap
       };
     })()`);
@@ -103,6 +119,7 @@ test('歌词展开布局：大块歌词区、滚动查看时按钮不重叠、�
     assert.equal(browsing.handle.visibility, 'visible');
     assert.ok(browsing.handle.w >= 44 && browsing.handle.h >= 44);
     assert.ok(browsing.selected.length > 0);
+    assert.equal(browsing.linePaddingEnd, '62px', '出现跳转按钮时歌词行应预留按钮位置');
     assert.ok(browsing.jumpText.includes(browsing.expectedTime), `播放这句按钮应带时间：${JSON.stringify(browsing)}`);
 
     // 点播放图标+时间：跳转成功后回到当前句，顶部横条仍然可见。
