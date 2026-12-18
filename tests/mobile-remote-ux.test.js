@@ -586,6 +586,20 @@ test('搜索与队列：最后搜索获胜、慢搜索不覆盖浏览、队列�
     await setViewport(browser, 320, 568, true);
     await browser.evalJs('window.scrollTo(0,0)');
 
+    // 搜索框聚焦光圈整体可见，不被吸顶首行背景压住顶部。
+    const searchRing = await browser.evalJs(`(() => {
+      const q = document.getElementById('q');
+      q.focus();
+      const cs = getComputedStyle(q);
+      const ring = (cs.outlineStyle === 'none' ? 0 : parseFloat(cs.outlineWidth)) + (parseFloat(cs.outlineOffset) || 0);
+      const top = document.querySelector('.top').getBoundingClientRect();
+      const r = q.getBoundingClientRect();
+      q.blur();
+      return { gap: r.top - top.bottom, ring };
+    })()`);
+    assert.ok(searchRing.ring >= 4, `搜索框应有聚焦光圈：${JSON.stringify(searchRing)}`);
+    assert.ok(searchRing.gap >= searchRing.ring + 1, `搜索框聚焦光圈顶部不应被吸顶栏遮挡：${JSON.stringify(searchRing)}`);
+
     // 搜索竞态：1.4 秒慢查询后发 60 毫秒快查询，最终只显示快查询结果且输入一致。
     fixture.setSearchHandler(async (q) => {
       if (q === '慢查询') {

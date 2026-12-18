@@ -52,13 +52,16 @@ button:active:not(:disabled):not(.lyrics-jump):not(.dock-handle):not(.mode-btn) 
   padding-bottom: var(--dock-clear);
 }
 .top { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; min-width: 0; }
-/* 手机向下滚动查看歌单、队列或详情时，顶部来源切换和两个入口按钮一直留在屏幕上方。 */
+/* 手机向下滚动查看歌单、队列或详情时，顶部来源切换和两个入口按钮一直留在屏幕上方。
+   底边只留 4px，下方再用 .searchbox 的 6px 外边距凑出原来的 10px 间距，
+   避免吸顶栏背景压住搜索框聚焦光圈的顶部。 */
 @media (max-width: 899px) {
   #app { padding-top: 0; }
   .top {
     position: sticky; top: env(safe-area-inset-top, 0px); z-index: 30;
-    margin: 0 -16px; padding: 12px 16px 10px; background: var(--bg);
+    margin: 0 -16px; padding: 12px 16px 4px; background: var(--bg);
   }
+  .searchbox { margin-top: 6px; }
 }
 /* 横屏矮窗（如 568×320）展开歌词后，吸顶首行会把可视区域占满并盖住末行，此时随页面滚走。 */
 @media (max-width: 899px) and (max-height: 480px) {
@@ -367,8 +370,8 @@ button:active:not(:disabled):not(.lyrics-jump):not(.dock-handle):not(.mode-btn) 
 }
 .lyrics-scroll[data-kind="plain"] .lyrics-line { color: var(--fg); padding-block: 10px; }
 .lyrics-scroll[data-kind="timed"] .lyrics-line { scroll-snap-align: center; }
-/* 只有浏览歌词出现“跳到这句”按钮时才在右侧留出它的位置，跟唱时歌词行用满整宽。 */
-.lyrics-view:has(.lyrics-jump:not([hidden])) .lyrics-scroll[data-kind="timed"] .lyrics-line { padding-inline-end: 62px; }
+/* 只有浏览歌词出现“跳到这句”按钮时才给选中的那一行左右对称留出按钮位置：文字保持居中，其它行不动。 */
+.lyrics-view:has(.lyrics-jump:not([hidden])) .lyrics-scroll[data-kind="timed"] .lyrics-line.is-selected { padding-inline: 62px; }
 .lyrics-line[aria-current="true"] { color: var(--accent); font-weight: 700; }
 /* 居中排版：两侧各留一个 3px 装饰位，文字保持真正居中；当前句在文字左侧亮起绿色竖条。 */
 .lyrics-line::before,

@@ -98,6 +98,12 @@ test('歌词展开布局：大块歌词区、滚动查看时按钮不重叠、�
       const handle = document.getElementById('lyricsHandle');
       const handleRect = handle.getBoundingClientRect();
       const sel = document.querySelector('.lyrics-line.is-selected');
+      const selStyle = sel ? getComputedStyle(sel) : null;
+      const other = [...document.querySelectorAll('.lyrics-line')].find(el => el !== sel);
+      const selRange = document.createRange();
+      if (sel) selRange.selectNodeContents(sel);
+      const selRect = sel ? sel.getBoundingClientRect() : null;
+      const selTextRect = sel ? selRange.getBoundingClientRect() : null;
       const index = Number(document.getElementById('lyricsJump').dataset.index);
       const lines = [...lyricLines];
       const overlap = !(jump.right <= handleRect.left || jump.left >= handleRect.right || jump.bottom <= handleRect.top || jump.top >= handleRect.bottom);
@@ -108,7 +114,9 @@ test('歌词展开布局：大块歌词区、滚动查看时按钮不重叠、�
         followExists: Boolean(document.getElementById('lyricsFollow')),
         handle: { w: handleRect.width, h: handleRect.height, hidden: handle.hidden, visibility: getComputedStyle(handle).visibility },
         selected: sel ? sel.textContent : '',
-        linePaddingEnd: getComputedStyle(document.querySelector('.lyrics-line')).paddingInlineEnd,
+        selectedPadding: selStyle ? { left: selStyle.paddingLeft, right: selStyle.paddingRight } : null,
+        selectedCenterDelta: sel ? Math.abs((selTextRect.left + selTextRect.width / 2) - (selRect.left + selRect.width / 2)) : null,
+        otherPaddingEnd: other ? getComputedStyle(other).paddingInlineEnd : '',
         overlap
       };
     })()`);
@@ -119,7 +127,9 @@ test('歌词展开布局：大块歌词区、滚动查看时按钮不重叠、�
     assert.equal(browsing.handle.visibility, 'visible');
     assert.ok(browsing.handle.w >= 44 && browsing.handle.h >= 44);
     assert.ok(browsing.selected.length > 0);
-    assert.equal(browsing.linePaddingEnd, '62px', '出现跳转按钮时歌词行应预留按钮位置');
+    assert.deepEqual(browsing.selectedPadding, { left: '62px', right: '62px' }, '选中行应左右对称留出按钮位置');
+    assert.ok(browsing.selectedCenterDelta <= 1, `选中行文字应保持居中：${browsing.selectedCenterDelta}`);
+    assert.equal(browsing.otherPaddingEnd, '10px', '其它歌词行的位置和宽度不应被按钮改变');
     assert.ok(browsing.jumpText.includes(browsing.expectedTime), `播放这句按钮应带时间：${JSON.stringify(browsing)}`);
 
     // 点播放图标+时间：跳转成功后回到当前句，顶部横条仍然可见。
