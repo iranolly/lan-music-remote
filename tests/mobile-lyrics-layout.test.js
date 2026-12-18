@@ -85,7 +85,7 @@ test('歌词展开布局：大块歌词区、滚动查看时按钮不重叠、�
     assert.ok(open.centerDelta <= 1, `歌词文字应水平居中：${open.centerDelta}`);
     assert.equal(open.currentBar, open.currentColor, '当前句绿色竖条应贴在居中文字左侧');
 
-    // 触摸拖动进入浏览：选中句出现高亮、播放图标+时间按钮；顶部横条保持可见，不与按钮重叠。
+    // 触摸拖动进入浏览：选中句出现高亮胶囊，右侧放得下时显示时间提示；顶部横条保持可见，不与提示重叠。
     const point = await browser.evalJs("(() => { const r = document.getElementById('lyricsScroll').getBoundingClientRect(); return { x: r.x + 40, y: r.y + r.height - 30 }; })()");
     await browser.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: point.x, y: point.y }] });
     for (const dy of [20, 45, 70, 90]) {
@@ -109,11 +109,16 @@ test('歌词展开布局：大块歌词区、滚动查看时按钮不重叠、�
       const overlap = !(jump.right <= handleRect.left || jump.left >= handleRect.right || jump.bottom <= handleRect.top || jump.top >= handleRect.bottom);
       return {
         jump: { w: jump.width, h: jump.height },
+        jumpTag: document.getElementById('lyricsJump').tagName,
+        jumpPointerEvents: getComputedStyle(document.getElementById('lyricsJump')).pointerEvents,
         jumpText: document.getElementById('lyricsJump').textContent,
         expectedTime: mmss(lines[index].time),
         followExists: Boolean(document.getElementById('lyricsFollow')),
         handle: { w: handleRect.width, h: handleRect.height, hidden: handle.hidden, visibility: getComputedStyle(handle).visibility },
         selected: sel ? sel.textContent : '',
+        selectedRole: sel ? sel.getAttribute('role') : '',
+        selectedJumpable: sel ? sel.classList.contains('is-jumpable') : false,
+        selectedLabel: sel ? sel.getAttribute('aria-label') : '',
         selectedPadding: selStyle ? { left: selStyle.paddingLeft, right: selStyle.paddingRight } : null,
         selectedCenterDelta: sel ? Math.abs((selTextRect.left + selTextRect.width / 2) - (selRect.left + selRect.width / 2)) : null,
         otherPaddingEnd: other ? getComputedStyle(other).paddingInlineEnd : '',
@@ -121,21 +126,29 @@ test('歌词展开布局：大块歌词区、滚动查看时按钮不重叠、�
       };
     })()`);
     assert.equal(browsing.followExists, false);
-    assert.equal(browsing.overlap, false, `跳到按钮与歌词横条重叠：${JSON.stringify(browsing)}`);
+    assert.equal(browsing.overlap, false, `时间提示与歌词横条重叠：${JSON.stringify(browsing)}`);
     assert.ok(browsing.jump.h >= 44 && browsing.jump.w >= 44);
+    assert.equal(browsing.jumpTag, 'SPAN');
+    assert.equal(browsing.jumpPointerEvents, 'none', '右侧时间只是提示，不单独承担点击');
     assert.equal(browsing.handle.hidden, false);
     assert.equal(browsing.handle.visibility, 'visible');
     assert.ok(browsing.handle.w >= 44 && browsing.handle.h >= 44);
     assert.ok(browsing.selected.length > 0);
+    assert.equal(browsing.selectedRole, 'button');
+    assert.equal(browsing.selectedJumpable, true);
+    assert.ok(browsing.selectedLabel.includes('跳到') && browsing.selectedLabel.includes(browsing.expectedTime), `选中歌词胶囊应带跳转说明：${JSON.stringify(browsing)}`);
     assert.equal(browsing.selectedPadding.left, browsing.selectedPadding.right, '选中行左右内边距应对称');
     assert.equal(browsing.selectedPadding.left, '10px', '短句选中行不应无谓收窄换行');
     assert.ok(browsing.selectedCenterDelta <= 1, `选中行文字应保持居中：${browsing.selectedCenterDelta}`);
     assert.equal(browsing.otherPaddingEnd, '10px', '其它歌词行的位置和宽度不应被按钮改变');
-    assert.ok(browsing.jumpText.includes(browsing.expectedTime), `播放这句按钮应带时间：${JSON.stringify(browsing)}`);
+    assert.ok(browsing.jumpText.includes(browsing.expectedTime), `右侧时间提示应带时间：${JSON.stringify(browsing)}`);
 
-    // 点播放图标+时间：跳转成功后回到当前句，顶部横条仍然可见。
+    // 点选中的歌词胶囊跳转；右侧时间提示本身不再单独响应点击。
     const beforeSeeks = fx.calls.filter(c => c.path === '/api/seek').length;
     await browser.evalJs("document.getElementById('lyricsJump').click()");
+    await sleep(80);
+    assert.equal(fx.calls.filter(c => c.path === '/api/seek').length, beforeSeeks, '点击时间提示不应单独触发跳转');
+    await browser.evalJs("document.querySelector('.lyrics-line.is-selected').click()");
     await browser.waitFor("document.getElementById('lyricsStatus').textContent.startsWith('已跳到') && document.getElementById('lyricsJump').hidden");
     assert.equal(fx.calls.filter(c => c.path === '/api/seek').length, beforeSeeks + 1);
     assert.equal(await browser.evalJs("getComputedStyle(document.getElementById('lyricsHandle')).visibility === 'visible' && document.getElementById('lyricsHandle').getAttribute('aria-expanded') === 'true'"), true);
@@ -479,7 +492,10 @@ test('窄屏长歌词：文字会碰到时间按钮时隐藏时间，不挤压�
             lineRight: Math.round(lineRect.right),
             textRight: Math.round(textRect.right),
             centerDelta: Math.abs((textRect.left + textRect.width / 2) - (lineRect.left + lineRect.width / 2)),
-            jumpHidden: jump.hidden
+            jumpHidden: jump.hidden,
+            jumpable: sel.classList.contains('is-jumpable'),
+            role: sel.getAttribute('role'),
+            label: sel.getAttribute('aria-label')
           } : { states };
           line.textContent = original;
           resolve(info);
@@ -491,8 +507,11 @@ test('窄屏长歌词：文字会碰到时间按钮时隐藏时间，不挤压�
     assert.equal(result.height, 44, `长句在窄屏不应被额外挤压换行：${JSON.stringify(result)}`);
     assert.ok(result.centerDelta <= 1, `选中行文字仍应居中：${JSON.stringify(result)}`);
     assert.ok(result.textRight > result.lineRight - 70, `测试句应确实伸入时间按钮区域：${JSON.stringify(result)}`);
-    assert.equal(result.jumpHidden, true, `文字放不下时不应显示时间按钮：${JSON.stringify(result)}`);
-    assert.equal(result.frames.some(f => f.visible), false, `时间按钮不应闪现：${JSON.stringify(result.frames)}`);
+    assert.equal(result.jumpHidden, true, `文字放不下时不应显示时间提示：${JSON.stringify(result)}`);
+    assert.equal(result.jumpable, true, `时间提示隐藏时歌词胶囊仍应可点击跳转：${JSON.stringify(result)}`);
+    assert.equal(result.role, 'button');
+    assert.ok(result.label.includes('跳到'), `歌词胶囊应带无障碍跳转说明：${JSON.stringify(result)}`);
+    assert.equal(result.frames.some(f => f.visible), false, `时间提示不应闪现：${JSON.stringify(result.frames)}`);
     const lateChanges = result.states.filter(s => s.t > 500);
     assert.equal(lateChanges.length, 0, `长歌词不应反复换行跳动：${JSON.stringify(result.states)}`);
 
@@ -513,9 +532,19 @@ test('窄屏长歌词：文字会碰到时间按钮时隐藏时间，不挤压�
         centerDelta: Math.abs((textRect.left + textRect.width / 2) - (lineRect.left + lineRect.width / 2))
       };
     })()`);
-    assert.equal(shortResult.jumpHidden, false, `短句应显示时间按钮：${JSON.stringify(shortResult)}`);
+    assert.equal(shortResult.jumpHidden, false, `短句应显示时间提示：${JSON.stringify(shortResult)}`);
     assert.equal(shortResult.paddingLeft, '10px');
     assert.ok(shortResult.centerDelta <= 1, `短句文字应居中：${JSON.stringify(shortResult)}`);
+
+    // 长句放不下时间提示时，点击高亮的歌词胶囊仍可直接跳转。
+    await browser.evalJs(`(() => {
+      const sel = document.querySelector('.lyrics-line.is-selected');
+      sel.textContent = '败将的伤心 永远灭不了记忆';
+      selectCenteredLyric();
+    })()`);
+    assert.equal(await browser.evalJs("document.getElementById('lyricsJump').hidden && document.querySelector('.lyrics-line.is-selected').classList.contains('is-jumpable')"), true);
+    await browser.evalJs("document.querySelector('.lyrics-line.is-selected').click()");
+    await browser.waitFor("!document.querySelector('.lyrics-line.is-selected') && document.getElementById('lyricsJump').hidden && ($('lyricsStatus').textContent.startsWith('已跳到') || $('lyricsStatus').textContent === '已在这句')");
     assert.deepEqual(browser.pageErrors, []);
   } finally {
     if (browser) await browser.close();

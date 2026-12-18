@@ -865,6 +865,32 @@ function updateCurrentLyric(options = {}) {
   if (lyricScroll.children.length) lyricCentered = true;
 }
 
+function setLyricCapsuleTarget(el, line, jumpable) {
+  if (!el) return;
+  el.classList.toggle('is-jumpable', jumpable);
+  if (!jumpable) {
+    el.removeAttribute('role');
+    el.removeAttribute('tabindex');
+    el.removeAttribute('aria-label');
+    el.removeAttribute('aria-disabled');
+    return;
+  }
+  el.setAttribute('role', 'button');
+  el.tabIndex = 0;
+  const label = `跳到 ${mmss(line.time)}：${line.text}`;
+  if (el.getAttribute('aria-label') !== label) el.setAttribute('aria-label', label);
+  el.setAttribute('aria-disabled', String(lyricJumping));
+}
+
+function clearLyricCapsule(el) {
+  if (!el) return;
+  el.classList.remove('is-selected', 'is-jumpable');
+  el.removeAttribute('role');
+  el.removeAttribute('tabindex');
+  el.removeAttribute('aria-label');
+  el.removeAttribute('aria-disabled');
+}
+
 function selectCenteredLyric() {
   if (!lyricBrowsing) return;
   const center = lyricScroll.scrollTop + lyricScroll.clientHeight / 2;
@@ -876,19 +902,22 @@ function selectCenteredLyric() {
   });
   const prev = lyricScroll.querySelector('.lyrics-line.is-selected');
   const next = lyricScroll.children[selected] || null;
-  if (prev && prev !== next) prev.classList.remove('is-selected');
-  if (next) next.classList.add('is-selected');
+  const hadFocus = Boolean(prev && document.activeElement === prev);
+  if (prev && prev !== next) clearLyricCapsule(prev);
   const jump = $('lyricsJump');
   const line = lyricLines[selected];
   const showJump = Boolean(line && lyricCanSeek && line.time < currentDuration);
   jump.dataset.index = String(selected);
-  jump.hidden = !showJump;
-  jump.setAttribute('aria-disabled', String(lyricJumping));
+  jump.hidden = true;
   const timeText = line ? mmss(line.time) : '';
   if ($('lyricsJumpTime').textContent !== timeText) $('lyricsJumpTime').textContent = timeText;
-  if (line) jump.setAttribute('aria-label', `跳到 ${mmss(line.time)}：${line.text}`);
-  if (!next || !showJump) return;
-  // 选中行居中的文字会碰到右侧时间按钮时，不显示时间按钮，也不挤压或换行歌词。
+  if (!next) return;
+  next.classList.add('is-selected');
+  setLyricCapsuleTarget(next, line, showJump);
+  if (hadFocus && prev !== next) (showJump ? next : lyricScroll).focus({ preventScroll: true });
+  if (!showJump) return;
+  // 右侧时间只是提示，放得下才显示；放不下时仍可点击选中的歌词胶囊跳转。
+  jump.hidden = false;
   const range = document.createRange();
   range.selectNodeContents(next);
   const textRect = range.getBoundingClientRect();
@@ -912,13 +941,12 @@ function followLyrics() {
   stopLyricReturn();
   clearTimeout(lyricSettle);
   lyricSettle = null;
-  if (document.activeElement === $('lyricsJump')) {
-    lyricScroll.focus({ preventScroll: true });
-  }
+  const selectedLine = lyricScroll.querySelector('.lyrics-line.is-selected');
+  const hadFocus = Boolean(selectedLine && document.activeElement === selectedLine);
   lyricBrowsing = false;
   $('lyricsJump').hidden = true;
-  const selectedLine = lyricScroll.querySelector('.is-selected');
-  selectedLine?.classList.remove('is-selected');
+  clearLyricCapsule(selectedLine);
+  if (hadFocus) lyricScroll.focus({ preventScroll: true });
   updateCurrentLyric({ smooth: true, force: true });
 }
 
@@ -1086,11 +1114,22 @@ $('lyricsRetry').onclick = () => {
 lyricScroll.addEventListener('touchmove', () => { stopLyricScrollMotion(); browseLyrics(); }, { passive: true });
 lyricScroll.addEventListener('wheel', () => { stopLyricScrollMotion(); browseLyrics(); }, { passive: true });
 lyricScroll.addEventListener('scroll', () => { if (lyricBrowsing) browseLyrics(); }, { passive: true });
+lyricScroll.addEventListener('click', event => {
+  const target = event.target instanceof Element ? event.target.closest('.lyrics-line.is-selected.is-jumpable') : null;
+  if (!target || !lyricScroll.contains(target) || lyricSettle) return;
+  void jumpToSelectedLyric();
+});
 lyricScroll.addEventListener('keydown', event => {
   if (lyricKind !== 'timed' || lyricJumping) return;
   if (event.key === 'Escape' && lyricBrowsing) {
     event.stopPropagation();
     followLyrics();
+    return;
+  }
+  if (event.key === 'Enter' || event.key === ' ') {
+    if (!lyricBrowsing || lyricSettle) return;
+    event.preventDefault();
+    void jumpToSelectedLyric();
     return;
   }
   const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
@@ -1101,7 +1140,7 @@ lyricScroll.addEventListener('keydown', event => {
   browseLyrics();
   centerLyric(Math.max(0, Math.min(lyricLines.length - 1, index + step)), true);
 });
-$('lyricsJump').onclick = async () => {
+async function jumpToSelectedLyric() {
   const track = lyricTrack;
   const index = Number($('lyricsJump').dataset.index);
   const line = lyricLines[index];
@@ -1111,7 +1150,7 @@ $('lyricsJump').onclick = async () => {
   clearTimeout(lyricSettle);
   lyricSettle = null;
   lyricJumping = true;
-  $('lyricsJump').setAttribute('aria-disabled', 'true');
+  lyricScroll.querySelector('.lyrics-line.is-selected')?.setAttribute('aria-disabled', 'true');
   lyricFeedback = '正在跳转…';
   lyricFeedbackTone = 'quiet';
   setLyricsStatus(lyricFeedback, 'quiet');
@@ -1129,7 +1168,7 @@ $('lyricsJump').onclick = async () => {
     : (result?.error || '未确认跳到这句，请重试');
   lyricFeedbackTone = confirmed ? 'quiet' : 'error';
   setLyricsStatus(lyricFeedback, lyricFeedbackTone);
-};
+}
 
 function qqWebDownBadge(code) {
   if (code === 'browser-disconnected' || code === 'browser-start-failed') return '已断开';

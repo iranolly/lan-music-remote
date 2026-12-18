@@ -89,10 +89,17 @@ test('手机歌词：触摸浏览、跳转读回、失败、换曲与换源、�
   await browser.setViewport(320, 568, true);
   const js = browser.evalJs;
   const wait = browser.waitFor;
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const touch = (type, touchPoints) => browser.send('Input.dispatchTouchEvent', { type, touchPoints });
   const tap = async id => {
     const point = await js('(() => { const r = $(' + JSON.stringify(id) + ').getBoundingClientRect();' +
       'return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()');
+    await touch('touchStart', [point]);
+    await touch('touchEnd', []);
+  };
+  const tapSelected = async () => {
+    const point = await js("(() => { const r = document.querySelector('.lyrics-line.is-selected').getBoundingClientRect();" +
+      "return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()");
     await touch('touchStart', [point]);
     await touch('touchEnd', []);
   };
@@ -116,8 +123,8 @@ test('手机歌词：触摸浏览、跳转读回、失败、换曲与换源、�
   assert.equal(seekCalls.length, 0);
   assert.equal(await js("document.documentElement.scrollWidth === innerWidth && $('toggle').getBoundingClientRect().bottom <= innerHeight"), true);
   const index = await js("Number($('lyricsJump').dataset.index)");
-  assert.equal(await js("$('lyricsJump').getBoundingClientRect().height >= 44 && $('lyricsJump').getAttribute('aria-label').includes('跳到')"), true);
-  await tap('lyricsJump');
+  assert.equal(await js("document.querySelector('.lyrics-line.is-selected').getAttribute('aria-label').includes('跳到') && $('lyricsJump').getBoundingClientRect().height >= 44"), true);
+  await tapSelected();
   await wait("$('lyricsStatus').textContent.startsWith('已跳到') && $('lyricsJump').hidden");
   assert.deepEqual(seekCalls, [{ source: 'ne', position: index * 10 + 0.25, id: '123' }]);
   assert.equal(ne.playing, true);
@@ -125,7 +132,7 @@ test('手机歌词：触摸浏览、跳转读回、失败、换曲与换源、�
 
   await js("$('lyricsScroll').dispatchEvent(new WheelEvent('wheel'))");
   await wait("!$('lyricsJump').hidden && Number($('lyricsJump').dataset.index) === lyricCurrent");
-  await tap('lyricsJump');
+  await tapSelected();
   await wait("$('lyricsStatus').textContent === '已在这句' && $('lyricsJump').hidden");
   assert.equal(seekCalls.length, 1);
 
@@ -134,7 +141,7 @@ test('手机歌词：触摸浏览、跳转读回、失败、换曲与换源、�
   await js("tick(true).then(() => $('lyricsScroll').focus())");
   await browser.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowUp', code: 'ArrowUp' });
   await wait("!$('lyricsJump').hidden");
-  await js("$('lyricsJump').focus()");
+  await js("document.querySelector('.lyrics-line.is-selected').focus()");
   await browser.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
   await browser.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
   await wait("$('lyricsStatus').textContent === '网易云音乐未确认进度已跳转'");
@@ -142,9 +149,9 @@ test('手机歌词：触摸浏览、跳转读回、失败、换曲与换源、�
   assert.equal(ne.playing, false);
   seekFails = false;
   landsOnPreviousLine = true;
-  await tap('lyricsJump');
+  await tapSelected();
   await wait("$('lyricsStatus').textContent === '未确认跳到这句，请重试'");
-  assert.equal(await js("!$('lyricsFollow') && !$('lyricsJump').hidden && $('lyricsJump').getAttribute('aria-disabled') === 'false'"), true);
+  assert.equal(await js("!$('lyricsFollow') && !$('lyricsJump').hidden && document.querySelector('.lyrics-line.is-selected')?.getAttribute('aria-disabled') === 'false'"), true);
   landsOnPreviousLine = false;
   // 没有跳转也没有继续滑动：几秒后自动回到正在唱的那句。
   await wait("$('lyricsJump').hidden && !document.querySelector('.lyrics-line.is-selected')");
@@ -164,14 +171,17 @@ test('手机歌词：触摸浏览、跳转读回、失败、换曲与换源、�
   await js("$('lyricsScroll').focus()");
   await browser.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowDown', code: 'ArrowDown' });
   await wait("Boolean(document.querySelector('.lyrics-line.is-selected'))");
-  assert.equal(await js("$('lyricsJump').hidden && $('seek').disabled"), true);
+  assert.equal(await js("$('lyricsJump').hidden && $('seek').disabled && !document.querySelector('.lyrics-line.is-selected').classList.contains('is-jumpable') && !document.querySelector('.lyrics-line.is-selected').hasAttribute('role')"), true);
   assert.equal(seekCalls.length, 3);
+  await tapSelected();
+  await sleep(80);
+  assert.equal(seekCalls.length, 3, '试听片段点击选中的歌词也不应发起跳转');
   const rejected = await js("api('/api/seek',{ method:'POST', body:JSON.stringify({platform:'ne',trackId:'124',position:12}) })");
   assert.equal(rejected.code, 'track-changed');
   Object.assign(qq, { playing: false, seekable: true, notice: null });
   await js('tick(true)');
   await wait("!$('lyricsJump').hidden");
-  await tap('lyricsJump');
+  await tapSelected();
   await wait("$('lyricsStatus').textContent.startsWith('已跳到') && $('lyricsJump').hidden");
   assert.deepEqual(seekCalls.at(-1), { source: 'qq', position: 10, id: qq.mid });
   assert.equal(qq.playing, false);

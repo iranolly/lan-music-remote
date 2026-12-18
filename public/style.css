@@ -379,17 +379,19 @@ button:active:not(:disabled):not(.lyrics-jump):not(.dock-handle):not(.mode-btn) 
 .lyrics-line[aria-current="true"]::before { background: var(--accent); opacity: .9; }
 .lyrics-line.is-selected { background: rgba(255, 255, 255, .045); color: var(--fg); font-weight: 700; }
 .lyrics-line.is-selected[aria-current="true"] { color: var(--accent); }
+/* 选中的歌词胶囊本身就是跳转按钮；右侧时间只是放得下时显示的提示。 */
+.lyrics-line.is-selected.is-jumpable { cursor: pointer; }
+.lyrics-line.is-selected.is-jumpable:active { background: rgba(255, 255, 255, .09); }
+.lyrics-line.is-selected:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .lyrics-jump {
   position: absolute; inset-inline-end: 4px; top: 50%; transform: translateY(-50%);
   height: 44px; min-height: 44px; min-width: 48px; padding: 0 6px; border: 0; border-radius: 10px;
   display: inline-flex; align-items: center; justify-content: center; gap: 4px;
-  background: transparent; color: var(--dim); cursor: pointer; z-index: 2; opacity: .78;
+  background: transparent; color: var(--dim); z-index: 2; opacity: .78;
+  pointer-events: none; -webkit-user-select: none; user-select: none;
   font-size: 11px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: .02em;
-  transition: opacity .16s ease, background-color .16s ease, color .16s ease;
 }
 .lyrics-jump svg { width: 12px; height: 12px; flex: none; opacity: .8; }
-.lyrics-jump[aria-disabled="true"] { opacity: .35; }
-.lyrics-jump:hover, .lyrics-jump:focus-visible { color: var(--fg); opacity: 1; }
 .lyrics-head { display: flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; }
 .lyrics-head:has(p:empty):not(:has(button:not([hidden]))),
 .lyrics-head[data-tone="quiet"] { display: none; }
