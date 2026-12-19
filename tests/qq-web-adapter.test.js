@@ -55,6 +55,7 @@ function createFakeWorld(overrides = {}) {
       queueSyncs: [],
       backupCalls: 0,
       restoreCalls: 0,
+      documentLoads: 0,
       clickOutcome: 'ok',
       failNextEvaluate: null,
       failAfterAction: false,
@@ -83,8 +84,13 @@ function createFakeWorld(overrides = {}) {
           seekStuck: false,
           queueFail: false,
           accountFail: false,
+          uiPausedOptimistic: false,
           ...(overrides.pageState || {})
         };
+        if (!Number.isInteger(this.state.docInitialIndex)) {
+          const q = Array.isArray(this.state.queue) ? this.state.queue : [];
+          this.state.docInitialIndex = Math.max(0, q.indexOf(this.state.mid));
+        }
       },
       isAlive() { return this.alive; },
       async navigate(url) {
@@ -92,6 +98,31 @@ function createFakeWorld(overrides = {}) {
         if (overrides.navigateError) throw new CdpError(overrides.navigateError.code || 'navigation-failed', '导航失败');
         if (this.pageClosed) throw new CdpError('page-closed', '页面已关闭');
         const mid = new URL(url).searchParams.get('mid');
+        if (!mid && this.officialPromptMode && this.state) {
+          // 模拟官网播放器按当前存储队列重新载入文档：首次提示点击使用新文档装载时的索引。
+          const prev = this.state;
+          const queue = Array.isArray(prev.queue) ? prev.queue.slice() : [];
+          const currentMid = prev.mid || queue[0] || WARPATH;
+          const base = tracks[currentMid] || tracks[WARPATH];
+          this.documentLoads++;
+          this.state = {
+            ...prev,
+            mid: base.mid,
+            title: base.title,
+            artist: base.artist,
+            album: base.album,
+            duration: base.duration,
+            position: 0,
+            playing: false,
+            hasMedia: base.hasMedia !== false,
+            flags: { ...(prev.flags || {}), autoplayBlocked: true },
+            userActivated: false,
+            queue,
+            docInitialIndex: Math.max(0, queue.indexOf(currentMid)),
+            uiPausedOptimistic: false
+          };
+          return { ok: true };
+        }
         this.setTrack(mid);
         return { ok: true };
       },
@@ -116,8 +147,29 @@ function createFakeWorld(overrides = {}) {
         }
         this.state.userActivated = true;
         this.state.flags = { ...(this.state.flags || {}), autoplayBlocked: false };
-        if (this.clickOutcome === 'wrong-track') {
+        this.state.uiPausedOptimistic = false;
+        if (this.clickOutcome === 'wrong-track' || this.clickOutcome === 'wrong-track-late') {
           const wrong = tracks[WARPATH] || tracks[NEXT_TRACK];
+          this.state.mid = wrong.mid;
+          this.state.title = wrong.title;
+          this.state.artist = wrong.artist;
+          this.state.album = wrong.album;
+          this.state.duration = wrong.duration;
+          this.state.playing = false;
+          this.state.position = 0;
+          // late 模拟实测：点击返回约 0.2 秒后才开始播成另一首。
+          this.pendingLateStart = this.clickOutcome === 'wrong-track-late' ? 2 : 0;
+          return { ok: true, clicked: true, buttonText: '开始播放', x: 123.5, y: 456.5 };
+        }
+        // 官网首播提示点击会沿用当前文档装载时记住的队列索引；只同步队列存储、
+        // 不重载文档时，非零旧索引会落到调序后的其他曲目上。
+        const queue = Array.isArray(this.state.queue) ? this.state.queue : [];
+        const staleIndex = Number.isInteger(this.state.docInitialIndex)
+          ? this.state.docInitialIndex
+          : Math.max(0, queue.indexOf(this.state.mid));
+        const chosenMid = queue[staleIndex] || this.state.mid;
+        if (chosenMid && chosenMid !== this.state.mid) {
+          const wrong = tracks[chosenMid] || tracks[NEXT_TRACK];
           this.state.mid = wrong.mid;
           this.state.title = wrong.title;
           this.state.artist = wrong.artist;
@@ -212,6 +264,7 @@ function createFakeWorld(overrides = {}) {
           if (this.officialPromptMode && !wasPlaying) {
             this.state.flags = { ...(this.state.flags || {}), autoplayBlocked: true };
             this.state.userActivated = false;
+            this.state.uiPausedOptimistic = this.state.optimisticPauseWhileBlocked === true;
           }
           return {
             ok: true,
@@ -343,6 +396,13 @@ function createFakeWorld(overrides = {}) {
         throw new Error('unexpected page expression');
       },
       snapshot() {
+        if (this.pendingLateStart > 0) {
+          this.pendingLateStart--;
+          if (this.pendingLateStart === 0) {
+            this.state.playing = true;
+            this.state.position = 0;
+          }
+        }
         const s = this.state;
         if (s.playing) s.position += 0.25;
         const media = s.hasMedia ? [{
@@ -374,7 +434,8 @@ function createFakeWorld(overrides = {}) {
           playModeText: ['列表循环', '单曲循环', '随机播放', '顺序循环'][Number(s.playMode) || 0],
           controls: {
             play: true,
-            playText: s.playing ? '暂停' : '播放',
+            playActive: Boolean(s.playing || s.uiPausedOptimistic),
+            playText: (s.playing || s.uiPausedOptimistic) ? '暂停' : '播放',
             next: true,
             prev: true,
             mode: true,
@@ -1459,6 +1520,72 @@ test('QQ Chrome 首次提示点击：旧曲存在时把目标置首、点击一�
   }
 });
 
+test('QQ Chrome 首次提示点击：旧文档队列索引非零时先重载目标置首队列，再点击目标曲', async () => {
+  const { adapter, session } = await officialPromptAdapterWorld();
+  try {
+    // 模拟旧文档落在索引 1（上上签）且首播提示仍在；目标曲 Warpath 已在队列首位。
+    session.setTrack(NEXT_TRACK);
+    session.state.queue = [WARPATH, NEXT_TRACK];
+    session.state.queueFirstMid = WARPATH;
+    session.state.queueCurrentMid = NEXT_TRACK;
+    session.state.queueCount = 2;
+    session.state.docInitialIndex = 1;
+    session.state.hasMedia = false;
+    session.state.playing = false;
+    session.state.userActivated = false;
+    session.state.flags = { autoplayBlocked: true };
+    const loadsBefore = session.documentLoads;
+    const queue = officialQueue(); // 原歌单顺序 [Warpath, 上上签]，目标 Warpath
+    const selected = await adapter.select(WARPATH, { queue, officialPromptClick: true });
+    assert.equal(selected.ok, true, JSON.stringify(selected));
+    assert.equal(selected.selected, true);
+    assert.equal(selected.mid, WARPATH);
+    assert.equal(selected.code, 'needs-user-gesture');
+    assert.equal(session.documentLoads, loadsBefore + 1, '首次提示点击前应重载官网播放器以重置首播索引');
+    assert.equal(session.state.docInitialIndex, 0, '新文档应按目标置首后的队列从索引 0 启动');
+    const played = await adapter.act('play', { officialPromptClick: true, expectedMid: WARPATH, originalQueue: queue });
+    assert.equal(played.ok, true, JSON.stringify(played));
+    assert.equal(played.playing, true);
+    assert.equal(played.verified, true);
+    assert.equal(played.mid, WARPATH);
+    assert.equal(played.officialPromptClick, true);
+    assert.equal(session.activationCalls.length, 1, '重载后仍只点击官方提示一次');
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('QQ Chrome 首次提示点击：官网拦截时的暂停图标只是乐观 UI，不当作正在播放', async () => {
+  const { adapter, session } = await officialPromptAdapterWorld({ pageState: { optimisticPauseWhileBlocked: true } });
+  try {
+    session.setTrack(NEXT_TRACK);
+    session.state.queue = [WARPATH, NEXT_TRACK];
+    session.state.queueFirstMid = WARPATH;
+    session.state.queueCurrentMid = NEXT_TRACK;
+    session.state.queueCount = 2;
+    session.state.docInitialIndex = 1;
+    session.state.hasMedia = false;
+    session.state.playing = false;
+    session.state.userActivated = false;
+    session.state.flags = { autoplayBlocked: true };
+    session.state.uiPausedOptimistic = true;
+    const blocked = await adapter.status();
+    assert.equal(blocked.playing, false, '暂停图标不能把被拦截状态误报成播放中');
+    assert.equal(blocked.code, 'needs-user-gesture');
+    const queue = officialQueue();
+    const selected = await adapter.select(WARPATH, { queue, officialPromptClick: true });
+    assert.equal(selected.ok, true, JSON.stringify(selected));
+    assert.equal(selected.selected, true);
+    assert.equal(selected.code, 'needs-user-gesture');
+    const played = await adapter.act('play', { officialPromptClick: true, expectedMid: WARPATH, originalQueue: queue });
+    assert.equal(played.ok, true, JSON.stringify(played));
+    assert.equal(played.mid, WARPATH);
+    assert.equal(session.activationCalls.length, 1, '乐观暂停 UI 下仍应执行一次受控官方提示点击');
+  } finally {
+    await adapter.close();
+  }
+});
+
 test('QQ Chrome 首次提示点击：先关闭官网试听告知弹窗，再用页面内点击激活官方开始播放', async () => {
   const { adapter, session } = await officialPromptAdapterWorld({
     pageState: { trialNotice: true, promptObscured: true }
@@ -1621,6 +1748,27 @@ test('QQ Chrome 首次提示点击：实际播成别的曲目时立即停止并�
     assert.equal(played.selected, false);
     assert.equal(played.mid, WARPATH);
     assert.equal(session.state.playing, false, '错误曲目必须立即停止');
+    assert.equal(session.restoreCalls, 0, '已取得激活后不写回旧队列，避免旧曲再次出声');
+    assert.equal(session.activationCalls.length, 1);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('QQ Chrome 首次提示点击：点击后延迟开始的错误曲目也必须被压回暂停，不留后台出声', async () => {
+  const { adapter, session } = await officialPromptAdapterWorld();
+  try {
+    const queue = officialQueue();
+    session.clickOutcome = 'wrong-track-late';
+    const selected = await adapter.select(NEXT_TRACK, { queue, officialPromptClick: true });
+    assert.equal(selected.selected, true);
+    const played = await adapter.act('play', { officialPromptClick: true, expectedMid: NEXT_TRACK, originalQueue: queue });
+    assert.equal(played.ok, false, JSON.stringify(played));
+    assert.equal(played.code, 'first-play-track-mismatch');
+    assert.equal(played.selected, false);
+    assert.equal(played.playing, false);
+    assert.equal(session.pendingLateStart, 0, '失败后的观察窗口应覆盖延迟启动');
+    assert.equal(session.state.playing, false, '延迟开始的错误曲目必须被压回暂停');
     assert.equal(session.restoreCalls, 0, '已取得激活后不写回旧队列，避免旧曲再次出声');
     assert.equal(session.activationCalls.length, 1);
   } finally {

@@ -85,6 +85,9 @@ let searchSeq = 0;
 let searchAbort = null;
 let queueData = null;
 let queueLoadSeq = 0;
+let queueReorder = null;
+let queueDragRaf = null;
+let queueMoveBusy = false;
 let sheetReturnFocus = null;
 let sheetPrevBodyOverflow = '';
 let sheetPrevHtmlOverflow = '';
@@ -381,8 +384,6 @@ function renderQQGuide(s, d) {
   let kind = '';
   if (!d || notReadyCodes.includes(code)) kind = 'player';
   else if (d.loginRequired || d.loggedIn === false || code === 'login-required') kind = 'login';
-  else if (d.loggedIn === true && (d.firstPlayRequired || code === 'needs-user-gesture') && !d.playing) kind = 'firstplay';
-  else if (d.loggedIn !== false && code === 'needs-user-gesture') kind = 'firstplay';
   if (!kind) {
     if (!guide.hidden) { guide.hidden = true; guide.innerHTML = ''; guideSignature = ''; }
     return;
@@ -392,22 +393,13 @@ function renderQQGuide(s, d) {
     return;
   }
   const sig = kind + '|' + code + '|' + (d && d.title ? 't' : '') + '|' + (d && d.playing ? 'p' : '') + '|' + (caps?.chrome ? 'c' : 'e') + '|' + ((d && d.error) || '');
-  if (guideSignature === sig && !guide.hidden) {
-    const statusEl = guide.querySelector('#qqGuideStatus');
-    if (statusEl && kind === 'firstplay') {
-      statusEl.textContent = code === 'needs-user-gesture'
-        ? (caps?.chrome ? '首次播放尚未激活；请重试手机点选，或到电脑专用窗口点一次播放' : '首次播放尚未激活，所选歌曲未开始，等待电脑点一次播放')
-        : '登录已保存，下次启动自动沿用';
-    }
-    return;
-  }
+  if (guideSignature === sig && !guide.hidden) return;
   guideSignature = sig;
   guide.hidden = false;
   let title = '';
   let details = '';
   if (kind === 'player') {
     const reason = (d && d.error) || (code === 'player-not-running' ? '专用有界面 QQ 播放器未运行' : '专用 QQ 播放器尚未就绪');
-    const chromeMode = Boolean(caps?.chrome);
     title = '请打开电脑 QQ 音乐播放器';
     details = `
       <p class="guide-lead">${esc(reason)}</p>
@@ -416,7 +408,7 @@ function renderQQGuide(s, d) {
         <li>窗口打开后会自动连接，手机无需重新配对。</li>
       </ol>
       <div class="guide-foot"><span class="guide-status" id="qqGuideStatus" role="status">等待专用播放器运行</span></div>`;
-  } else if (kind === 'login') {
+  } else {
     title = '登录 QQ 音乐';
     details = `
       <p class="guide-lead">QQ 音乐需要登录才能播放歌单和歌曲。只需第一次登录，之后由同一个专用浏览器配置保存，下次启动直接沿用。</p>
@@ -426,16 +418,6 @@ function renderQQGuide(s, d) {
         <li>登录完成后这里会自动识别，无需重启服务或重新配置。</li>
       </ol>
       <div class="guide-foot"><span class="guide-status" id="qqGuideStatus" role="status">等待登录…</span></div>`;
-  } else {
-    const chromeMode = Boolean(caps?.chrome);
-    title = '首次播放需在电脑点一次';
-    details = chromeMode
-      ? `
-      <p class="guide-lead">Chrome 专用 QQ 窗口在官网出现“无法自动播放”提示时，会自动点击官方“开始播放”按钮一次；请在手机直接点选目标歌曲，第一首就会播放所选曲目。若仍提示未激活，再到电脑专用 QQ 音乐窗口点一次播放，然后回手机重新点选。完成后手机可直接暂停、续播、切歌、拖动进度、切换播放模式和点队列。</p>
-      <div class="guide-foot"><span class="guide-status" id="qqGuideStatus" role="status">${code === 'needs-user-gesture' ? '首次播放尚未激活；请重试手机点选，或到电脑专用窗口点一次播放' : '登录已保存，下次启动自动沿用'}</span></div>`
-      : `
-      <p class="guide-lead">浏览器只允许官网窗口首次手动启动。请先在电脑专用 QQ 音乐窗口点一次播放完成首次激活；手机先点选的歌曲在激活前不会开始，激活后回到手机重新点选即可播放。完成后手机可直接暂停、续播、切歌、拖动进度、切换播放模式和点队列。</p>
-      <div class="guide-foot"><span class="guide-status" id="qqGuideStatus" role="status">${code === 'needs-user-gesture' ? '首次播放尚未激活，所选歌曲未开始，等待电脑点一次播放' : '登录已保存，下次启动自动沿用'}</span></div>`;
   }
   guide.innerHTML = `
     <div class="guide-bar">
@@ -1185,7 +1167,7 @@ function qqWebBadgeText(d) {
   if (d.playing) return '播放中';
   switch (d.code) {
     case 'no-track': return '待选歌';
-    case 'needs-user-gesture': return '需手动播放';
+    case 'needs-user-gesture': return caps?.chrome ? '待播放' : '需手动播放';
     case 'login-required': return '需要登录';
     case 'playback-restricted': return '歌曲受限';
     case 'preview-only': return '仅可试听';
@@ -1206,7 +1188,7 @@ function qqWebArtistText(d) {
   const artist = d.artist || '';
   let note = '';
   if (d.code === 'needs-user-gesture') note = caps?.chrome
-    ? '首次播放尚未激活；请重试手机点选，或先在电脑官网点一次播放'
+    ? ''
     : '首次播放尚未激活，所选歌曲未开始；请先在电脑官网点一次播放';
   else if (d.code === 'login-required') note = '请先在电脑专用 QQ 音乐窗口登录，完成后自动识别';
   else if (['playback-restricted', 'preview-only', 'playback-error', 'media-error', 'ambiguous-media', 'browser-disconnected', 'browser-start-failed', 'player-not-running', 'player-profile-mismatch', 'player-unauthorized', 'player-unreachable', 'single-track-page', 'queue-required', 'song-not-in-queue', 'storage-unavailable', 'storage-write-failed', 'document-reloaded', 'document-changed', 'target-changed', 'mode-not-changed', 'seek-not-verified', 'seek-unavailable', 'queue-unavailable', 'queue-index-invalid', 'control-missing', 'playback-not-verified', 'other-source-audible'].includes(d.code)) {
@@ -1263,6 +1245,14 @@ function sourceView(source, d) {
     };
   }
   if (d && d.web && (d.code === 'needs-user-gesture' || d.firstPlayRequired)) {
+    if (caps?.chrome) {
+      // Chrome 专用窗口在点选歌曲或按播放时会自动完成首播激活，启动后不显示手动点击提示。
+      return {
+        song: d.title || '网易云音乐',
+        artist: d.artist || '',
+        badge: '待播放', badgeClass: 'badge', toggle: '▶', conn: true
+      };
+    }
     const blockedNote = 'Chrome 拦截了自动播放，请在电脑网易云音乐窗口点一次播放，再回手机重试';
     return {
       song: d.title || '网易云音乐需在电脑点一次播放',
@@ -1738,6 +1728,27 @@ async function playSearchTrack(button, source) {
   try { await tick(true); } catch (_) {}
 }
 
+async function addTrackNext(button, source) {
+  if (!button || button.disabled) return;
+  const id = button.dataset.addId || '';
+  if (!id) return;
+  button.disabled = true;
+  button.classList.add('is-pending');
+  button.setAttribute('aria-busy', 'true');
+  try {
+    const body = source === 'qq' ? { platform: 'qq', action: 'add-next', id } : { action: 'add-next', id };
+    const r = await api('/api/queue', { method: 'POST', body: JSON.stringify(body) });
+    if (r && r.ok) toast(r.already ? '已经在下一首' : '已添加到下一首');
+    else toast(source === 'qq' ? qqWebControlError(r, '添加失败') : ((r && r.error) || '添加失败'));
+  } catch (e) {
+    if (!(e && e.message === '需要配对')) toast('添加失败');
+  } finally {
+    button.disabled = false;
+    button.classList.remove('is-pending');
+    button.removeAttribute('aria-busy');
+  }
+}
+
 async function search() {
   const q = ($('q').value || '').trim();
   if (!q) return;
@@ -1811,7 +1822,8 @@ async function search() {
     const songList = tracks.length ? `<div class="sec-title">歌曲</div><ul class="queuelist">${tracks.map(track =>
       `<li class="queue-item"><button class="queue-play" data-song-id="${esc(track.id)}">
         <span class="q-idx" aria-hidden="true">▶</span><span class="q-meta"><span class="q-name">${esc(track.name)}</span>
-        <span class="q-art">${esc(track.artist)}</span></span></button></li>`).join('')}</ul>` : '';
+        <span class="q-art">${esc(track.artist)}</span></span></button>
+        <button class="queue-add" type="button" data-add-id="${esc(track.id)}" aria-label="添加 ${esc(track.name)} 到下一首" title="添加到下一首"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="M12 5v14" /></svg></button></li>`).join('')}</ul>` : '';
     $('results').innerHTML = songList + (tracks.length && playlists.length ? '<div class="sec-title">歌单</div>' : '') +
       renderPlaylistCards(playlists);
     $('results').setAttribute('aria-busy', 'false');
@@ -1820,6 +1832,9 @@ async function search() {
         if (playRequestBusy || source !== platform) return;
         void playSearchTrack(button, source);
       };
+    });
+    $('results').querySelectorAll('[data-add-id]').forEach(button => {
+      button.onclick = () => { void addTrackNext(button, source); };
     });
     bindCardClicks($('results'));
     revealLatestSearch(seq, source, q, revealGuard);
@@ -2092,17 +2107,220 @@ async function loadQueue() {
               <div class="q-art">${esc(t.artist || '')}${t.duration ? ' · ' + mmss(t.duration) : ''}</div>
             </span>
           </button>
+          <button class="queue-drag" type="button" data-drag-index="${i}" aria-label="拖动调整 ${esc(t.name)} 的顺序" title="拖动调整顺序"${list.length < 2 ? ' disabled aria-disabled="true"' : ''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="12" r="1" /><circle cx="9" cy="5" r="1" /><circle cx="9" cy="19" r="1" /><circle cx="15" cy="12" r="1" /><circle cx="15" cy="5" r="1" /><circle cx="15" cy="19" r="1" /></svg></button>
         </li>`).join('')}
       </ul>`;
 
-    [...$('results').querySelectorAll('.queue-play')].forEach(el => {
-      el.onclick = () => { void queuePlay(Number(el.dataset.index)); };
-    });
+    bindQueueInteractions();
   } catch (e) {
     if (loadSeq === queueLoadSeq && platform === requestPlatform && searchSeq === viewSeq && activeView === 'queue') {
       setToolbarActive(previousView);
       if (e && e.message !== '需要配对') toast('播放队列不可用');
     }
+  }
+}
+
+function setQueueIndices() {
+  const rows = [...$('results').querySelectorAll('.queue-item')];
+  rows.forEach((li, i) => {
+    li.dataset.index = String(i);
+    const play = li.querySelector('.queue-play');
+    if (play) play.dataset.index = String(i);
+    const drag = li.querySelector('.queue-drag');
+    if (drag) drag.dataset.dragIndex = String(i);
+    const idxEl = li.querySelector('.q-idx');
+    if (idxEl) idxEl.textContent = li.classList.contains('current') ? '▶' : String(i + 1).padStart(2, '0');
+  });
+}
+
+function bindQueueInteractions() {
+  const results = $('results');
+  results.querySelectorAll('.queue-play').forEach(el => {
+    el.onclick = () => { void queuePlay(Number(el.dataset.index)); };
+  });
+  results.querySelectorAll('.queue-drag').forEach(handle => {
+    handle.onpointerdown = (e) => { startQueueDrag(e, handle); };
+    handle.onkeydown = (e) => {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      e.preventDefault();
+      if (queueMoveBusy || activeView !== 'queue' || !queueData) return;
+      const row = handle.closest('.queue-item');
+      if (!row) return;
+      const rows = [...results.querySelectorAll('.queue-item')];
+      const from = rows.indexOf(row);
+      const to = from + (e.key === 'ArrowUp' ? -1 : 1);
+      if (from < 0 || to < 0 || to >= rows.length) return;
+      void moveQueueRow(from, to, { focusHandle: true });
+    };
+  });
+}
+
+function startQueueDrag(e, handle) {
+  if (queueMoveBusy || playRequestBusy || activeView !== 'queue' || !queueData) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  const row = handle.closest('.queue-item');
+  if (!row) return;
+  const results = $('results');
+  const rows = [...results.querySelectorAll('.queue-item')];
+  if (rows.length < 2) return;
+  const from = rows.indexOf(row);
+  if (from < 0) return;
+  e.preventDefault();
+  const rects = rows.map(r => r.getBoundingClientRect());
+  const state = {
+    pointerId: e.pointerId, handle, row, rows, from, to: from,
+    startY: e.clientY, lastClientY: e.clientY, startScrollY: window.scrollY || 0,
+    rects, active: true, moved: false
+  };
+  state.recalc = () => {
+    const scrollDelta = (window.scrollY || 0) - state.startScrollY;
+    const pointerDelta = state.lastClientY - state.startY;
+    const dy = pointerDelta + scrollDelta;
+    row.style.transform = `translateY(${dy}px)`;
+    const own = rects[from];
+    const center = own.top + own.height / 2 + pointerDelta;
+    let target = from;
+    for (let j = 0; j < rows.length; j++) {
+      if (j === from) continue;
+      const mid = rects[j].top - scrollDelta + rects[j].height / 2;
+      if (j < from && center < mid) target = Math.min(target, j);
+      else if (j > from && center > mid) target = Math.max(target, j);
+    }
+    if (target !== state.to) {
+      state.to = target;
+      state.updateShifts();
+    }
+  };
+  state.updateShifts = () => {
+    rows.forEach((r, j) => {
+      if (j === from) return;
+      let shift = 0;
+      if (state.to > from && j > from && j <= state.to) shift = -rects[from].height;
+      else if (state.to < from && j >= state.to && j < from) shift = rects[from].height;
+      r.style.transition = 'transform 130ms ease';
+      r.style.transform = shift ? `translateY(${shift}px)` : '';
+    });
+  };
+  state.onMove = (ev) => {
+    if (!state.active || ev.pointerId !== state.pointerId) return;
+    ev.preventDefault();
+    state.lastClientY = ev.clientY;
+    if (Math.abs(ev.clientY - state.startY) > 4) state.moved = true;
+    state.recalc();
+  };
+  state.onUp = (ev) => {
+    if (ev.pointerId !== state.pointerId) return;
+    ev.preventDefault();
+    finishQueueDrag(true);
+  };
+  state.onCancel = (ev) => {
+    if (ev.pointerId !== state.pointerId) return;
+    finishQueueDrag(false);
+  };
+  queueReorder = state;
+  try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+  handle.addEventListener('pointermove', state.onMove);
+  handle.addEventListener('pointerup', state.onUp);
+  handle.addEventListener('pointercancel', state.onCancel);
+  row.classList.add('is-dragging');
+  const list = results.querySelector('.queuelist');
+  if (list) list.classList.add('is-sorting');
+  document.body.classList.add('is-reordering');
+  // 只把屏幕底部的固定播放坞当作下边界；PC 两栏布局里播放坞在左上角粘性定位，不能算底部遮挡。
+  const topBar = document.querySelector('.top');
+  const topEdge = (topBar ? topBar.getBoundingClientRect().bottom : 0) + 36;
+  const dock = $('playerDock');
+  const dockRect = dock ? dock.getBoundingClientRect() : null;
+  let dockIsBottomFixed = false;
+  if (dock && dockRect && dockRect.top > 0 && dockRect.top < window.innerHeight) {
+    try { dockIsBottomFixed = getComputedStyle(dock).position === 'fixed'; } catch (_) {}
+  }
+  const bottomEdge = (dockIsBottomFixed ? dockRect.top : window.innerHeight) - 56;
+  const scrollLoop = () => {
+    if (!state.active) return;
+    const y = state.lastClientY;
+    let delta = 0;
+    if (y < topEdge) delta = -12;
+    else if (y > bottomEdge) delta = 12;
+    if (state.moved && delta) {
+      const before = window.scrollY || 0;
+      window.scrollBy(0, delta);
+      if ((window.scrollY || 0) !== before) state.recalc();
+    }
+    queueDragRaf = requestAnimationFrame(scrollLoop);
+  };
+  queueDragRaf = requestAnimationFrame(scrollLoop);
+}
+
+function finishQueueDrag(commit) {
+  const state = queueReorder;
+  if (!state || !state.active) return;
+  state.active = false;
+  queueReorder = null;
+  if (queueDragRaf !== null) {
+    cancelAnimationFrame(queueDragRaf);
+    queueDragRaf = null;
+  }
+  const { handle, row, rows, from, to, pointerId } = state;
+  handle.removeEventListener('pointermove', state.onMove);
+  handle.removeEventListener('pointerup', state.onUp);
+  handle.removeEventListener('pointercancel', state.onCancel);
+  try {
+    if (handle.hasPointerCapture && handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+  } catch (_) {}
+  try { handle.blur(); } catch (_) {}
+  document.body.classList.remove('is-reordering');
+  const list = $('results').querySelector('.queuelist');
+  if (list) list.classList.remove('is-sorting');
+  row.classList.remove('is-dragging');
+  rows.forEach(r => {
+    r.style.transition = '';
+    r.style.transform = '';
+  });
+  if (commit && state.moved && to !== from) void moveQueueRow(from, to);
+}
+
+async function moveQueueRow(from, to, options = {}) {
+  if (queueMoveBusy || activeView !== 'queue' || !queueData) return;
+  const results = $('results');
+  const list = results.querySelector('.queuelist');
+  const rows = [...results.querySelectorAll('.queue-item')];
+  if (!list || from === to || from < 0 || to < 0 || from >= rows.length || to >= rows.length) return;
+  const source = platform;
+  const isQQ = source === 'qq';
+  const row = rows[from];
+  queueMoveBusy = true;
+  if (to > from) list.insertBefore(row, rows[to].nextSibling);
+  else list.insertBefore(row, rows[to]);
+  if (Array.isArray(queueData.items) && queueData.items.length === rows.length) {
+    const moved = queueData.items.splice(from, 1)[0];
+    queueData.items.splice(to, 0, moved);
+  }
+  const currentRow = list.querySelector('.queue-item.current');
+  queueData.currentIndex = currentRow ? [...list.querySelectorAll('.queue-item')].indexOf(currentRow) : -1;
+  setQueueIndices();
+  if (options.focusHandle) {
+    const nextHandle = row.querySelector('.queue-drag');
+    if (nextHandle) { try { nextHandle.focus({ preventScroll: true }); } catch (_) { nextHandle.focus(); } }
+  }
+  try {
+    const body = isQQ
+      ? { platform: 'qq', action: 'move', from, to }
+      : { action: 'move', from, to };
+    const r = await api('/api/queue', { method: 'POST', body: JSON.stringify(body) });
+    if (!r || !r.ok) {
+      toast(isQQ ? qqWebControlError(r, '调整顺序失败') : ((r && r.error) || '调整顺序失败'));
+      if (activeView === 'queue' && platform === source) await loadQueue();
+    } else {
+      try { await tick(true); } catch (_) {}
+    }
+  } catch (e) {
+    if (e && e.message !== '需要配对') toast('调整顺序失败');
+    if (activeView === 'queue' && platform === source) {
+      try { await loadQueue(); } catch (_) {}
+    }
+  } finally {
+    queueMoveBusy = false;
   }
 }
 

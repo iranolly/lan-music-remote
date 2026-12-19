@@ -672,6 +672,86 @@ function pageQueue() {
   return { ok: true, items: items.slice(0, 500), pageIndex, count: items.length };
 }
 
+function pageQueueMutation(kind, input) {
+  try { if (new URL(location.href).searchParams.has('mid')) return { ok: false, code: 'single-track-page' }; } catch {}
+  const isAdd = kind === 'add-next';
+  const song = isAdd && input && input.song && typeof input.song === 'object' ? input.song : null;
+  if (isAdd) {
+    const mid = String(song && (song.mid || song.songmid) || '').trim();
+    if (!/^[0-9A-Za-z]{14}$/.test(mid)) return { ok: false, code: 'invalid-mid' };
+  }
+  let parsed = null;
+  try { parsed = JSON.parse(localStorage.getItem('playSongData') || 'null'); } catch { parsed = null; }
+  const wrappedValue = parsed && typeof parsed === 'object' && parsed.value && typeof parsed.value === 'object' ? parsed.value : null;
+  const value = wrappedValue || (parsed && typeof parsed === 'object' && Array.isArray(parsed.songList) ? parsed : null);
+  if (!value || !Array.isArray(value.songList)) return { ok: false, code: 'queue-unavailable' };
+  const original = value.songList.slice();
+  const storedIndex = Number.isInteger(value.index) && value.index >= 0 && value.index < original.length ? value.index : -1;
+  let songList;
+  let nextIndex = storedIndex;
+  let isPlay = false;
+  let extra = {};
+  if (isAdd) {
+    const effectiveIndex = storedIndex >= 0 ? storedIndex : 0;
+    const insertAt = original.length ? effectiveIndex + 1 : 0;
+    songList = original.slice();
+    songList.splice(insertAt, 0, song);
+    nextIndex = original.length ? effectiveIndex : 0;
+    extra = { index: insertAt };
+  } else {
+    const from = Number(input && input.from);
+    const to = Number(input && input.to);
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < 0 || from >= original.length || to >= original.length) {
+      return { ok: false, code: 'queue-index-invalid' };
+    }
+    if (from === to) return { ok: true, method: 'noop', from, to, index: storedIndex, queueLength: original.length };
+    const currentItem = storedIndex >= 0 ? original[storedIndex] : null;
+    songList = original.slice();
+    const moved = songList.splice(from, 1)[0];
+    songList.splice(to, 0, moved);
+    if (currentItem) {
+      const found = songList.indexOf(currentItem);
+      nextIndex = found >= 0 ? found : Math.max(0, Math.min(storedIndex, songList.length - 1));
+      // 只有当前曲目的位置发生变化时才需要让官网同步 currentIndex；
+      // 官网收到 isPlay:true 但发现仍是同一首当前曲时只更新索引，不会重新播放。
+      isPlay = nextIndex !== storedIndex;
+    } else if (nextIndex >= songList.length) {
+      nextIndex = songList.length ? songList.length - 1 : 0;
+    }
+    if (nextIndex < 0) nextIndex = 0;
+    extra = { from, to };
+  }
+  const frameId = 'lmr-qq-queue-sync-frame';
+  const old = document.getElementById(frameId);
+  if (old) { try { old.remove(); } catch {} }
+  const frame = document.createElement('iframe');
+  frame.id = frameId;
+  frame.style.cssText = 'display:none;width:0;height:0;border:0';
+  frame.tabIndex = -1;
+  frame.setAttribute('aria-hidden', 'true');
+  frame.src = 'about:blank';
+  (document.body || document.documentElement).appendChild(frame);
+  let storage = null;
+  try { storage = frame.contentWindow && frame.contentWindow.localStorage; } catch { storage = null; }
+  if (!storage) return { ok: false, code: 'storage-unavailable' };
+  const payload = {
+    ...value,
+    songList,
+    isAdd: false,
+    isPlay,
+    index: nextIndex,
+    time: Date.now(),
+    uin: value.uin || '',
+    isvip: Boolean(value.isvip)
+  };
+  try {
+    storage.setItem('playSongData', JSON.stringify({ value: payload, expire: 0 }));
+  } catch {
+    return { ok: false, code: 'storage-write-failed' };
+  }
+  return { ok: true, method: 'site-storage-sync', index: nextIndex, queueLength: songList.length, ...extra };
+}
+
 function pageSelectQueueIndex(index) {
   const targetIndex = Number(index);
   if (!Number.isInteger(targetIndex) || targetIndex < 0) return { ok: false, code: 'queue-index-invalid' };
@@ -962,6 +1042,22 @@ function selectQueueIndexExpression(origin, index) {
   );
 }
 
+function queueAddNextExpression(origin, song) {
+  return guardExpression(
+    origin,
+    '/* op:queue-add-next */',
+    `(${pageQueueMutation.toString()})("add-next", ${JSON.stringify({ song })})`
+  );
+}
+
+function queueMoveExpression(origin, from, to) {
+  return guardExpression(
+    origin,
+    '/* op:queue-move */',
+    `(${pageQueueMutation.toString()})("move", ${JSON.stringify({ from: Number(from), to: Number(to) })})`
+  );
+}
+
 function accountPlaylistsExpression(origin) {
   return guardExpression(origin, '/* op:account-playlists */', `(${pageAccountPlaylists.toString()})()`);
 }
@@ -1015,6 +1111,9 @@ function snapPlayActive(snap) {
 }
 function snapPlaybackActive(snap) {
   if (!snap) return false;
+  // 官网拦截首播时仍会把播放按钮切成“暂停”图标；未取得用户激活前不能把这种
+  // 乐观 UI 当成真实播放，否则首次提示点击会被误跳过。
+  if (snap.flags && snap.flags.autoplayBlocked && snap.userActivated !== true) return false;
   const media = Array.isArray(snap.media) ? snap.media : [];
   if (media.length > 1) return false;
   if (media.length === 1) {
@@ -1295,6 +1394,7 @@ function createQQWebAdapter(options = {}) {
         !loginRequired &&
         !flags.restricted &&
         !flags.playbackError &&
+        !autoplayBlocked &&
         known &&
         snapOfficialUi(snap) &&
         snapPlayActive(snap)
@@ -1831,7 +1931,9 @@ function createQQWebAdapter(options = {}) {
       activationBackupTaken = true;
     }
     let activationQueue = queue;
+    let reloadForActivation = false;
     if (firstPlayActionable || (startingEmpty && officialClickContext)) {
+      reloadForActivation = true;
       const targetSong = queue.find((song) => song && song.mid === mid);
       if (queue[0] && queue[0].mid !== mid && targetSong) {
         activationQueue = [targetSong, ...queue.filter((song) => song && song.mid !== mid && song !== targetSong)];
@@ -1878,7 +1980,50 @@ function createQQWebAdapter(options = {}) {
         error: queueSelectErrorMessage(code)
       });
     }
-    if (startingEmpty) {
+    if (reloadForActivation) {
+      // 官网首播提示一次性点击会沿用当前文档装载时记住的队列索引：只同步 localStorage
+      // 虽能更新显示的当前曲，但旧索引仍会在点击“开始播放”时生效（实测旧索引 3 会播成
+      // 调序后的第 3 首）。因此先把“目标置首(index 0)”的队列写入官网存储，再重载同一
+      // 官网播放器，让新文档从 0 开始，随后外层再执行唯一一次官方提示点击。
+      try {
+        await session.navigate(basePlayerUrl());
+        let loaded = await readPreserveBaseSnapshotLocked({ previousDocument: beforeDoc });
+        const readyDeadline = now() + sameDocumentSwitchTimeoutMs;
+        while (now() < readyDeadline && (!loaded || !loaded.pageReady || loaded.mid !== mid)) {
+          await sleep(Math.max(1, pollMs));
+          try {
+            const next = await readSnapshotRaw();
+            if (next && !next.__wrongPage) loaded = next;
+          } catch (error) {
+            if (isTransportError(error) || error.code === 'page-closed') throw error;
+          }
+        }
+        if (!loaded || !loaded.pageReady || loaded.mid !== mid) {
+          await abandonActivation();
+          const state = loaded ? normalizeState(loaded) : baseState();
+          return {
+            ...state,
+            ok: false,
+            action: 'select',
+            selected: false,
+            code: 'track-not-changed',
+            error: '官网播放器重新载入后没有定位到指定歌曲'
+          };
+        }
+        beforeSnap = loaded;
+      } catch (error) {
+        await abandonActivation();
+        if (isTransportError(error) || error.code === 'page-closed') throw error;
+        return baseState({
+          action: 'select',
+          ok: false,
+          running: Boolean(session && session.isAlive()),
+          known: false,
+          code: error.code || 'navigation-failed',
+          error: error.message || '官网播放器重新载入失败'
+        });
+      }
+    } else if (startingEmpty) {
       // An empty player can lack the active document's storage listener.
       // Initialize from the saved official queue once, before any track plays.
       await sleep(Math.max(1, pollMs));
@@ -2322,22 +2467,54 @@ function createQQWebAdapter(options = {}) {
         error: '首次播放尚未激活，所选歌曲未开始；请先在电脑专用 QQ 音乐窗口点一次播放，激活后回到手机重新选择歌曲'
       };
     }
+    let clickAttempted = false;
     const finishFailure = async (code, error, snap) => {
       let latest = snap || null;
-      if (latest && snapPlaybackActive(latest)) {
-        try { await runPageAction('/* op:pause */', pagePause); } catch (pauseError) {
-          if (isTransportError(pauseError) || pauseError.code === 'page-closed') throw pauseError;
-        }
-        const quietDeadline = now() + Math.min(Math.max(playVerifyTimeoutMs, 200), 1500);
+      // 官方提示点击后的播放可能是异步启动的（实测点击返回后约 0.2 秒才开始，
+      // 且先显示成另一首曲目）；失败后不能只拍一次暂停就走，否则错误曲目会在
+      // 接口已返回失败后继续出声。这里继续观察一小段窗口，一出现播放立即压回暂停。
+      const postClickWindowMs = clickAttempted ? 1000 : Math.min(Math.max(playVerifyTimeoutMs, 200), 1500);
+      if ((latest && snapPlaybackActive(latest)) || clickAttempted) {
+        const stopPollMs = Math.max(25, pollMs);
+        const quietDeadline = now() + postClickWindowMs;
+        let lastPauseAt = 0;
+        let quietSince = 0;
+        let pausedAny = false;
         while (now() < quietDeadline) {
+          let sampled = null;
           try {
-            const sampled = await readCurrentSnapshot();
-            if (!sampled || !snapPlaybackActive(sampled)) { latest = sampled || latest; break; }
-            latest = sampled;
+            sampled = await readSnapshotRaw();
           } catch (readError) {
             if (isTransportError(readError) || readError.code === 'page-closed') throw readError;
           }
-          await sleep(Math.max(1, pollMs));
+          if (sampled && !sampled.__wrongPage) latest = sampled;
+          if (latest && snapPlaybackActive(latest)) {
+            quietSince = 0;
+            if (now() - lastPauseAt >= Math.max(120, stopPollMs)) {
+              try { await runPageAction('/* op:pause */', pagePause); pausedAny = true; } catch (pauseError) {
+                if (isTransportError(pauseError) || pauseError.code === 'page-closed') throw pauseError;
+              }
+              lastPauseAt = now();
+            }
+          } else if (pausedAny) {
+            if (!quietSince) quietSince = now();
+            if (now() - quietSince >= Math.max(200, stopPollMs * 2)) break;
+          } else if (!clickAttempted && latest) {
+            break;
+          }
+          await sleep(stopPollMs);
+        }
+        if (latest && snapPlaybackActive(latest)) {
+          try { await runPageAction('/* op:pause */', pagePause); } catch (pauseError) {
+            if (isTransportError(pauseError) || pauseError.code === 'page-closed') throw pauseError;
+          }
+          await sleep(stopPollMs);
+          try {
+            const finalSnap = await readSnapshotRaw();
+            if (finalSnap && !finalSnap.__wrongPage) latest = finalSnap;
+          } catch (readError) {
+            if (isTransportError(readError) || readError.code === 'page-closed') throw readError;
+          }
         }
       }
       let restored = false;
@@ -2414,6 +2591,7 @@ function createQQWebAdapter(options = {}) {
       if (isTransportError(clickError) || clickError.code === 'page-closed') throw clickError;
       clicked = { ok: false, code: clickError.code || 'click-failed' };
     }
+    clickAttempted = Boolean(clicked && clicked.ok !== false);
     if (!clicked || clicked.ok === false) {
       return await finishFailure(
         'needs-user-gesture',
@@ -3077,11 +3255,12 @@ function createQQWebAdapter(options = {}) {
   function queueIndexErrorMessage(code) {
     switch (code) {
       case 'queue-index-invalid': return '队列位置不正确';
+      case 'invalid-mid': return '歌曲编号不正确';
       case 'queue-unavailable': return '官网队列尚未加载，无法切换';
       case 'single-track-page': return '当前官网页面是单曲模式，无法在队列中切歌';
       case 'player-not-ready': return '官网播放器尚未加载完成';
       case 'storage-unavailable':
-      case 'storage-write-failed': return '官网页面没有接受队列切换，请重试或重新启动播放器';
+      case 'storage-write-failed': return '官网页面没有接受队列调整，请重试或重新启动播放器';
       case 'document-reloaded':
       case 'document-changed': return '切换歌曲时页面发生变化，操作已取消';
       case 'target-changed': return '播放器页面目标发生变化，已取消操作';
@@ -3213,6 +3392,65 @@ function createQQWebAdapter(options = {}) {
       queueIndex: Number(index),
       selected: true,
       selectedMid: selected.mid || ''
+    };
+  }
+
+  async function queueMutationLocked(kind, input) {
+    const action = kind === 'add-next' ? 'queue-add-next' : 'queue-move';
+    if (!enabled) return disabledState({ action });
+    if (!session || !session.isAlive()) {
+      return baseState({ action, ok: false, running: false, code: 'browser-disconnected', error: '有界面播放器连接已断开' });
+    }
+    if (kind === 'add-next') {
+      const mid = String(input && (input.mid || input.songmid) || '').trim();
+      if (!isValidMid(mid)) return baseState({ action, ok: false, code: 'invalid-mid', error: '歌曲编号不正确' });
+    } else {
+      const from = Number(input && input.from);
+      const to = Number(input && input.to);
+      if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < 0) {
+        return baseState({ action, ok: false, code: 'queue-index-invalid', error: queueIndexErrorMessage('queue-index-invalid') });
+      }
+    }
+    let snap;
+    try {
+      snap = await readSnapshotResilientLocked();
+    } catch (error) {
+      return baseState({
+        action,
+        ok: false,
+        running: Boolean(session && session.isAlive()),
+        code: error.code || 'page-not-ready',
+        error: error.message || '读取官网播放器状态失败'
+      });
+    }
+    if (snap.__wrongPage) return baseState({ action, ok: false, code: 'wrong-page', error: '官网页面跳转到了播放器以外' });
+    const state = normalizeState(snap, { action });
+    if (state.loginRequired) {
+      return { ...state, ok: false, action, code: 'login-required', error: '请先在电脑专用 QQ 音乐窗口登录' };
+    }
+    let response;
+    try {
+      const expression = kind === 'add-next'
+        ? queueAddNextExpression(origin, input)
+        : queueMoveExpression(origin, input && input.from, input && input.to);
+      response = await session.evaluate(expression, { awaitPromise: false, timeout: evaluateTimeoutMs });
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+      return { ...state, ok: false, action, code: error.code || 'evaluation-failed', error: error.message || '调整 QQ 播放队列失败' };
+    }
+    if (!response || response.ok !== true) {
+      const code = (response && response.code) || 'queue-write-failed';
+      return { ...state, ok: false, action, code, error: queueIndexErrorMessage(code) };
+    }
+    return {
+      ...state,
+      ok: true,
+      action,
+      source: 'qq-web',
+      code: null,
+      error: null,
+      queueIndex: Number.isInteger(Number(response.index)) ? Number(response.index) : state.currentIndex,
+      queueLength: Number.isFinite(Number(response.queueLength)) ? Number(response.queueLength) : state.count
     };
   }
 
@@ -3610,6 +3848,8 @@ function createQQWebAdapter(options = {}) {
     queue: () => enqueue(queueLocked),
     selectQueueIndex: (index) => enqueue(() => selectQueueIndexLocked(index)),
     queuePlay: (index) => enqueue(() => queuePlayLocked(index)),
+    queueAddNext: (song) => enqueue(() => queueMutationLocked('add-next', song)),
+    queueMove: (from, to) => enqueue(() => queueMutationLocked('move', { from, to })),
     accountPlaylists: () => enqueue(accountPlaylistsLocked),
     accountPlaylist: (id) => enqueue(() => accountPlaylistLocked(id)),
     reconnect: () => enqueue(reconnectLocked),
@@ -3637,6 +3877,9 @@ module.exports = {
   seekExpression,
   queueExpression,
   selectQueueIndexExpression,
+  queueAddNextExpression,
+  queueMoveExpression,
+  pageQueueMutation,
   accountPlaylistsExpression,
   accountPlaylistExpression,
   pageSnapshot,

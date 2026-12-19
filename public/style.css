@@ -180,7 +180,7 @@ button:active:not(:disabled):not(.lyrics-jump):not(.dock-handle):not(.mode-btn) 
 
 .queuelist { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .queue-item {
-  display: flex; align-items: center; gap: 8px; padding: 3px 10px;
+  display: flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px;
   border-bottom: 1px solid #262a2f; min-width: 0;
 }
 .queue-item:last-child { border-bottom: 0; }
@@ -194,6 +194,30 @@ button:active:not(:disabled):not(.lyrics-jump):not(.dock-handle):not(.mode-btn) 
   padding: 8px 2px; cursor: pointer; font-size: 14px;
 }
 .q-idx { color: var(--dim); width: 24px; flex: none; font-size: 13px; text-align: center; }
+.queue-add, .queue-drag {
+  flex: none; width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; border: 0; border-radius: 10px; color: var(--dim); cursor: pointer;
+}
+.queue-add svg, .queue-drag svg { width: 19px; height: 19px; display: block; }
+/* 只有带真实鼠标悬停的设备才点亮加号/拖动把手；手机触摸后浏览器会保留悬停态。 */
+@media (hover: hover) and (pointer: fine) {
+  .queue-add:hover, .queue-drag:hover { background: var(--card2); color: var(--fg); }
+}
+.queue-add:active:not(:disabled), .queue-drag:active:not(:disabled) { color: var(--accent); transform: scale(.94); }
+.queue-add:disabled, .queue-drag:disabled { opacity: .4; cursor: default; }
+.queue-add.is-pending { opacity: .45; }
+.queue-item.has-error .queue-add,
+.queue-item.has-error .queue-drag { display: none; }
+.queue-drag { touch-action: none; cursor: grab; }
+.queue-drag:active { cursor: grabbing; }
+.queue-item.is-dragging {
+  position: relative; z-index: 6; background: var(--card2); border-radius: 12px;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, .38);
+}
+.queue-item.is-dragging .queue-drag { color: var(--accent); }
+.queuelist.is-sorting { overflow: visible; }
+body.is-reordering { user-select: none; -webkit-user-select: none; }
 .q-meta { min-width: 0; flex: 1; overflow: hidden; }
 .q-name { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .q-art { display: block; color: var(--dim); font-size: 12.5px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

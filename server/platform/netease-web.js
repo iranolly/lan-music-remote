@@ -181,6 +181,41 @@ function pageOperation(operation, input) {
     } catch { return { ok: false, code: 'button-probe-failed' }; }
   }
 
+  if (operation === 'play-button-click') {
+    // 首播只点击所选目标自己的官方“播放”按钮；由 CDP 携带用户手势执行这次页面内点击，
+    // 因此后台或被其他专用窗口遮挡时也能完成激活，不使用系统鼠标、不置前窗口。
+    try {
+      if (location.origin !== 'https://music.163.com') return { ok: false, code: 'wrong-origin' };
+      const win = frame?.contentWindow;
+      const doc = frame?.contentDocument;
+      if (!frame || !win || !doc) return { ok: false, code: 'frame-missing' };
+      if (win.location.origin !== location.origin) return { ok: false, code: 'wrong-frame-origin' };
+      if (win.location.pathname !== '/' + input.kind ||
+          new URLSearchParams(win.location.search).get('id') !== input.id) return { ok: false, code: 'frame-not-ready' };
+      if (doc.readyState !== 'complete') return { ok: false, code: 'frame-not-ready' };
+      const button = doc.querySelector(
+        `[data-res-action="play"][data-res-id="${input.id}"][data-res-type="${input.kind === 'song' ? '18' : '13'}"]`
+      );
+      if (!button) return { ok: false, code: 'button-missing' };
+      const label = String(button.getAttribute('title') || '') + ' ' + text(button);
+      if (!/播放/.test(label) || /暂停/.test(label)) return { ok: false, code: 'button-not-play' };
+      const rect = button.getBoundingClientRect();
+      if (!(rect.width > 0 && rect.height > 0)) return { ok: false, code: 'button-offscreen' };
+      const style = win.getComputedStyle(button);
+      if (style.visibility === 'hidden' || style.display === 'none' || style.pointerEvents === 'none') {
+        return { ok: false, code: 'button-obscured' };
+      }
+      if (typeof button.click !== 'function') return { ok: false, code: 'button-not-clickable' };
+      button.click();
+      return {
+        ok: true, clicked: 1, buttonId: String(button.dataset?.resId || input.id),
+        buttonType: String(button.dataset?.resType || ''), buttonText: text(button),
+        framePath: win.location.pathname, frameId: new URLSearchParams(win.location.search).get('id') || '',
+        barActiveId: idOf(activeTrack), hidden: document.visibilityState !== 'visible'
+      };
+    } catch { return { ok: false, code: 'button-click-failed' }; }
+  }
+
   if (operation === 'seek' || operation === 'volume') {
     if (operation === 'seek' && input?.id &&
       (idOf(activeTrack) !== input.id || preview || restricted || loggedIn === false || playing !== input.playing)) return false;
@@ -305,6 +340,119 @@ function pageOperation(operation, input) {
       return true;
     } catch { return false; }
   }
+
+  if (operation === 'queue-add-next' || operation === 'queue-move') {
+    const queueClass = window.nm && window.nm.w && window.nm.w.sD4o;
+    const queueStore = queueClass && typeof queueClass.fI8S === 'function' ? queueClass.fI8S() : null;
+    const eventBus = window.nej && window.nej.v;
+    if (!queueClass || !queueStore || typeof queueStore.bGB6u !== 'function' || typeof queueStore.px8e !== 'function' ||
+        typeof queueStore.bar8O !== 'function' || !queueStore.oe2w || typeof queueStore.fz6S === 'undefined' ||
+        !eventBus || typeof eventBus.z2e !== 'function') {
+      return { ok: false, code: 'queue-unavailable' };
+    }
+    const list = queueStore.bGB6u();
+    if (!Array.isArray(list)) return { ok: false, code: 'queue-unavailable' };
+    const persist = (index) => {
+      queueStore.fz6S = index;
+      if (queueStore.oe2w) queueStore.oe2w.index = index;
+      queueStore.bar8O();
+      const nmx = window.nm && window.nm.x;
+      if (nmx && typeof nmx.GD0K === 'function') nmx.GD0K(queueStore.oe2w);
+    };
+    const placeNextInRandom = (nextTrack, currentTrack) => {
+      if (!queueStore.oe2w || queueStore.oe2w.mode !== 5 || !Array.isArray(queueStore.AY0O) || !nextTrack) return;
+      const order = queueStore.AY0O.slice();
+      const existing = order.indexOf(nextTrack);
+      if (existing >= 0) order.splice(existing, 1);
+      const at = currentTrack ? order.indexOf(currentTrack) : -1;
+      if (at >= 0) order.splice(at + 1, 0, nextTrack);
+      else order.unshift(nextTrack);
+      queueStore.AY0O = order;
+    };
+    if (operation === 'queue-move') {
+      const from = Number(input && input.from);
+      const to = Number(input && input.to);
+      if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < 0 || from >= list.length || to >= list.length) {
+        return { ok: false, code: 'queue-index-invalid' };
+      }
+      if (from === to) {
+        return { ok: true, action: 'queue-move', from, to, noop: true, currentIndex: list.indexOf(queueStore.px8e()), total: list.length };
+      }
+      const current = queueStore.px8e();
+      const moved = list.splice(from, 1)[0];
+      list.splice(to, 0, moved);
+      let currentIndex = current ? list.indexOf(current) : -1;
+      if (currentIndex < 0) currentIndex = Math.max(0, Math.min(Number(queueStore.fz6S) || 0, list.length - 1));
+      persist(currentIndex);
+      eventBus.z2e(queueClass, 'queuechange', { cmd: 'move' });
+      return { ok: true, action: 'queue-move', from, to, currentIndex, total: list.length };
+    }
+    const rawId = String(input && input.id || '');
+    if (!/^[1-9]\d{0,15}$/.test(rawId)) return { ok: false, code: 'invalid-id' };
+    const currentBefore = queueStore.px8e();
+    const existingIndex = list.findIndex(item => item && String(item.id) === rawId);
+    if (existingIndex >= 0 && currentBefore && String(currentBefore.id) === rawId) {
+      return { ok: true, action: 'queue-add-next', already: true, currentIndex: list.indexOf(currentBefore), total: list.length };
+    }
+    if (existingIndex >= 0) {
+      const existing = list.splice(existingIndex, 1)[0];
+      const currentIndexAfter = currentBefore ? list.indexOf(currentBefore) : -1;
+      const insertAt = currentIndexAfter >= 0 ? currentIndexAfter + 1 : 0;
+      list.splice(insertAt, 0, existing);
+      let nextCurrent = currentBefore ? list.indexOf(currentBefore) : -1;
+      if (nextCurrent < 0) nextCurrent = 0;
+      placeNextInRandom(existing, currentBefore);
+      persist(nextCurrent);
+      eventBus.z2e(queueClass, 'queuechange', { cmd: 'addto' });
+      return { ok: true, action: 'queue-add-next', index: insertAt, currentIndex: nextCurrent, total: list.length, already: false };
+    }
+    return (async () => {
+      let response;
+      try {
+        response = await fetch('/api/song/detail?ids=' + encodeURIComponent(JSON.stringify([rawId])), { credentials: 'same-origin' });
+      } catch { return { ok: false, code: 'track-unavailable' }; }
+      if (!response || !response.ok) return { ok: false, code: 'track-unavailable' };
+      let data = null;
+      try { data = await response.json(); } catch {}
+      const raw = data && data.code === 200 && Array.isArray(data.songs)
+        ? data.songs.find(song => String(song.id) === rawId) : null;
+      if (!raw || typeof raw.name !== 'string' || !raw.name) return { ok: false, code: 'track-unavailable' };
+      const artists = (raw.artists || raw.ar || []).map(artist => ({ id: artist.id, name: artist.name }));
+      const album = raw.album || raw.al || {};
+      const song = {
+        id: raw.id, name: raw.name, artists,
+        album: { id: album.id, name: album.name || '', picUrl: album.picUrl || album.pic || '' },
+        duration: Number(raw.duration || raw.dt || 0) || 0,
+        mvid: raw.mv || raw.mvid || 0
+      };
+      const current = queueStore.px8e();
+      const duplicate = list.findIndex(item => item && String(item.id) === String(song.id));
+      if (duplicate >= 0) {
+        if (current && String(current.id) === String(song.id)) {
+          return { ok: true, action: 'queue-add-next', already: true, currentIndex: list.indexOf(current), total: list.length };
+        }
+        const existing = list.splice(duplicate, 1)[0];
+        const afterIndex = current ? list.indexOf(current) : -1;
+        const insertAt = afterIndex >= 0 ? afterIndex + 1 : 0;
+        list.splice(insertAt, 0, existing);
+        let nextCurrent = current ? list.indexOf(current) : -1;
+        if (nextCurrent < 0) nextCurrent = 0;
+        placeNextInRandom(existing, current);
+        persist(nextCurrent);
+        eventBus.z2e(queueClass, 'queuechange', { cmd: 'addto' });
+        return { ok: true, action: 'queue-add-next', index: insertAt, currentIndex: nextCurrent, total: list.length, already: false };
+      }
+      const currentIndexAfter = current ? list.indexOf(current) : -1;
+      const insertAt = currentIndexAfter >= 0 ? currentIndexAfter + 1 : 0;
+      list.splice(insertAt, 0, song);
+      let nextCurrent = current ? list.indexOf(current) : -1;
+      if (nextCurrent < 0) nextCurrent = 0;
+      placeNextInRandom(song, current);
+      persist(nextCurrent);
+      eventBus.z2e(queueClass, 'queuechange', { cmd: 'addto' });
+      return { ok: true, action: 'queue-add-next', index: insertAt, currentIndex: nextCurrent, total: list.length, already: false };
+    })();
+  }
   return null;
 }
 
@@ -319,7 +467,7 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
     if (!session?.isAlive()) return null;
     return session.evaluate(
       `(${pageOperation.toString()})(${JSON.stringify(operation)}, ${JSON.stringify(input)})`,
-      { awaitPromise: operation === 'playlist' }
+      { awaitPromise: operation === 'playlist' || operation === 'queue-add-next' }
     );
   }
 
@@ -336,7 +484,7 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
           seekable: raw.duration > 0 && !raw.preview, firstPlayRequired: needsGesture,
           code: loginRequired ? 'login-required' : needsGesture ? 'needs-user-gesture' : null,
           error: loginRequired ? '请在电脑专用 Chrome 的网易云音乐窗口扫码登录'
-            : needsGesture ? 'Chrome 拦截了自动播放，请在电脑网易云音乐窗口点一次播放，再回手机重试' : null,
+            : needsGesture ? (allowFirstPlayClick ? '等待你在手机点选歌曲或按播放，电脑会自动激活首次播放' : 'Chrome 拦截了自动播放，请在电脑网易云音乐窗口点一次播放，再回手机重试') : null,
           status: raw.playing ? 'Playing' : (needsGesture ? 'Blocked' : (raw.id ? 'Paused' : 'Stopped'))
         };
       }
@@ -443,6 +591,13 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
     }
     if (requested === 'favorite') return browse(() => favorite(before));
     if (!['play', 'next', 'prev'].includes(requested)) return fail('unsupported', '网易云网页未提供可确认的此项操作', 501);
+    if (requested === 'play' && allowFirstPlayClick && before.id &&
+        (before.code === 'needs-user-gesture' || before.activated !== true) &&
+        !before.restricted && !before.preview) {
+      // 重启后新文档尚未获得用户激活，官网可能停在首播提示或普通暂停；手机按播放时
+      // 走与点选该当前曲相同的受控首播路径，不靠不带手势的播放栏按钮点击硬试。
+      return playItem('song', before.id);
+    }
     const blocks = getSession()?.info().autoplayBlocks;
     if (!await page('act', requested)) return fail('control-unavailable', '网易云音乐播放控件不可用');
     return verifyPlayback(requested === 'play' ? before.id : '', before, blocks, requested !== 'play');
@@ -453,16 +608,18 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
       return blocked;
     }
     const session = getSession();
-    if (!session || !session.isAlive() || typeof session.clickAt !== 'function') return blocked;
+    if (!session || !session.isAlive() || typeof session.activateOfficialPrompt !== 'function') return blocked;
     const current = await status();
     if (!current.ok) return current.loginRequired ? fail('login-required', current.error || '请在电脑专用 Chrome 的网易云音乐窗口扫码登录', 409, current) : current;
     if (current.playing || current.activated === true || current.restricted || current.preview) return blocked;
     if (kind === 'song' && current.id !== id) return blocked;
-    const probe = await page('play-button', { kind, id });
-    if (!probe || probe.ok !== true || probe.buttonId !== id) return blocked;
     const clickMeta = { officialPlayClick: true, clickCount: 1 };
+    let clicked;
     try {
-      await session.clickAt(probe.x, probe.y);
+      clicked = await session.activateOfficialPrompt(
+        `(${pageOperation.toString()})(${JSON.stringify('play-button-click')}, ${JSON.stringify({ kind, id })})`,
+        { awaitPromise: false, timeout: 5000 }
+      );
     } catch (error) {
       const code = error && error.code;
       if (code === 'input-click-disabled') return blocked;
@@ -476,6 +633,7 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
         ...clickMeta, officialPlayClick: false, clickCount: 0
       });
     }
+    if (!clicked || clicked.ok !== true || clicked.clicked !== 1) return blocked;
     const expectedId = kind === 'song' ? id : '';
     const deadline = Date.now() + verifyMs;
     let previous = null;
@@ -568,6 +726,47 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
     return verifyPlayback(track.id, before, blocks);
   }
 
+  function queueMutationError(result, fallback) {
+    const code = (result && result.code) || 'queue-unavailable';
+    const messages = {
+      'invalid-id': '歌曲编号不正确',
+      'track-unavailable': '网易云官网无法确认这首歌，暂时不能添加',
+      'queue-index-invalid': '队列位置不正确，请刷新后重试',
+      'queue-unavailable': '网易云播放队列尚未就绪，请稍后重试'
+    };
+    const statusCode = code === 'invalid-id' || code === 'queue-index-invalid' ? 400 : (code === 'track-unavailable' ? 404 : 409);
+    return fail(code, messages[code] || fallback, statusCode);
+  }
+
+  async function queueAddNext(rawId) {
+    const id = normalizeId(rawId);
+    if (!id) return fail('invalid-id', '歌曲编号不正确', 400);
+    const state = await status();
+    if (!state.ok) return state;
+    const result = await page('queue-add-next', { id });
+    if (!result || result.ok !== true) return queueMutationError(result, '未能添加到下一首');
+    return {
+      ...state, ok: true, action: 'queue-add-next', already: Boolean(result.already),
+      index: Number(result.index), currentIndex: Number(result.currentIndex), total: Number(result.total)
+    };
+  }
+
+  async function queueMove(from, to) {
+    const f = Number(from);
+    const t = Number(to);
+    if (!Number.isInteger(f) || !Number.isInteger(t) || f < 0 || t < 0) {
+      return fail('queue-index-invalid', '队列位置不正确，请刷新后重试', 400);
+    }
+    const state = await status();
+    if (!state.ok) return state;
+    const result = await page('queue-move', { from: f, to: t });
+    if (!result || result.ok !== true) return queueMutationError(result, '调整播放顺序失败');
+    return {
+      ...state, ok: true, action: 'queue-move', from: f, to: t,
+      currentIndex: Number(result.currentIndex), total: Number(result.total)
+    };
+  }
+
   async function seek(platform, position, expectedId) {
     const readStarted = Date.now();
     const before = await status();
@@ -649,7 +848,7 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
   }
 
   return {
-    status, act, seek, queue, queuePlay, playbackGate,
+    status, act, seek, queue, queuePlay, queueAddNext, queueMove, playbackGate,
     playItem: (kind, id) => browse(() => playItem(kind, id)),
     mine: () => browse(mine),
     playlist: id => browse(() => playlist(id))

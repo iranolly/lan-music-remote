@@ -77,9 +77,12 @@ function createChromeService(options = {}) {
     neAct: ne.act,
     seek: ne.seek,
     getQueue: ne.queue,
-    actQueue: (action, body) => action === 'play'
-      ? ne.queuePlay(Number(body.index))
-      : { ok: false, status: 501, error: '网易云网页队列支持查看和点播' },
+    actQueue: (action, body) => {
+      if (action === 'play') return ne.queuePlay(Number(body.index));
+      if (action === 'add-next') return ne.queueAddNext(body.id !== undefined ? body.id : (body.track && body.track.id));
+      if (action === 'move') return ne.queueMove(Number(body.from), Number(body.to));
+      return { ok: false, status: 501, error: '网易云网页队列支持查看、点播、添加到下一首和调整顺序' };
+    },
     getMine: ne.mine,
     getPlaylist: (_, id, { account } = {}) => account ? ne.playlist(id) : { ok: false, fallbackToPublic: true },
     nePlaybackGate: async action => {

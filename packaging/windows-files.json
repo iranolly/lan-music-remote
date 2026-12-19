@@ -1,5 +1,5 @@
 {
-  "entry": "lan-music-remote-1.3.0",
+  "entry": "lan-music-remote-1.3.1",
   "files": [
     "README.md",
     "allow-firewall.cmd",

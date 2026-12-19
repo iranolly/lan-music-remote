@@ -454,17 +454,17 @@ test('F4/F5 步骤标题去重、320 重开简短不截断、输入占位文字�
     await pairOnce(browser);
     await browser.waitFor("document.getElementById('song').textContent === '海风信号（模拟曲目）'");
 
-    // 首播步骤弹层只留一个可见标题，正文/步骤仍完整。
+    // 登录步骤弹层只留一个可见标题，正文/步骤仍完整。
     fx.model.ne.playing = false; fx.model.ne.status = 'Paused';
     Object.assign(fx.model.qq, {
-      ok: true, web: true, running: true, loggedIn: true, loginRequired: false,
-      firstPlayRequired: true, known: false, title: '', artist: '', mid: '', playing: false,
+      ok: true, web: true, running: true, loggedIn: false, loginRequired: true,
+      firstPlayRequired: false, known: false, title: '', artist: '', mid: '', playing: false,
       status: 'Unknown', position: 0, duration: 0, seekable: false, transport: false,
-      code: 'no-track', error: '尚未选择 QQ 音乐歌曲'
+      code: 'login-required', error: '请先登录 QQ 音乐'
     });
     await tick(browser);
     await browser.evalJs("document.querySelector('.tab[data-platform=\"qq\"]').click()");
-    await browser.waitFor("!document.getElementById('qqGuide').hidden && document.getElementById('qqGuide').dataset.kind === 'firstplay'");
+    await browser.waitFor("!document.getElementById('qqGuide').hidden && document.getElementById('qqGuide').dataset.kind === 'login'");
     await browser.evalJs("document.getElementById('qqGuideMore').click()");
     await browser.waitFor("!document.getElementById('sheet').hidden");
     const guideSheet = await browser.evalJs(`(() => {
@@ -477,8 +477,8 @@ test('F4/F5 步骤标题去重、320 重开简短不截断、输入占位文字�
       };
     })()`);
     assert.equal(guideSheet.headings.length, 1, `步骤弹层标题应只出现一次：${JSON.stringify(guideSheet)}`);
-    assert.match(guideSheet.lead, /浏览器只允许官网窗口首次手动启动/);
-    assert.ok(guideSheet.steps >= 0);
+    assert.match(guideSheet.lead, /扫码|登录/);
+    assert.ok(guideSheet.steps >= 1);
     await browser.evalJs('closeSheet()');
     await sleep(80);
 

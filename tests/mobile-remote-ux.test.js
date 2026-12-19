@@ -3,7 +3,7 @@
 // 手机遥控首版布局与交互回归：隔离假后端 + 无头 Edge（非真实账号/真实音频/实体手机）。
 // 覆盖报告八条标准：三尺寸不横溢、播放坞常驻与安全区留白、换台不劫持控制与双播警告、
 // 稳定高度与轮询不换节点/不丢焦点、慢/失败点播就地反馈与重试、最后搜索获胜、
-// 队列高亮/滚动保持与 320 首播折叠状态条、桌面两栏固定播放卡。
+// 队列高亮/滚动保持与 320 首播不再占用顶部提示条、桌面两栏固定播放卡。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createFixture, PAIR_CODE } = require('./mobile-remote-ux-fixture');
@@ -55,7 +55,7 @@ function assertDockButtonsStable(before, after, label) {
   }
 }
 
-test('首版布局：三尺寸不横溢、播放坞常驻与来源分离、320 首播折叠条、轮询稳定、桌面两栏', async (t) => {
+test('首版布局：三尺寸不横溢、播放坞常驻与来源分离、320 待首播无顶部提示条、轮询稳定、桌面两栏', async (t) => {
   if (!findEdgeBinary()) { t.skip('Microsoft Edge not found on this host'); return; }
   const fixture = await createFixture().start();
   let browser = null;
@@ -233,7 +233,7 @@ test('首版布局：三尺寸不横溢、播放坞常驻与来源分离、320 �
     assert.equal(fixture.model.qq.playing, false);
     assert.equal(fixture.model.ne.playing, true);
 
-    // 320×568：首播拦截折叠状态条 ≤72 像素，播放坞和搜索框仍在首屏；成功后收起、播放坞位置不变。
+    // 320×568：待首播不再占用顶部提示条，播放坞和搜索框仍在首屏；首播成功后播放坞位置/按钮不变。
     await setViewport(browser, 320, 568, true);
     await browser.evalJs("window.scrollTo(0, 0)");
     fixture.setState('qq', {
@@ -242,7 +242,7 @@ test('首版布局：三尺寸不横溢、播放坞常驻与来源分离、320 �
       position: 0, duration: 0, seekable: false, transport: false, code: 'no-track', error: '尚未选择 QQ 音乐歌曲'
     });
     await browser.evalJs("document.querySelector('.tab[data-platform=\"qq\"]').click()");
-    await browser.waitFor("!document.getElementById('qqGuide').hidden && document.getElementById('qqGuide').dataset.kind === 'firstplay'");
+    await browser.waitFor("document.getElementById('qqGuide').hidden && document.querySelector('.tab.on')?.dataset.platform === 'qq'");
     const narrow = await browser.evalJs(`(() => {
       const guide = document.getElementById('qqGuide').getBoundingClientRect();
       const dock = document.getElementById('playerDock').getBoundingClientRect();
@@ -251,34 +251,35 @@ test('首版布局：三尺寸不横溢、播放坞常驻与来源分离、320 �
       return {
         viewport: { w: innerWidth, h: innerHeight },
         overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        guideHidden: document.getElementById('qqGuide').hidden,
         guide: { top: guide.top, height: guide.height, bottom: guide.bottom },
         dock: { top: dock.top, bottom: dock.bottom, left: dock.left, right: dock.right },
         search: { top: search.top, bottom: search.bottom },
         toggle: { w: btn.width, h: btn.height, bottom: btn.bottom },
-        guideText: document.getElementById('qqGuide').textContent,
+        pageHasFirstPlayHint: document.body.innerText.includes('首次播放会自动开始'),
         source: document.getElementById('soundSource').dataset.source
       };
     })()`);
     assert.equal(narrow.viewport.w, 320);
-    assert.equal(narrow.overflow, 0, `320 首播引导横向溢出 ${JSON.stringify(narrow)}`);
-    assert.ok(narrow.guide.height <= 72, `折叠状态条高度 ${narrow.guide.height}`);
-    assert.ok(narrow.guide.top >= 0 && narrow.guide.bottom <= narrow.dock.top);
+    assert.equal(narrow.overflow, 0, `320 待首播横向溢出 ${JSON.stringify(narrow)}`);
+    assert.equal(narrow.guideHidden, true);
+    assert.equal(narrow.guide.height, 0);
+    assert.equal(narrow.pageHasFirstPlayHint, false);
     assert.ok(narrow.search.top >= 0 && narrow.search.bottom <= narrow.dock.top, `320 搜索框被遮或不在首屏 ${JSON.stringify(narrow)}`);
     assert.ok(narrow.dock.top >= 0 && narrow.dock.bottom <= narrow.viewport.h);
     assert.ok(narrow.toggle.w >= 44 && narrow.toggle.h >= 44);
-    assert.match(narrow.guideText, /首次播放/);
     assert.equal(narrow.source, 'ne');
-    const buttonsWithGuide = await browser.evalJs(DOCK_BUTTONS_JS);
+    const buttonsBeforePlay = await browser.evalJs(DOCK_BUTTONS_JS);
     // 长文本/无空格英文在 320 也不横溢。
     fixture.setState('ne', { title: 'Supercalifragilisticexpialidocious_Unbroken_English_Title_Without_Any_Spaces_To_Test_Overflow_1234567890', artist: 'UnbrokenArtistNameWithoutSpaces_0123456789' });
     await tick(browser);
     assert.equal(await browser.evalJs('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0);
-    // 首播成功后引导收起，播放坞位置/按钮不变。
+    // 首播成功后播放坞位置/按钮不变。
     fixture.setState('qq', { known: true, mid: '002cZQWJ4cEjkr', title: '夜航（模拟曲目）', artist: '虚构电台', duration: 150, position: 0, seekable: true, transport: true, playing: true, status: 'Playing', firstPlayRequired: false, code: null, error: null });
     fixture.setState('ne', { playing: false, status: 'Paused', title: '海风信号（模拟曲目）', artist: '虚构组合' });
     await tick(browser);
     await browser.waitFor("document.getElementById('qqGuide').hidden && document.getElementById('soundSource').dataset.source === 'qq'");
-    assertDockButtonsStable(buttonsWithGuide, await browser.evalJs(DOCK_BUTTONS_JS), '首播引导收起');
+    assertDockButtonsStable(buttonsBeforePlay, await browser.evalJs(DOCK_BUTTONS_JS), '首播状态变化');
     assert.equal(await browser.evalJs("document.querySelector('.tab.on')?.dataset.platform"), 'qq');
 
     // 390：36 首队列下滚动到第 25 首与列表底部，播放坞都在屏内，末行不被遮，可暂停/续播。

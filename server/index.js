@@ -9,7 +9,7 @@ const crypto = require('crypto');
 
 const { createQQWebService } = require('./qq-web-service');
 const { isValidMid } = require('./platform/qq-web');
-const { buildQQPlayerQueue } = require('./platform/qq-web-queue');
+const { buildQQPlayerQueue, normalizeSong } = require('./platform/qq-web-queue');
 const { PlaylistError, playlistNetease, playlistQQ } = require('./playlist');
 const { ShortLinkError, resolveShortLink } = require('./short-link');
 const { findSensitiveLeak, sanitizeText } = require('./sanitize');
@@ -926,15 +926,45 @@ function createServer(options = {}) {
       if (p === '/api/queue' && req.method === 'POST') {
         const b = await readBody(req);
         const action = String(b.action || '');
-        if (!['play', 'add-next', 'remove'].includes(action)) {
-          return json(res, { ok: false, code: 'invalid-action', error: '队列 action 必须是 play、add-next 或 remove' }, 400);
+        if (!['play', 'add-next', 'move', 'remove'].includes(action)) {
+          return json(res, { ok: false, code: 'invalid-action', error: '队列 action 必须是 play、add-next、move 或 remove' }, 400);
+        }
+        if (action === 'move') {
+          const from = Number(b.from);
+          const to = Number(b.to);
+          if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < 0) {
+            return json(res, { ok: false, code: 'queue-index-invalid', error: '队列位置不正确' }, 400);
+          }
         }
         if (b.platform === 'qq') {
           if (!qqWeb) {
             return json(res, { ok: false, code: 'unsupported', error: 'QQ 播放队列需要在电脑专用 QQ 音乐窗口登录后使用' }, 501);
           }
+          if (action === 'add-next') {
+            const mid = String(b.id || (b.track && b.track.id) || '').trim();
+            if (!isValidMid(mid)) {
+              return json(res, { ok: false, code: 'invalid-mid', error: '歌曲编号不正确' }, 400);
+            }
+            const track = await lookupQQTrack(mid);
+            if (!track) {
+              return json(res, { ok: false, code: 'track-unavailable', error: 'QQ 官网无法确认此曲目' }, 404);
+            }
+            let song = null;
+            try { song = normalizeSong(track); } catch (_) {}
+            if (!song) {
+              return json(res, { ok: false, code: 'track-unavailable', error: 'QQ 官网无法确认此曲目' }, 404);
+            }
+            const r = await qqWeb.queueAddNext(song);
+            stateCache.t = 0;
+            return json(res, r, r && r.ok ? 200 : qqWebErrorStatus(r));
+          }
+          if (action === 'move') {
+            const r = await qqWeb.queueMove(Number(b.from), Number(b.to));
+            stateCache.t = 0;
+            return json(res, r, r && r.ok ? 200 : qqWebErrorStatus(r));
+          }
           if (action !== 'play') {
-            return json(res, { ok: false, code: 'unsupported', error: 'QQ 队列仅支持点播，暂不支持添加下一首或移出' }, 400);
+            return json(res, { ok: false, code: 'unsupported', error: 'QQ 队列暂不支持移出歌曲' }, 400);
           }
           const index = Number(b.index);
           if (!Number.isInteger(index) || index < 0) {

@@ -340,8 +340,33 @@ function createFixture() {
         }
         if (body.action === 'add-next') {
           const list = model.queues[platform];
-          list.splice(Math.min(list.length, queueIndex(platform) + 1), 0, body.track || body.song || {});
-          return json(res, { ok: true, action: 'add-next' });
+          const id = String(body.id || (body.track && (body.track.id || body.track.mid)) || '');
+          const found = (model.catalog[platform] || []).find(t => String(t.id || t.mid) === id);
+          const base = found || (body.track && body.track.name ? body.track : buildTrack(platform, list.length, { id: id || undefined, mid: id || undefined }));
+          const track = platform === 'qq'
+            ? { ...base, mid: base.mid || id, id: base.id || base.mid || id }
+            : { ...base, id: base.id || id };
+          const at = Math.min(list.length, queueIndex(platform) + 1);
+          list.splice(at, 0, track);
+          return json(res, { ok: true, action: 'add-next', index: at, total: list.length });
+        }
+        if (body.action === 'move') {
+          const from = Number(body.from);
+          const to = Number(body.to);
+          const list = model.queues[platform];
+          if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < 0 || from >= list.length || to >= list.length) {
+            return json(res, { ok: false, code: 'queue-index-invalid', error: '队列位置不正确' }, 400);
+          }
+          if (from !== to) {
+            const d = model[platform];
+            const oldIndex = queueIndex(platform);
+            const currentTrack = list[oldIndex];
+            const [item] = list.splice(from, 1);
+            list.splice(to, 0, item);
+            const newIndex = currentTrack ? list.indexOf(currentTrack) : oldIndex;
+            d.queueIndex = newIndex >= 0 ? newIndex : oldIndex;
+          }
+          return json(res, { ok: true, action: 'move', from, to, currentIndex: queueIndex(platform), total: list.length });
         }
         return json(res, { ok: false, error: '不支持的队列操作' }, 400);
       }

@@ -12,6 +12,7 @@ const { createServer } = require('../server/index');
 const { createNeteaseWeb, pageOperation } = require('../server/platform/netease-web');
 
 function probeEnv(overrides = {}) {
+  let clicks = 0;
   const activeAnchor = { getAttribute: () => `/song?id=${overrides.activeId ?? '125'}` };
   const overlay = { tagName: 'DIV', closest: () => null };
   const button = {
@@ -20,7 +21,8 @@ function probeEnv(overrides = {}) {
     textContent: overrides.buttonText ?? '播放',
     getBoundingClientRect: () => overrides.buttonRect || { left: 100, top: 80, width: 66, height: 31 },
     closest: () => null,
-    contains: el => el === button
+    contains: el => el === button,
+    click: () => { clicks++; }
   };
   const bar = {
     querySelectorAll: () => [],
@@ -57,7 +59,8 @@ function probeEnv(overrides = {}) {
   const window = { innerWidth: overrides.vw ?? 800, innerHeight: overrides.vh ?? 600 };
   return {
     document, window, location: { origin: 'https://music.163.com' },
-    HTMLMediaElement: class {}, navigator: { userActivation: { hasBeenActive: false } }, URLSearchParams
+    HTMLMediaElement: class {}, navigator: { userActivation: { hasBeenActive: false } }, URLSearchParams,
+    __clicks: () => clicks
   };
 }
 
@@ -89,6 +92,37 @@ test('网易云目标播放按钮探测只命中真实可见且对应目标的�
     const result = run(overrides);
     assert.equal(result.ok, false, JSON.stringify(result));
     assert.equal(result.code, code, JSON.stringify(overrides));
+  }
+});
+
+test('网易云页面内首播点击不依赖窗口可见，只点击对应目标官方播放按钮', () => {
+  const env = probeEnv({ visibility: 'hidden' });
+  const result = vm.runInNewContext(
+    '(' + pageOperation.toString() + ')("play-button-click", { kind: "song", id: "125" })',
+    env
+  );
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.clicked, 1);
+  assert.equal(result.hidden, true);
+  assert.equal(result.buttonId, '125');
+  assert.equal(env.__clicks(), 1);
+
+  for (const [overrides, code] of [
+    [{ noButton: true }, 'button-missing'],
+    [{ buttonTitle: '暂停' }, 'button-not-play'],
+    [{ pathname: '/playlist' }, 'frame-not-ready'],
+    [{ search: '?id=999' }, 'frame-not-ready'],
+    [{ buttonRect: { left: 0, top: 0, width: 0, height: 0 } }, 'button-offscreen'],
+    [{ buttonStyle: { visibility: 'hidden', display: 'block', pointerEvents: 'auto' } }, 'button-obscured']
+  ]) {
+    const env = probeEnv(overrides);
+    const clicked = vm.runInNewContext(
+      '(' + pageOperation.toString() + ')("play-button-click", { kind: "song", id: "125" })',
+      env
+    );
+    assert.equal(clicked.ok, false, JSON.stringify(clicked));
+    assert.equal(clicked.code, code, JSON.stringify(overrides));
+    assert.equal(env.__clicks(), 0);
   }
 });
 
@@ -184,7 +218,7 @@ function makeSession(options = {}) {
   const state = {
     loggedIn: options.loggedIn !== false,
     activated: options.activated === true,
-    blocked: false,
+    blocked: options.initialBlocked === true,
     playing: options.playing === true,
     id: options.initialId !== undefined ? options.initialId : 'old',
     position: options.position || 0,
@@ -194,7 +228,7 @@ function makeSession(options = {}) {
     preview: false
   };
   let dead = false;
-  const calls = { playItem: 0, probe: 0, clickArgs: [], pause: 0 };
+  const calls = { playItem: 0, gestures: 0, clicks: 0, pause: 0 };
   const session = {
     isAlive: () => !dead && !options.aliveFalse,
     info: () => ({ autoplayBlocks: state.blocked ? 1 : 0 }),
@@ -225,7 +259,7 @@ function makeSession(options = {}) {
           state.playing = false;
           return true;
         }
-        state.id = '125';
+        state.id = expression.match(/"id":"([^"]+)"/)?.[1] || '125';
         if (state.activated || options.alwaysPlay) {
           state.playing = true;
           state.blocked = false;
@@ -236,15 +270,6 @@ function makeSession(options = {}) {
           state.playing = false;
         }
         return true;
-      }
-      if (operation === 'play-button') {
-        calls.probe++;
-        if (options.probeFail) return { ok: false, code: 'button-obscured' };
-        return {
-          ok: true, x: options.probeX ?? 133, y: options.probeY ?? 95.5,
-          buttonId: '125', buttonType: '18', buttonText: '播放',
-          framePath: '/song', frameId: '125', barActiveId: state.id
-        };
       }
       if (operation === 'act') {
         if (String(expression).includes('"pause"')) {
@@ -257,35 +282,41 @@ function makeSession(options = {}) {
       }
       throw new Error('unexpected page operation: ' + operation);
     },
-    async clickAt(x, y) {
-      calls.clickArgs.push({ x, y });
+    async activateOfficialPrompt(expression) {
+      if (dead) throw Object.assign(new Error('closed'), { code: 'page-closed' });
+      const operation = expression.match(/\)\("([\w-]+)"/)?.[1];
+      if (operation !== 'play-button-click') throw new Error('unexpected gesture operation: ' + operation);
+      const targetId = expression.match(/"id":"([^"]+)"/)?.[1] || '125';
+      calls.gestures++;
+      if (options.clickFail) return { ok: false, code: 'button-obscured' };
       if (options.clickError) throw Object.assign(new Error('click failed'), { code: options.clickError });
+      calls.clicks++;
       if (options.afterClickWrongTrack) {
         state.activated = true; state.blocked = false; state.id = 'old';
         state.playing = true; state.position = 1; state.progress = true;
-        return { ok: true, x, y };
+        return { ok: true, clicked: 1, buttonId: targetId, hidden: true };
       }
       if (options.afterClickNoProgress) {
-        state.activated = true; state.blocked = false; state.id = '125';
+        state.activated = true; state.blocked = false; state.id = targetId;
         state.playing = true; state.position = 0; state.progress = false;
-        return { ok: true, x, y };
+        return { ok: true, clicked: 1, buttonId: targetId, hidden: true };
       }
-      if (options.afterClickDead) { dead = true; return { ok: true, x, y }; }
+      if (options.afterClickDead) { dead = true; return { ok: true, clicked: 1, buttonId: targetId, hidden: true }; }
       if (options.afterClickLoginExpired) {
         state.activated = true; state.loggedIn = false;
-        return { ok: true, x, y };
+        return { ok: true, clicked: 1, buttonId: targetId, hidden: true };
       }
-      state.activated = true; state.blocked = false; state.id = '125';
+      state.activated = true; state.blocked = false; state.id = targetId;
       state.playing = true; state.position = Math.max(1, state.position); state.progress = true;
-      return { ok: true, x, y };
+      return { ok: true, clicked: 1, buttonId: targetId, hidden: true };
     }
   };
   return { session, state, calls };
 }
 
-test('网易云首播：常规路径阻塞时只点击目标播放按钮一次，空当前曲与已激活路径不误点', async () => {
+test('网易云首播：常规路径阻塞时只通过页面内手势点击目标按钮一次，空当前曲与已激活路径不误点', async () => {
   const opts = { allowFirstPlayClick: true, pollMs: 1, verifyMs: 220 };
-  // 旧当前曲存在、常规路径被 Chrome 拦截：只点击探测到的目标按钮一次。
+  // 旧当前曲存在、常规路径被 Chrome 拦截：只通过页面内用户手势点击目标按钮一次。
   let t = makeSession({ initialId: 'old' });
   let result = await createNeteaseWeb(() => t.session, opts).playItem('song', '125');
   assert.equal(result.ok, true, JSON.stringify(result));
@@ -297,29 +328,25 @@ test('网易云首播：常规路径阻塞时只点击目标播放按钮一次�
   assert.equal(result.officialPlayClick, true);
   assert.equal(result.clickCount, 1);
   assert.equal(t.calls.playItem, 1);
-  assert.equal(t.calls.probe, 1);
-  assert.equal(t.calls.clickArgs.length, 1);
-  assert.deepEqual(t.calls.clickArgs[0], { x: 133, y: 95.5 });
-
-  // 坐标来自页面目标按钮探测结果。
-  t = makeSession({ initialId: 'old', probeX: 321.25, probeY: 456.5 });
-  result = await createNeteaseWeb(() => t.session, opts).playItem('song', '125');
-  assert.equal(result.ok, true, JSON.stringify(result));
-  assert.deepEqual(t.calls.clickArgs, [{ x: 321.25, y: 456.5 }]);
+  assert.equal(t.calls.gestures, 1);
+  assert.equal(t.calls.clicks, 1);
+  assert.equal(typeof t.session.clickAt, 'undefined');
 
   // 空当前曲（无旧曲可读）同样只点目标按钮一次。
   t = makeSession({ initialId: '' });
   result = await createNeteaseWeb(() => t.session, opts).playItem('song', '125');
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(result.officialPlayClick, true);
-  assert.equal(t.calls.clickArgs.length, 1);
+  assert.equal(t.calls.gestures, 1);
+  assert.equal(t.calls.clicks, 1);
 
-  // 默认关闭：保持原有阻塞失败，不调用浏览器输入。
+  // 默认关闭：保持原有阻塞失败，不调用页面手势点击。
   t = makeSession({ initialId: 'old' });
   result = await createNeteaseWeb(() => t.session, { pollMs: 1, verifyMs: 120 }).playItem('song', '125');
   assert.equal(result.ok, false);
   assert.equal(result.code, 'needs-user-gesture');
-  assert.equal(t.calls.clickArgs.length, 0);
+  assert.equal(t.calls.gestures, 0);
+  assert.equal(t.calls.clicks, 0);
   assert.equal(result.officialPlayClick, undefined);
 
   // 同一页面已激活且正常起播：不额外点击。
@@ -327,17 +354,49 @@ test('网易云首播：常规路径阻塞时只点击目标播放按钮一次�
   result = await createNeteaseWeb(() => t.session, opts).playItem('song', '125');
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(result.verified, true);
-  assert.equal(t.calls.clickArgs.length, 0);
-  assert.equal(t.calls.probe, 0);
+  assert.equal(t.calls.gestures, 0);
+  assert.equal(t.calls.clicks, 0);
   assert.equal(result.officialPlayClick, undefined);
 
-  // 目标按钮未通过可见/命中校验：不点击、不假成功。
-  t = makeSession({ probeFail: true });
+  // 目标按钮未通过页面校验：不点击、不假成功。
+  t = makeSession({ clickFail: true });
   result = await createNeteaseWeb(() => t.session, opts).playItem('song', '125');
   assert.equal(result.ok, false);
   assert.equal(result.code, 'needs-user-gesture');
-  assert.equal(t.calls.probe, 1);
-  assert.equal(t.calls.clickArgs.length, 0);
+  assert.equal(t.calls.gestures, 1);
+  assert.equal(t.calls.clicks, 0);
+});
+
+test('网易云首播：重启后当前曲停在未激活状态时，手机按播放也会自动激活当前曲', async () => {
+  const t = makeSession({ initialId: '999', initialBlocked: true });
+  const web = createNeteaseWeb(() => t.session, { allowFirstPlayClick: true, pollMs: 1, verifyMs: 220 });
+  const initial = await web.status();
+  assert.equal(initial.code, 'needs-user-gesture');
+  assert.match(initial.error, /自动激活/);
+  assert.doesNotMatch(initial.error, /点一次播放/);
+  const result = await web.act('toggle');
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.playing, true);
+  assert.equal(result.verified, true);
+  assert.equal(result.id, '999');
+  assert.equal(result.officialPlayClick, true);
+  assert.equal(result.clickCount, 1);
+  assert.equal(t.calls.gestures, 1);
+  assert.equal(t.calls.clicks, 1);
+
+  // 新文档尚未激活但官网还没弹出拦截状态（普通暂停）时，按播放也走同一受控路径。
+  const fresh = makeSession({ initialId: '999' });
+  const web2 = createNeteaseWeb(() => fresh.session, { allowFirstPlayClick: true, pollMs: 1, verifyMs: 220 });
+  const initial2 = await web2.status();
+  assert.equal(initial2.code, null);
+  assert.equal(initial2.activated, false);
+  const result2 = await web2.act('toggle');
+  assert.equal(result2.ok, true, JSON.stringify(result2));
+  assert.equal(result2.verified, true);
+  assert.equal(result2.officialPlayClick, true);
+  assert.equal(result2.clickCount, 1);
+  assert.equal(fresh.calls.gestures, 1);
+  assert.equal(fresh.calls.clicks, 1);
 });
 
 test('网易云首播边界：旧曲未切换、错曲、点击超时/断开/登录过期都不假成功且不重试', async () => {
@@ -348,8 +407,8 @@ test('网易云首播边界：旧曲未切换、错曲、点击超时/断开/登
   assert.equal(result.ok, false);
   assert.equal(result.code, 'needs-user-gesture');
   assert.equal(result.id, 'old');
-  assert.equal(t.calls.clickArgs.length, 0);
-  assert.equal(t.calls.probe, 0);
+  assert.equal(t.calls.gestures, 0);
+  assert.equal(t.calls.clicks, 0);
 
   // 点击后实际播成别的曲目：立即暂停并如实失败，不重试。
   t = makeSession({ afterClickWrongTrack: true });
@@ -360,7 +419,8 @@ test('网易云首播边界：旧曲未切换、错曲、点击超时/断开/登
   assert.equal(result.status, 409);
   assert.equal(result.officialPlayClick, true);
   assert.equal(result.clickCount, 1);
-  assert.equal(t.calls.clickArgs.length, 1);
+  assert.equal(t.calls.gestures, 1);
+  assert.equal(t.calls.clicks, 1);
   assert.equal(t.calls.pause, 1);
 
   // 点击超时：失败提示，不重复点击。
@@ -373,7 +433,8 @@ test('网易云首播边界：旧曲未切换、错曲、点击超时/断开/登
   assert.equal(result.officialPlayClick, false);
   assert.equal(result.clickCount, 0);
   assert.match(result.error, /超时或失败/);
-  assert.equal(t.calls.clickArgs.length, 1);
+  assert.equal(t.calls.gestures, 1);
+  assert.equal(t.calls.clicks, 0);
 
   // 点击时浏览器通道已断开：明确 503，不假成功。
   t = makeSession({ clickError: 'browser-disconnected' });
@@ -383,7 +444,8 @@ test('网易云首播边界：旧曲未切换、错曲、点击超时/断开/登
   assert.equal(result.status, 503);
   assert.equal(result.officialPlayClick, false);
   assert.equal(result.clickCount, 0);
-  assert.equal(t.calls.clickArgs.length, 1);
+  assert.equal(t.calls.gestures, 1);
+  assert.equal(t.calls.clicks, 0);
 
   // 点击后窗口断开：明确失败，不重试。
   t = makeSession({ afterClickDead: true });
@@ -394,7 +456,8 @@ test('网易云首播边界：旧曲未切换、错曲、点击超时/断开/登
   assert.equal(result.status, 503);
   assert.equal(result.officialPlayClick, true);
   assert.equal(result.clickCount, 1);
-  assert.equal(t.calls.clickArgs.length, 1);
+  assert.equal(t.calls.gestures, 1);
+  assert.equal(t.calls.clicks, 1);
 
   // 点击后登录过期：如实返回 login-required。
   t = makeSession({ afterClickLoginExpired: true });
@@ -405,7 +468,8 @@ test('网易云首播边界：旧曲未切换、错曲、点击超时/断开/登
   assert.equal(result.status, 409);
   assert.equal(result.officialPlayClick, true);
   assert.equal(result.clickCount, 1);
-  assert.equal(t.calls.clickArgs.length, 1);
+  assert.equal(t.calls.gestures, 1);
+  assert.equal(t.calls.clicks, 1);
 
   // 点击后未确认持续推进：不报成功。
   t = makeSession({ afterClickNoProgress: true });
@@ -416,7 +480,8 @@ test('网易云首播边界：旧曲未切换、错曲、点击超时/断开/登
   assert.equal(result.playing, false);
   assert.equal(result.officialPlayClick, true);
   assert.equal(result.clickCount, 1);
-  assert.equal(t.calls.clickArgs.length, 1);
+  assert.equal(t.calls.gestures, 1);
+  assert.equal(t.calls.clicks, 1);
 });
 
 function apiRequest({ port, method = 'GET', pathName, headers = {}, body = null }) {
@@ -448,10 +513,11 @@ async function startNeteaseChromeServer(sessionOptions = {}) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ne-chrome-http-'));
   const fake = makeSession(sessionOptions);
   const events = [];
-  const origClickAt = fake.session.clickAt;
-  fake.session.clickAt = async (x, y) => {
-    events.push('click');
-    return origClickAt(x, y);
+  const origActivate = fake.session.activateOfficialPrompt;
+  fake.session.activateOfficialPrompt = async (expression, evalOptions) => {
+    const result = await origActivate(expression, evalOptions);
+    if (result && result.ok === true) events.push('click');
+    return result;
   };
   const ne = createNeteaseWeb(() => fake.session, { pollMs: 1, verifyMs: 220, allowFirstPlayClick: true });
   let pauseResult = { ok: true, wasPlaying: false };
@@ -509,7 +575,7 @@ test('网易云 Chrome 播放接口：另一音源无法静音时不点击不假
     assert.equal(res.status, 409);
     assert.equal(res.json.ok, false);
     assert.equal(res.json.code, 'pause-other-source-failed');
-    assert.equal(h.fake.calls.clickArgs.length, 0);
+    assert.equal(h.fake.calls.gestures, 0);
     assert.equal(h.events.includes('playTrack'), false);
 
     h.events.length = 0;
@@ -519,7 +585,7 @@ test('网易云 Chrome 播放接口：另一音源无法静音时不点击不假
     assert.equal(res.status, 409);
     assert.equal(res.json.ok, false);
     assert.equal(res.json.code, 'other-source-audible');
-    assert.equal(h.fake.calls.clickArgs.length, 0);
+    assert.equal(h.fake.calls.gestures, 0);
     assert.equal(h.events.includes('playTrack'), false);
 
     h.events.length = 0;
@@ -532,7 +598,8 @@ test('网易云 Chrome 播放接口：另一音源无法静音时不点击不假
     assert.equal(res.json.officialPlayClick, true);
     assert.equal(res.json.clickCount, 1);
     assert.equal(res.json.id, '125');
-    assert.equal(h.fake.calls.clickArgs.length, 1);
+    assert.equal(h.fake.calls.gestures, 1);
+    assert.equal(h.fake.calls.clicks, 1);
     const pauseIndex = h.events.indexOf('qqPause');
     const silentIndex = h.events.indexOf('waitSilent:qq');
     const trackIndex = h.events.indexOf('playTrack');

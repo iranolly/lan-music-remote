@@ -695,24 +695,23 @@ test('无头 Edge 手机/桌面 E2E：QQ 登录/首播引导、完整播控、�
     await browser.evalJs("document.getElementById('detailBack').click()");
     await browser.waitFor("document.getElementById('detail').hidden");
 
-    // 2) 模拟用户在官网自然登录：自动识别、隐藏登录引导、单独显示首次播放引导；不暂停网易云。
+    // 2) 模拟用户在官网自然登录：自动识别、隐藏登录引导，待首播不再常驻提示条；不暂停网易云。
     adapter.setLoggedIn(true);
     await browser.evalJs("tick(true)");
-    await browser.waitFor("document.getElementById('song').textContent === 'Netease Track' && document.getElementById('soundSource').dataset.source === 'ne' && document.getElementById('qqGuide').dataset.kind === 'firstplay'");
+    await browser.waitFor("document.getElementById('song').textContent === 'Netease Track' && document.getElementById('soundSource').dataset.source === 'ne' && document.getElementById('qqGuide').hidden");
     const firstUi = await browser.evalJs(`(() => ({
-      guideTitle: document.querySelector('#qqGuide h2').textContent,
-      guideText: document.getElementById('qqGuide').textContent,
+      guideHidden: document.getElementById('qqGuide').hidden,
       guideHeight: document.getElementById('qqGuide').getBoundingClientRect().height,
+      pageHasFirstPlayHint: document.body.innerText.includes('首次播放会自动开始'),
       badge: document.getElementById('badge').textContent,
       source: document.getElementById('soundSource').dataset.source,
       song: document.getElementById('song').textContent,
       modeDisabled: document.getElementById('mode').disabled,
       modeLabel: document.getElementById('modeName') ? document.getElementById('modeName').textContent : ''
     }))()`);
-    assert.match(firstUi.guideTitle, /首次播放/);
-    assert.match(firstUi.guideText, /点一次播放/);
-    assert.match(firstUi.guideText, /暂停、续播/);
-    assert.ok(firstUi.guideHeight <= 72);
+    assert.equal(firstUi.guideHidden, true);
+    assert.equal(firstUi.guideHeight, 0);
+    assert.equal(firstUi.pageHasFirstPlayHint, false);
     assert.equal(firstUi.song, 'Netease Track');
     assert.equal(firstUi.badge, '播放中');
     assert.equal(firstUi.source, 'ne');
@@ -734,8 +733,7 @@ test('无头 Edge 手机/桌面 E2E：QQ 登录/首播引导、完整播控、�
       song: document.getElementById('song').textContent,
       badge: document.getElementById('badge').textContent,
       source: document.getElementById('soundSource').dataset.source,
-      guideKind: document.getElementById('qqGuide').dataset.kind,
-      guideStatus: document.getElementById('qqGuideStatus') ? document.getElementById('qqGuideStatus').textContent : '',
+      guideHidden: document.getElementById('qqGuide').hidden,
       rowText: document.querySelector('#detail .songlist li[data-index=\"0\"]').textContent,
       toggleDisabled: document.getElementById('toggle').disabled,
       playStatus: document.getElementById('playStatus').textContent
@@ -743,9 +741,7 @@ test('无头 Edge 手机/桌面 E2E：QQ 登录/首播引导、完整播控、�
     assert.equal(blockedUi.song, 'Netease Track', '失败后播放坞保留旧的实际播放目标');
     assert.equal(blockedUi.badge, '已暂停');
     assert.equal(blockedUi.source, 'none');
-    assert.equal(blockedUi.guideKind, 'firstplay');
-    assert.match(blockedUi.guideStatus, /等待电脑点一次播放/);
-    assert.match(blockedUi.guideStatus, /首次播放尚未激活|所选歌曲未开始/);
+    assert.equal(blockedUi.guideHidden, true);
     assert.match(blockedUi.rowText, /重试/);
     assert.equal(blockedUi.toggleDisabled, false, '续播仍沿用刚暂停的网易云');
     assert.equal(blockedUi.playStatus.includes('已开始播放'), false);

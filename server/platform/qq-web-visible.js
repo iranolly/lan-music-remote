@@ -413,6 +413,20 @@ function createQQWebVisibleAdapter(options = {}) {
     return result.data;
   }
 
+  async function queueAddNext(song) {
+    if (!enabled) return blankState({ action: 'queue-add-next', code: 'disabled', error: 'QQ 官方网页播放器未启用' });
+    const result = await request('/v1/queue/add-next', { method: 'POST', body: { song }, timeoutMs: requestTimeoutMs });
+    if (result.error) return hostErrorState('queue-add-next', result.error.code, result.error.error);
+    return result.data;
+  }
+
+  async function queueMove(from, to) {
+    if (!enabled) return blankState({ action: 'queue-move', code: 'disabled', error: 'QQ 官方网页播放器未启用' });
+    const result = await request('/v1/queue/move', { method: 'POST', body: { from, to }, timeoutMs: requestTimeoutMs });
+    if (result.error) return hostErrorState('queue-move', result.error.code, result.error.error);
+    return result.data;
+  }
+
   async function accountPlaylists() {
     if (!enabled) return blankState({ action: 'account-playlists', code: 'disabled', error: 'QQ 官方网页播放器未启用' });
     const result = await request('/v1/account/playlists', { timeoutMs: requestTimeoutMs });
@@ -475,6 +489,8 @@ function createQQWebVisibleAdapter(options = {}) {
     seek,
     queue,
     queuePlay,
+    queueAddNext,
+    queueMove,
     accountPlaylists,
     accountPlaylist,
     reconnect,
@@ -824,6 +840,16 @@ async function createVisiblePlayerHost(options = {}) {
         if (url.pathname === '/v1/queue/play' && req.method === 'POST') {
           const body = await readRequestBody(req);
           sendJson(res, 200, decorate(await adapter.queuePlay(Number(body.index))));
+          return;
+        }
+        if (url.pathname === '/v1/queue/add-next' && req.method === 'POST') {
+          const body = await readRequestBody(req);
+          sendJson(res, 200, decorate(await adapter.queueAddNext(body.song)));
+          return;
+        }
+        if (url.pathname === '/v1/queue/move' && req.method === 'POST') {
+          const body = await readRequestBody(req);
+          sendJson(res, 200, decorate(await adapter.queueMove(Number(body.from), Number(body.to))));
           return;
         }
         if (url.pathname === '/v1/account/playlists' && req.method === 'GET') {

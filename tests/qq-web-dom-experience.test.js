@@ -353,10 +353,30 @@ function playerHtml() {
     }
     return origFetch.apply(window, arguments);
   };
-  localStorage.setItem('playSongData', JSON.stringify({ value: { songList: RAW, index: 0, isPlay: false, isAdd: false, time: Date.now() }, expire: 0 }));
+  var savedPlay = null;
+  try { savedPlay = JSON.parse(localStorage.getItem('playSongData') || 'null'); } catch (e) { savedPlay = null; }
+  var savedValue = savedPlay && (savedPlay.value || savedPlay);
+  var hasSavedQueue = !!(savedValue && Array.isArray(savedValue.songList) && savedValue.songList.some(function (x) { return x && TRACKS[x.mid]; }));
+  if (!hasSavedQueue) {
+    localStorage.setItem('playSongData', JSON.stringify({ value: { songList: RAW, index: 0, isPlay: false, isAdd: false, time: Date.now() }, expire: 0 }));
+  }
+  var initialPayload = null;
+  try {
+    var parsedInitial = JSON.parse(localStorage.getItem('playSongData') || 'null');
+    initialPayload = parsedInitial && parsedInitial.value;
+  } catch (e) { initialPayload = null; }
+  var initialList = initialPayload && Array.isArray(initialPayload.songList) ? initialPayload.songList : RAW;
+  var initialIndex = initialPayload && Number.isInteger(initialPayload.index) ? initialPayload.index : 0;
+  var initialSong = initialList[initialIndex];
+  var initialMid = initialSong && TRACKS[initialSong.mid] ? initialSong.mid : WARPATH;
   renderQueue();
   applyMode();
-  updateProgress();
+  renderTrack(initialMid, false);
+  // 模拟官网：按目标置首队列重载后，文档从持久队列的首曲初始化；若仍处于未激活的
+  // 首播尝试（isPlay:true），官网会再次显示自动播放提示，等待外层唯一一次受控点击。
+  if (initialPayload && initialPayload.isPlay && !state.activated && window.__showAutoplayPrompt) {
+    window.__showAutoplayPrompt();
+  }
   // 本地模拟页在每次 DOM 读取前按真实经过时间推进模拟时钟（后台页定时器会被浏览器节流）；
   // 只用于让无媒体元素的公开进度读回可验证，不代表真实 QQ 播放。
   var origQuerySelector = document.querySelector.bind(document);
@@ -415,7 +435,13 @@ test('QQ 网页适配器（本地模拟 DOM + 真实无头浏览器）：登录�
       evaluateTimeoutMs: 5000
     });
     await session.navigate(`${origin}/n/ryqq_v2/player`);
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    // 并行全量测试时无头浏览器首帧可能晚于固定等待；轮询到模拟页就绪再读状态。
+    const fixtureReadyDeadline = Date.now() + 5000;
+    while (Date.now() < fixtureReadyDeadline) {
+      const ready = await session.evaluate("document.readyState === 'complete' && Boolean(document.querySelector('.btn_big_play'))").catch(() => false);
+      if (ready === true) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
     adapter = createQQWebAdapter({
       enabled: true,
       allowLocalFixture: true,
@@ -729,8 +755,8 @@ test('QQ 网页适配器（本地模拟 DOM + 真实无头浏览器）：首次�
       sessionFactory: async () => session
     });
     assert.equal((await adapter.start()).ok, true);
-    // 页面处于官网“无法自动播放”提示 + 试听告知弹窗盖在上面的状态。
-    await session.evaluate('window.__showAutoplayPrompt(); window.__showPreviewDialog();');
+    // 页面处于官网“无法自动播放”提示状态。
+    await session.evaluate('window.__showAutoplayPrompt();');
     const before = await adapter.status();
     assert.equal(before.code, 'needs-user-gesture');
     assert.equal(before.firstPlayRequired, true);
@@ -744,9 +770,9 @@ test('QQ 网页适配器（本地模拟 DOM + 真实无头浏览器）：首次�
     assert.equal(selected.selected, true);
     assert.equal(selected.code, 'needs-user-gesture');
     assert.equal(selected.mid, NEXT);
-    assert.equal(await session.evaluate('window.__previewDialogVisible()'), false, '试听告知弹窗应被关闭');
-    assert.equal(await session.evaluate('window.__previewDialogClicks.cancel'), 1);
-    assert.equal(await session.evaluate('window.__previewDialogClicks.vip'), 0, '不得点击会员按钮');
+    // 重载后的首播提示上再盖一层试听告知弹窗：外层点击前必须先取消它、不点会员。
+    await session.evaluate('window.__showPreviewDialog();');
+    assert.equal(await session.evaluate('window.__previewDialogVisible()'), true);
     const played = await adapter.act('play', { officialPromptClick: true, expectedMid: NEXT, originalQueue: queue });
     assert.equal(played.ok, true, JSON.stringify(played));
     assert.equal(played.playing, true);
@@ -754,6 +780,9 @@ test('QQ 网页适配器（本地模拟 DOM + 真实无头浏览器）：首次�
     assert.equal(played.mid, NEXT);
     assert.equal(played.userActivated, true);
     assert.equal(played.officialPromptClick, true);
+    assert.equal(await session.evaluate('window.__previewDialogVisible()'), false, '试听告知弹窗应被关闭');
+    assert.equal(await session.evaluate('window.__previewDialogClicks.cancel'), 1);
+    assert.equal(await session.evaluate('window.__previewDialogClicks.vip'), 0, '不得点击会员按钮');
     assert.equal(await session.evaluate('window.__startClicks'), 1);
     assert.equal(await session.evaluate('window.__startClicksWithoutGesture'), 0, '页面内点击必须携带用户手势');
     assert.equal(await session.evaluate('window.__autoplayPromptVisible()'), false);

@@ -706,6 +706,59 @@ function createQQWebService(options = {}) {
     };
   }
 
+  async function queueAddNextLocked(song) {
+    const action = 'queue-add-next';
+    if (closed) return failedState(action, 'closed');
+    const pre = await preflight();
+    if (!pre.ok) return failedState(action, pre.code, pre.error);
+    if (typeof adapter.queueAddNext !== 'function') {
+      return failedState(action, 'unsupported', '当前 QQ 播放器不支持添加到下一首');
+    }
+    let raw;
+    try {
+      raw = await adapter.queueAddNext(song);
+    } catch (error) {
+      raw = {
+        ok: false,
+        action,
+        code: (error && error.code) || 'queue-add-next-failed',
+        error: friendlyError(error && error.code, '添加到下一首失败')
+      };
+    }
+    const st = normalizeState(raw, { action });
+    remember(st);
+    return { ...st, action, source: 'qq-web', ok: Boolean(raw && raw.ok) };
+  }
+
+  async function queueMoveLocked(from, to) {
+    const action = 'queue-move';
+    if (closed) return failedState(action, 'closed');
+    const f = Number(from);
+    const t = Number(to);
+    if (!Number.isInteger(f) || !Number.isInteger(t) || f < 0 || t < 0) {
+      return normalizeState({ ok: false, action, code: 'queue-index-invalid', error: friendlyError('queue-index-invalid') });
+    }
+    const pre = await preflight();
+    if (!pre.ok) return failedState(action, pre.code, pre.error);
+    if (typeof adapter.queueMove !== 'function') {
+      return failedState(action, 'unsupported', '当前 QQ 播放器不支持调整播放顺序');
+    }
+    let raw;
+    try {
+      raw = await adapter.queueMove(f, t);
+    } catch (error) {
+      raw = {
+        ok: false,
+        action,
+        code: (error && error.code) || 'queue-move-failed',
+        error: friendlyError(error && error.code, '调整播放顺序失败')
+      };
+    }
+    const st = normalizeState(raw, { action });
+    remember(st);
+    return { ...st, action, source: 'qq-web', ok: Boolean(raw && raw.ok) };
+  }
+
   async function accountPlaylistsLocked() {
     if (closed) return { ok: false, action: 'account-playlists', code: 'closed', error: friendlyError('closed'), created: [], subscribed: [] };
     const pre = await preflight();
@@ -942,6 +995,8 @@ function createQQWebService(options = {}) {
     seek: (position, expectedMid) => enqueue(() => seekLocked(position, expectedMid)),
     queue: () => enqueue(queueLocked),
     queuePlay: (index) => enqueue(() => queuePlayLocked(index)),
+    queueAddNext: (song) => enqueue(() => queueAddNextLocked(song)),
+    queueMove: (from, to) => enqueue(() => queueMoveLocked(from, to)),
     accountPlaylists: () => enqueue(accountPlaylistsLocked),
     accountPlaylist: (id) => enqueue(() => accountPlaylistLocked(id)),
     controlGate: () => controlGate(),

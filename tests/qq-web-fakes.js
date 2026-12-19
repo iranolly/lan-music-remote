@@ -489,6 +489,36 @@ function createFakeQQWebAdapter(options = {}) {
         return result;
       });
     },
+    queueAddNext(song) {
+      return enqueue(() => {
+        const mid = String(song && (song.mid || song.songmid) || '');
+        calls.push({ method: 'queueAddNext', mid });
+        if (closed) return { ...state(), ok: false, action: 'queue-add-next', code: 'closed', error: 'QQ 网页播放器已关闭' };
+        if (!loggedIn) return { ...state(), ok: false, action: 'queue-add-next', code: 'login-required', error: '请先在电脑专用 QQ 音乐窗口登录' };
+        if (!byMid.has(mid)) return { ...state(), ok: false, action: 'queue-add-next', code: 'invalid-mid', error: '歌曲编号不正确' };
+        const currentIndex = queueMids.indexOf(current);
+        const insertAt = queueMids.length ? (currentIndex >= 0 ? currentIndex + 1 : 0) : 0;
+        queueMids.splice(insertAt, 0, mid);
+        return state({ ok: true, action: 'queue-add-next', queueIndex: insertAt, queueLength: queueMids.length, code: null, error: null });
+      });
+    },
+    queueMove(from, to) {
+      return enqueue(() => {
+        const source = Number(from);
+        const target = Number(to);
+        calls.push({ method: 'queueMove', from: source, to: target });
+        if (closed) return { ...state(), ok: false, action: 'queue-move', code: 'closed', error: 'QQ 网页播放器已关闭' };
+        if (!loggedIn) return { ...state(), ok: false, action: 'queue-move', code: 'login-required', error: '请先在电脑专用 QQ 音乐窗口登录' };
+        if (!Number.isInteger(source) || !Number.isInteger(target) || source < 0 || target < 0 || source >= queueMids.length || target >= queueMids.length) {
+          return { ...state(), ok: false, action: 'queue-move', code: 'queue-index-invalid', error: '队列位置不正确' };
+        }
+        if (source !== target) {
+          const [mid] = queueMids.splice(source, 1);
+          queueMids.splice(target, 0, mid);
+        }
+        return state({ ok: true, action: 'queue-move', queueIndex: Math.max(0, queueMids.indexOf(current)), queueLength: queueMids.length, code: null, error: null });
+      });
+    },
     queuePlay(index) {
       return enqueue(() => {
         calls.push({ method: 'queuePlay', index: Number(index) });
@@ -858,6 +888,26 @@ function createMockQQFetchJson(tracks = QQ_TRACKS) {
     if (url.includes('fcg_get_diss_by_tag.fcg')) {
       return { data: { list: [] } };
     }
+    if (url.includes('get_song_detail_yqq')) {
+      const parsed = new URL(url);
+      const payload = JSON.parse(parsed.searchParams.get('data') || '{}');
+      const mid = String(payload && payload.detail && payload.detail.param && payload.detail.param.song_mid || '');
+      const t = tracks.find((x) => x.mid === mid);
+      return {
+        code: 0,
+        detail: {
+          code: 0,
+          data: {
+            track_info: t ? {
+              id: 100 + tracks.indexOf(t), mid: t.mid, name: t.name, title: t.name,
+              singer: [{ name: t.artist }], album: { id: 1, mid: 'ALBUM000000001', name: t.album },
+              interval: t.dur, type: 0, action: { switch: 403 }, pay: { payplay: 0 },
+              file: { media_mid: t.mid, size_try: 0 }, vs: []
+            } : null
+          }
+        }
+      };
+    }
     if (url.includes('u.y.qq.com') || url.includes('musicu.fcg')) {
       return {
         code: 0,
@@ -1065,6 +1115,33 @@ function createFakeVisibleSession(options = {}) {
         state.playing = false;
         state.hasMedia = true;
         return { ok: true, method: 'site-storage-sync', index, targetMid: target, queueLength: state.queue.length };
+      }
+      if (expression.includes('/* op:queue-add-next */')) {
+        this.storageSyncCalls++;
+        if (!state.loggedIn) return { ok: false, code: 'login-required' };
+        const mid = (expression.match(/"mid":"([0-9A-Za-z]{14})"/) || [])[1] || '';
+        if (!byMid.has(mid)) return { ok: false, code: 'invalid-mid' };
+        if (!state.queue.length) state.queue = [state.mid || mid];
+        const currentIndex = state.queue.indexOf(state.mid);
+        const insertAt = currentIndex >= 0 ? currentIndex + 1 : 0;
+        state.queue.splice(insertAt, 0, mid);
+        return { ok: true, method: 'site-storage-sync', index: insertAt, queueLength: state.queue.length };
+      }
+      if (expression.includes('/* op:queue-move */')) {
+        this.storageSyncCalls++;
+        if (!state.loggedIn) return { ok: false, code: 'login-required' };
+        const marker = expression.match(/"from":(\d+),"to":(\d+)/);
+        const from = marker ? Number(marker[1]) : NaN;
+        const to = marker ? Number(marker[2]) : NaN;
+        if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < 0 || from >= state.queue.length || to >= state.queue.length) {
+          return { ok: false, code: 'queue-index-invalid' };
+        }
+        if (from !== to) {
+          const [moved] = state.queue.splice(from, 1);
+          state.queue.splice(to, 0, moved);
+        }
+        const currentIndex = Math.max(0, state.queue.indexOf(state.mid));
+        return { ok: true, method: 'site-storage-sync', index: currentIndex, queueLength: state.queue.length };
       }
       if (expression.includes('/* op:seek */')) {
         if (!state.loggedIn) return { ok: false, code: 'login-required' };
