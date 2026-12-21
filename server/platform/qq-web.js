@@ -615,12 +615,49 @@ function pageExtra(action, volume) {
   if (!rect?.width) return { ok: false };
   const x = rect.left + rect.width * volume;
   const y = rect.top + rect.height / 2;
+  // 官网播放器在自动播放被拦截时会挂一个 document 级一次的 click 监听：任意冒泡点击
+  // 都会触发官网顺序播放（包括我们模拟的音量条点击），而接口状态仍被提示遮罩判成未播放。
+  // 优先直接调用官方音量条已绑定的处理器/播放器实例，不派发会冒泡到 document 的点击事件。
+  try {
+    const propsKey = bar && Object.keys(bar).find((key) => key.startsWith('__reactProps$'));
+    const props = propsKey ? bar[propsKey] : null;
+    if (props && typeof props.onClick === 'function') {
+      props.onClick({ clientX: x, clientY: y, target: bar, currentTarget: bar, preventDefault() {}, stopPropagation() {} });
+      return { ok: true, method: 'react-props' };
+    }
+  } catch {}
+  try {
+    const fiberKey = bar && Object.keys(bar).find((key) => key.startsWith('__reactFiber$'));
+    let fiber = fiberKey ? bar[fiberKey] : null;
+    while (fiber) {
+      const inst = fiber.stateNode;
+      if (inst && typeof inst.handleSetVolume === 'function' && inst.volumeProgressDom) {
+        const controlRect = inst.volumeProgressDom.getBoundingClientRect();
+        if (controlRect && controlRect.width) {
+          inst.handleSetVolume({
+            clientX: controlRect.left + controlRect.width * volume,
+            clientY: controlRect.top + controlRect.height / 2
+          });
+          return { ok: true, method: 'player-instance' };
+        }
+      }
+      fiber = fiber.return;
+    }
+  } catch {}
+  const visible = (el) => {
+    if (!el || !el.getClientRects().length) return false;
+    const style = getComputedStyle(el);
+    return style.visibility !== 'hidden' && style.display !== 'none';
+  };
+  const promptVisible = [...document.querySelectorAll('.yqq-dialog-wrap,[role="dialog"]')].some((el) =>
+    visible(el) && /无法自动播放|手动点击播放/.test(el.innerText || el.textContent || ''));
+  if (promptVisible) return { ok: false, code: 'autoplay-prompt-visible' };
   for (const type of ['mousedown', 'mouseup', 'click']) {
     bar.dispatchEvent(new MouseEvent(type, {
       bubbles: true, cancelable: true, clientX: x, clientY: y, buttons: type === 'mousedown' ? 1 : 0
     }));
   }
-  return { ok: true };
+  return { ok: true, method: 'dom-events' };
 }
 
 function pageQueue() {
@@ -1262,6 +1299,7 @@ function createQQWebAdapter(options = {}) {
     : Math.max(trackSwitchTimeoutMs, 8000);
   const evaluateTimeoutMs = Number.isFinite(Number(options.evaluateTimeoutMs)) ? Math.max(100, Number(options.evaluateTimeoutMs)) : 12000;
   const volumeSettleMs = Number.isFinite(Number(options.volumeSettleMs)) ? Math.max(10, Number(options.volumeSettleMs)) : 900;
+  const blockedPlayProbeMs = Number.isFinite(Number(options.blockedPlayProbeMs)) ? Math.max(5, Number(options.blockedPlayProbeMs)) : 400;
 
   let session = null;
   let sessionName = '';
@@ -1643,7 +1681,7 @@ function createQQWebAdapter(options = {}) {
     });
   }
 
-  async function readSnapshotRaw() {
+  async function readSnapshotRawOnce() {
     if (!session) throw new QQWebError('browser-disconnected', '专用浏览器未连接');
     const value = await session.evaluate(snapshotExpression(origin, requireObservedAutoplayBlock), {
       awaitPromise: false,
@@ -1653,6 +1691,45 @@ function createQQWebAdapter(options = {}) {
       return { pageReady: false, wrongPage: false, originOk: true, pathOk: true };
     }
     return observeSnapshot(value);
+  }
+
+  function blockedPlaybackCandidate(snap) {
+    return Boolean(
+      snap && snap.pageReady && !snap.__wrongPage &&
+      snap.flags && snap.flags.autoplayBlocked === true &&
+      snap.userActivated !== true &&
+      snapMediaCount(snap) === 0 &&
+      snapOfficialUi(snap) &&
+      snapPlayActive(snap)
+    );
+  }
+
+  async function observeBlockedPlayback(snap) {
+    if (!blockedPlaybackCandidate(snap)) return snap;
+    const firstPos = snapTimelinePosition(snap);
+    const firstIdentity = trackIdentity(snap);
+    await sleep(blockedPlayProbeMs);
+    let next;
+    try {
+      next = await readSnapshotRawOnce();
+    } catch {
+      return snap;
+    }
+    if (!next) return snap;
+    if (next.__wrongPage) return next;
+    if (snap.documentId && next.documentId && next.documentId !== snap.documentId) return next;
+    if (!blockedPlaybackCandidate(next)) return next;
+    const nextPos = snapTimelinePosition(next);
+    const identityChanged = Boolean(hasExistingTrack(next) && trackIdentity(next) !== firstIdentity);
+    const positionAdvanced = Number.isFinite(firstPos) && Number.isFinite(nextPos) && nextPos >= firstPos + 0.12;
+    if (!positionAdvanced && !identityChanged) return snap;
+    // 页面确实在推进（或已顺序切歌）时，旧的自动播放提示只是残留遮罩；按实际播放事实放行状态与暂停。
+    return { ...next, playbackObserved: true, flags: { ...next.flags, autoplayBlocked: false } };
+  }
+
+  async function readSnapshotRaw() {
+    const snap = await readSnapshotRawOnce();
+    return await observeBlockedPlayback(snap);
   }
 
   async function readCurrentSnapshot() {
@@ -2568,7 +2645,7 @@ function createQQWebAdapter(options = {}) {
       if (snapPlayActive(afterSnap) || Math.abs(afterPos - beforePos) > tolerance) {
         return { ...afterState, ok: false, action: 'pause', code: 'pause-not-verified', error: '暂停后进度仍在变化' };
       }
-      return { ...afterState, ok: true, action: 'pause', verified: true, already: false };
+      return pauseSuccessState(afterState, false);
     }
     const response = await runPageAction('/* op:pause */', pagePause);
     if (!response || response.ok === false) {
@@ -2599,7 +2676,17 @@ function createQQWebAdapter(options = {}) {
     if (!single || !single.paused || Math.abs(single.currentTime - pausedSnap.media[0].currentTime) > 0.15) {
       return { ...afterState, ok: false, action: 'pause', code: 'pause-not-verified', error: '暂停后进度仍在变化' };
     }
-    return { ...afterState, ok: true, action: 'pause', verified: true, already: beforeState.playing === false };
+    return pauseSuccessState(afterState, beforeState.playing === false);
+  }
+
+  function pauseSuccessState(state, already) {
+    const result = { ...state, ok: true, action: 'pause', verified: true, already: Boolean(already) };
+    if (result.code === 'needs-user-gesture') {
+      result.code = null;
+      result.error = null;
+      if (result.status === 'Blocked') result.status = 'Paused';
+    }
+    return result;
   }
 
   async function actionOfficialPromptClickLocked(beforeSnap, context = {}) {

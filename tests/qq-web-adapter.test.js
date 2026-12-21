@@ -464,6 +464,7 @@ function createFakeWorld(overrides = {}) {
           clockText: `${mmss(s.position)} / ${mmss(s.duration)}`,
           clockPosition: Math.floor(s.position),
           clockDuration: s.duration,
+          progressPercent: s.duration > 0 ? Math.max(0, Math.min(100, s.position / s.duration * 100)) : null,
           flags: { ...s.flags },
           media,
           loggedIn: s.loggedIn !== false,
@@ -504,6 +505,7 @@ function fastOptions(extra = {}) {
     progressSampleMs: 12,
     minProgress: 0.1,
     pauseObserveMs: 8,
+    blockedPlayProbeMs: 5,
     trackSwitchTimeoutMs: 150,
     evaluateTimeoutMs: 2000,
     ...extra
@@ -1633,6 +1635,48 @@ test('QQ Chrome 首次提示点击：旧文档队列索引非零时先重载目�
     assert.equal(played.mid, WARPATH);
     assert.equal(played.officialPromptClick, true);
     assert.equal(session.activationCalls.length, 1, '重载后仍只点击官方提示一次');
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('QQ 适配器回归：首播提示残留但页面实际播放时状态如实反映 playing，pause 可用', async () => {
+  const { adapter, session } = await officialPromptAdapterWorld();
+  try {
+    session.state.userActivated = false;
+    session.state.flags = { autoplayBlocked: true };
+    session.state.hasMedia = false;
+    session.state.playing = false;
+    session.state.position = 12.5;
+    session.state.uiPausedOptimistic = true;
+    const optimistic = await adapter.status();
+    assert.equal(optimistic.playing, false, '静止且只有乐观暂停图标时不能误报播放中');
+    assert.equal(optimistic.code, 'needs-user-gesture');
+
+    session.state.uiPausedOptimistic = false;
+    session.state.playing = true;
+    session.state.flags = { autoplayBlocked: true };
+    const playing = await adapter.status();
+    assert.equal(playing.ok, true, JSON.stringify(playing));
+    assert.equal(playing.playing, true, JSON.stringify(playing));
+    assert.equal(playing.status, 'Playing');
+    assert.equal(playing.code, null);
+    assert.equal(playing.firstPlayRequired, false);
+    assert.equal(playing.transport, true);
+    assert.equal(playing.userActivated, false);
+    const playing2 = await adapter.status();
+    assert.equal(playing2.playing, true);
+    assert.ok(playing2.position > playing.position + 0.1, '实际播放进度应被观察并如实推进');
+
+    const paused = await adapter.act('pause');
+    assert.equal(paused.ok, true, JSON.stringify(paused));
+    assert.equal(paused.action, 'pause');
+    assert.equal(paused.playing, false);
+    assert.equal(paused.code, null);
+    assert.equal(paused.status, 'Paused');
+    const after = await adapter.status();
+    assert.equal(after.playing, false);
+    assert.equal(after.code, 'needs-user-gesture');
   } finally {
     await adapter.close();
   }

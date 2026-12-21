@@ -231,6 +231,54 @@ test('QQ 官网音量条读写使用页面实际控件，不再固定读成未�
   assert.ok(Math.abs(events[0].clientX - 170) < 0.001);
 });
 
+test('QQ 官网音量写入优先直调官方控件处理器，不派发会冒泡到 document 的点击事件', () => {
+  const calls = [];
+  const bar = {
+    __reactProps$fixture: {
+      onClick: (event) => { calls.push(event.clientX); }
+    },
+    getBoundingClientRect: () => ({ left: 100, top: 10, width: 100, height: 2 }),
+    dispatchEvent: () => { throw new Error('不应派发 DOM 点击事件'); }
+  };
+  const document = {
+    querySelector: selector => selector === '.player_voice .player_progress__inner' ? bar : null,
+    querySelectorAll: () => []
+  };
+  const context = {
+    document,
+    getComputedStyle: () => ({ visibility: 'visible', display: 'block' }),
+    MouseEvent: class { constructor(type, init) { this.type = type; Object.assign(this, init); } }
+  };
+  const result = vm.runInNewContext('(' + pageExtra.toString() + ')("volume", 0.33)', context);
+  assert.equal(result.ok, true);
+  assert.equal(result.method, 'react-props');
+  assert.deepEqual(calls, [133]);
+});
+
+test('QQ 官网首播提示可见且无控件处理器时，音量写入不通过冒泡点击触发播放', () => {
+  const events = [];
+  const dialog = {
+    getClientRects: () => [{}],
+    innerText: '由于您的浏览器设置，音乐无法自动播放，请手动点击播放。'
+  };
+  const bar = {
+    getBoundingClientRect: () => ({ left: 100, top: 10, width: 100, height: 2 }),
+    dispatchEvent: event => { events.push(event.type); }
+  };
+  const document = {
+    querySelector: selector => selector === '.player_voice .player_progress__inner' ? bar : null,
+    querySelectorAll: () => [dialog]
+  };
+  const context = {
+    document,
+    getComputedStyle: () => ({ visibility: 'visible', display: 'block' }),
+    MouseEvent: class { constructor(type, init) { this.type = type; Object.assign(this, init); } }
+  };
+  const result = vm.runInNewContext('(' + pageExtra.toString() + ') ("volumeUp", 0.6)', context);
+  assert.equal(result.ok, false);
+  assert.deepEqual(events, [], '不得派发会冒泡到 document 的点击事件');
+});
+
 test('Chrome 专用窗口按来源显式开启官方首播点击通道，默认关闭且登录入口不启用', async () => {
   const fs = require('node:fs');
   const os = require('node:os');

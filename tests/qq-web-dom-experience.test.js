@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createQQWebAdapter, pageSeek } = require('../server/platform/qq-web');
 const { createBrowserSession } = require('../server/platform/qq-web-cdp');
+const { volumeNoAutoplayHtml } = require('./qq-volume-autoplay-fixture');
 
 const WARPATH = '002cZQWJ4cEjkr';
 const NEXT = '004WLnRG0YP1dW';
@@ -1044,5 +1045,151 @@ test('QQ 网页适配器（本地模拟 DOM + 真实无头浏览器）：试听�
     for (let i = 0; i < 5; i++) {
       try { fs.rmSync(dir, { recursive: true, force: true }); break; } catch { await new Promise((r) => setTimeout(r, 100)); }
     }
+  }
+});
+
+test('QQ 音量回归（本地模拟官网页面）：音量设置/还原不触发 document 点击播放，提示残留时实际播放状态与 pause 正常', async (t) => {
+  const browser = findBrowserBinary();
+  if (!browser) return t.skip('未找到可用于本地模拟页面测试的 Edge/Chrome');
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/n/ryqq_v2/player') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(volumeNoAutoplayHtml());
+      return;
+    }
+    res.writeHead(404);
+    res.end('not found');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmr-qq-volume-autoplay-'));
+  const profileDir = path.join(dir, 'profile');
+  fs.mkdirSync(profileDir, { recursive: true });
+  let session = null;
+  let adapter = null;
+  try {
+    session = await createBrowserSession({
+      executablePath: browser,
+      profileDir,
+      muteAudio: true,
+      startupTimeoutMs: 12000,
+      evaluateTimeoutMs: 5000
+    });
+    await session.navigate(`${origin}/n/ryqq_v2/player`);
+    const readyDeadline = Date.now() + 5000;
+    while (Date.now() < readyDeadline) {
+      const ready = await session.evaluate("document.readyState === 'complete' && Boolean(document.querySelector('.btn_big_play'))").catch(() => false);
+      if (ready === true) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    adapter = createQQWebAdapter({
+      enabled: true,
+      allowLocalFixture: true,
+      baseUrl: origin,
+      profileDir,
+      executablePath: browser,
+      preserveDocument: true,
+      extraControls: true,
+      autoReconnect: false,
+      allowPageRecovery: false,
+      settleMs: 100,
+      pollMs: 20,
+      navigationTimeoutMs: 3000,
+      evaluateTimeoutMs: 4000,
+      playVerifyTimeoutMs: 1800,
+      progressSampleMs: 80,
+      minProgress: 0.12,
+      pauseObserveMs: 100,
+      blockedPlayProbeMs: 180,
+      volumeSettleMs: 80,
+      sessionFactory: async () => session
+    });
+    assert.equal((await adapter.start()).ok, true);
+
+    const before = await adapter.status();
+    assert.equal(before.ok, true, JSON.stringify(before));
+    assert.equal(before.playing, false);
+    assert.equal(before.code, 'needs-user-gesture');
+    assert.equal(before.title, 'Warpath');
+    assert.equal(before.mediaCount, 0);
+    assert.ok(Math.abs(before.volume - 0.5) <= 0.01, String(before.volume));
+    const startFixture = await session.evaluate('window.__fixtureState()');
+    assert.equal(startFixture.docClicks, 0);
+    assert.equal(startFixture.playStarts, 0);
+    assert.equal(startFixture.playing, false);
+
+    const changed = await adapter.act('volume', { value: 0.82 });
+    assert.equal(changed.ok, true, JSON.stringify(changed));
+    assert.equal(changed.verified, true);
+    assert.ok(Math.abs(changed.volume - 0.82) <= 0.02, String(changed.volume));
+    assert.equal(changed.playing, false);
+    const afterSet = await session.evaluate('window.__fixtureState()');
+    assert.equal(afterSet.docClicks, 0, '音量设置不得派发会冒泡到 document 的点击事件');
+    assert.equal(afterSet.playStarts, 0, '音量设置不得触发官网顺序播放');
+    assert.equal(afterSet.playing, false);
+    assert.ok(afterSet.volumeCalls > 0, '应通过官方音量控件处理器更新音量');
+    assert.ok(Math.abs(afterSet.position - startFixture.position) <= 0.05, '静止页面播放位置不得推进');
+
+    const restored = await adapter.act('volume', { value: before.volume });
+    assert.equal(restored.ok, true, JSON.stringify(restored));
+    assert.ok(Math.abs(restored.volume - before.volume) <= 0.02, String(restored.volume));
+    assert.equal(restored.playing, false);
+    const afterRestore = await session.evaluate('window.__fixtureState()');
+    assert.equal(afterRestore.docClicks, 0);
+    assert.equal(afterRestore.playStarts, 0);
+    assert.equal(afterRestore.playing, false);
+    assert.equal(afterRestore.playText, '播放');
+    assert.equal(afterRestore.dialogVisible, true);
+    assert.ok(Math.abs(afterRestore.position - startFixture.position) <= 0.05, '还原音量后播放位置不得推进');
+    const stillBlocked = await adapter.status();
+    assert.equal(stillBlocked.playing, false);
+    assert.equal(stillBlocked.code, 'needs-user-gesture');
+    assert.equal(stillBlocked.title, 'Warpath');
+
+    // 模拟页面在提示仍残留、没有用户手势记录的情况下真的开始播放：状态必须如实、pause 必须可用。
+    await session.evaluate('window.__startPlaybackWhilePromptPersists()');
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    const actual = await adapter.status();
+    assert.equal(actual.ok, true, JSON.stringify(actual));
+    assert.equal(actual.playing, true, JSON.stringify(actual));
+    assert.equal(actual.status, 'Playing');
+    assert.equal(actual.code, null);
+    assert.equal(actual.firstPlayRequired, false);
+    assert.equal(actual.transport, true);
+    assert.equal(actual.userActivated, false);
+    assert.equal(actual.title, 'Warpath');
+    assert.ok(actual.position > afterRestore.position + 0.15, '实际播放进度应被观察');
+
+    const paused = await adapter.act('pause');
+    assert.equal(paused.ok, true, JSON.stringify(paused));
+    assert.equal(paused.action, 'pause');
+    assert.equal(paused.playing, false);
+    assert.equal(paused.status, 'Paused');
+    assert.equal(paused.code, null);
+    const pausedFixture = await session.evaluate('window.__fixtureState()');
+    assert.equal(pausedFixture.playing, false);
+    assert.equal(pausedFixture.playStarts, 0, '暂停不得额外触发播放');
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    const stopped = await session.evaluate('window.__fixtureState()');
+    assert.ok(Math.abs(stopped.position - pausedFixture.position) <= 0.05, '暂停后进度应停住');
+    const afterPause = await adapter.status();
+    assert.equal(afterPause.playing, false);
+    assert.equal(afterPause.code, 'needs-user-gesture', '提示仍在时暂停后重新播放仍需用户手势');
+
+    const adjustedAfterPause = await adapter.act('volume', { value: 0.66 });
+    assert.equal(adjustedAfterPause.ok, true, JSON.stringify(adjustedAfterPause));
+    assert.ok(Math.abs(adjustedAfterPause.volume - 0.66) <= 0.02, String(adjustedAfterPause.volume));
+    assert.equal(adjustedAfterPause.playing, false);
+    const finalFixture = await session.evaluate('window.__fixtureState()');
+    assert.equal(finalFixture.playStarts, 0, '暂停后调音量也不得触发播放');
+    assert.equal(finalFixture.playing, false);
+    assert.ok(Math.abs(finalFixture.position - stopped.position) <= 0.05);
+  } finally {
+    if (adapter) await adapter.close();
+    if (session && session.isAlive()) await session.close().catch(() => {});
+    try { server.close(); } catch {}
+    await new Promise((resolve) => server.close(resolve));
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {}
   }
 });
