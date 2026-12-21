@@ -71,10 +71,12 @@ npm run check:windows-package -- <解压目录>
 
 自动化测试覆盖双 Chrome 适配、公开歌单、手机页面、更新检查与打包清单，不代表真实 Mac 或真实扬声器验收。Windows 打包脚本会在缺少 `pc-driver/mc.exe` 时先调用 `pc-driver/build.cmd`；检查只核对文件清单和常见私密/测试产物。
 
-版本号和发布资源名是更新检查的约定，`npm test` 会校验 `package.json` 的 `version`、`android/AndroidManifest.xml` 的 `versionName` / `versionCode`（主×100 + 次×10 + 修订）与 `packaging/windows-files.json` 的 `entry` 一致。发版时还需要：
+版本号和发布资源名是更新检查的约定，`npm test` 会校验 `package.json` 的 `version`、`android/AndroidManifest.xml` 的 `versionName` / `versionCode`（主×100 + 次×10 + 修订）与 `packaging/windows-files.json` 的 `entry` 一致。发版时按顺序做：
 
-- 打 tag `vX.Y.Z`，创建 GitHub Release，上传固定命名的 `lan-music-remote-X.Y.Z-windows.zip`、`lan-music-remote-X.Y.Z-android.apk` 和 `SHA256SUMS-X.Y.Z.txt`；
-- 安卓安装包继续使用同一签名密钥（`android/keystore.jks` 不入库）；换了密钥系统会拒绝覆盖安装，已装用户无法自动更新。
+1. 发布新版本或修复已发布版本时先提升版本号，并同步上面三处；不得复用已发布过的版本号。
+2. 打包前运行 `npm run preflight:release`（需联网）：检查本地 `release/` 是否已有同版本产物，以及 GitHub 是否已有同版本 tag 或 Release；任一项已存在或无法确认远端状态时停止，先换新版本号。通过时输出 `RELEASE_VERSION_OK X.Y.Z`。
+3. 跑 `npm test`，打包 Windows zip 和安卓 APK，上传 `lan-music-remote-X.Y.Z-windows.zip`、`lan-music-remote-X.Y.Z-android.apk` 和 `SHA256SUMS-X.Y.Z.txt`，打 tag `vX.Y.Z` 并创建 GitHub Release。
+4. 安卓安装包继续使用同一签名密钥（`android/keystore.jks` 不入库）；换了密钥系统会拒绝覆盖安装，已装用户无法自动更新。
 
 ## 安全与隐私边界
 

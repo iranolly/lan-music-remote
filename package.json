@@ -10,6 +10,7 @@
     "start": "node server/chrome-service.js",
     "test": "node --test tests/*.test.js",
     "pack:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/pack-windows.ps1",
-    "check:windows-package": "node tools/check-windows-package.js"
+    "check:windows-package": "node tools/check-windows-package.js",
+    "preflight:release": "node tools/check-release-version.js"
   }
 }
