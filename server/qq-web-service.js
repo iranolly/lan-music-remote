@@ -35,6 +35,7 @@ function blankState(extra = {}) {
     firstPlayRequired: false,
     playMode: null,
     playModeText: '',
+    volume: null,
     sm: false,
     background: null,
     focused: null,
@@ -81,6 +82,9 @@ function normalizeState(raw, fallback = {}) {
   merged.position = Number.isFinite(Number(merged.position)) && Number(merged.position) >= 0 ? Number(merged.position) : 0;
   merged.duration = Number.isFinite(Number(merged.duration)) && Number(merged.duration) >= 0 ? Number(merged.duration) : 0;
   merged.mediaCount = Number.isFinite(Number(merged.mediaCount)) && Number(merged.mediaCount) >= 0 ? Number(merged.mediaCount) : 0;
+  const rawVolume = merged.volume;
+  merged.volume = typeof rawVolume === 'number' && Number.isFinite(rawVolume)
+    ? Math.max(0, Math.min(1, rawVolume)) : null;
   merged.code = merged.code ? String(merged.code) : null;
   merged.error = merged.error ? String(merged.error) : null;
   merged.notice = merged.notice ? String(merged.notice) : null;
@@ -108,6 +112,9 @@ function friendlyError(code, fallback) {
     case 'seek-not-verified': return '官网进度条没有跳到指定位置，已恢复实际进度，请重试';
     case 'seek-unavailable': return '当前没有可拖动的播放进度';
     case 'invalid-position': return '播放进度位置不正确';
+    case 'invalid-volume': return '音量必须在 0 到 1 之间';
+    case 'volume-unavailable': return '官网暂未提供可调节的音量控件';
+    case 'volume-not-verified': return 'QQ 官网未确认音量已改变';
     case 'queue-unavailable': return '官网队列尚未加载，请先在电脑官网播放器打开歌单';
     case 'queue-index-invalid': return '队列位置不正确，请刷新队列后重试';
     case 'account-playlists-unavailable': return '无法读取个人歌单，请确认电脑 QQ 音乐已登录后重试';
@@ -177,6 +184,7 @@ function createQQWebService(options = {}) {
     ? createQQWebVisibleAdapter({
         ...(options.adapterOptions || {}),
         enabled: true,
+        extraControls: options.extraControls === true,
         profileDir,
         env,
         platform: options.platform || process.platform,
@@ -282,7 +290,7 @@ function createQQWebService(options = {}) {
     if (visible && !startedOnce) {
       try { await statusLocked(); } catch {}
     }
-    const extra = options.extraControls === true && ['volumeUp', 'volumeDown', 'favorite'].includes(actionName);
+    const extra = options.extraControls === true && ['volumeUp', 'volumeDown', 'volume', 'favorite'].includes(actionName);
     if (!extra && !['toggle', 'play', 'pause', 'next', 'prev', 'mode'].includes(actionName)) {
       return normalizeState({
         ok: false,
@@ -292,7 +300,7 @@ function createQQWebService(options = {}) {
         error: '不支持的 QQ 网页操作'
       });
     }
-    if (actionName !== 'mode') {
+    if (actionName !== 'mode' && actionName !== 'volume') {
       if (lastState && (lastState.loginRequired || lastState.loggedIn === false)) {
         return normalizeState({
           ...lastState,
@@ -323,6 +331,46 @@ function createQQWebService(options = {}) {
       };
     }
     const st = normalizeState(raw, { action: actionName });
+    remember(st);
+    return st;
+  }
+
+  async function setVolumeLocked(value) {
+    const action = 'volume';
+    if (closed) return failedState(action, 'closed');
+    if (options.extraControls !== true) {
+      return normalizeState({ ok: false, action, status: 501, code: 'unsupported', error: '当前播放器不支持音量调节' });
+    }
+    const target = Number(value);
+    if (!Number.isFinite(target) || target < 0 || target > 1) {
+      return normalizeState({ ok: false, action, status: 400, code: 'invalid-volume', error: friendlyError('invalid-volume') });
+    }
+    if (visible && !startedOnce) {
+      try { await statusLocked(); } catch {}
+    }
+    if (lastState && (lastState.loginRequired || lastState.loggedIn === false)) {
+      return normalizeState({
+        ...lastState,
+        ok: false,
+        action,
+        code: 'login-required',
+        error: lastState.error || friendlyError('login-required')
+      });
+    }
+    const pre = await preflight();
+    if (!pre.ok) return failedState(action, pre.code, pre.error);
+    let raw;
+    try {
+      raw = await adapter.act(action, { value: target });
+    } catch (error) {
+      raw = {
+        ok: false,
+        action,
+        code: (error && error.code) || 'action-failed',
+        error: friendlyError(error && error.code, 'QQ 网页播放器操作失败')
+      };
+    }
+    const st = normalizeState(raw, { action });
     remember(st);
     return st;
   }
@@ -913,6 +961,7 @@ function createQQWebService(options = {}) {
       ...(visible ? { sameDocument: 'conditional' } : {}),
       seek: true,
       mode: true,
+      volume: options.extraControls === true,
       queue: true,
       accountPlaylists: true,
       fallbackToNetease: false,
@@ -991,6 +1040,7 @@ function createQQWebService(options = {}) {
     select: (mid, context = {}) => enqueue(() => selectLocked(mid, context)),
     selectTrack: (mid, context = {}) => enqueue(() => selectLocked(mid, context)),
     act: (action, context = {}) => enqueue(() => actLocked(String(action || ''), context || {})),
+    setVolume: (value) => enqueue(() => setVolumeLocked(value)),
     officialPromptClickEnabled: () => Boolean(officialPromptClick && adapter && ((typeof adapter.officialPromptClickEnabled === 'function' && adapter.officialPromptClickEnabled() === true) || adapter.officialPromptClickEnabled === true)),
     seek: (position, expectedMid) => enqueue(() => seekLocked(position, expectedMid)),
     queue: () => enqueue(queueLocked),

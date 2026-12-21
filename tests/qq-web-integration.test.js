@@ -1385,6 +1385,32 @@ test('QQ 网页集成（Chrome 授权点击）：失败恢复旧曲不残留请�
   }
 });
 
+test('QQ 网页集成：点歌单第 2 首用整张歌单替换队列并从该首开始', async () => {
+  const h = await startHarness({ adapterOptions: { autoAdvance: true } });
+  try {
+    const played = await h.api('/api/play', {
+      method: 'POST',
+      body: { platform: 'qq', id: '7091034030', index: 1 }
+    });
+    assert.equal(played.status, 200, played.text);
+    assert.equal(played.json.ok, true);
+    assert.equal(played.json.title, '上上签');
+    assert.equal(played.json.mid, SHANGSHANGQIAN);
+    assert.equal(played.json.index, 1);
+    const selectCall = h.adapter.calls.find((c) => c.method === 'select');
+    assert.ok(selectCall);
+    assert.equal(selectCall.mid, SHANGSHANGQIAN);
+    assert.equal(selectCall.hasQueue, true);
+    assert.equal(selectCall.queueLength, 2);
+    const queue = await h.api('/api/queue?platform=qq');
+    assert.equal(queue.status, 200);
+    assert.equal(queue.json.currentIndex, 1);
+    assert.deepEqual(queue.json.list.map((t) => t.mid), [WARPATH, SHANGSHANGQIAN]);
+  } finally {
+    await h.close();
+  }
+});
+
 test('QQ 网页集成：播放整张省略 index 仍从歌单第 1 首（index 0）开始且不回落旧路径', async () => {
   const h = await startHarness({ adapterOptions: { autoAdvance: true } });
   try {

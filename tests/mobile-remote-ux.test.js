@@ -395,7 +395,7 @@ test('首版布局：三尺寸不横溢、播放坞常驻与来源分离、320 �
   }
 });
 
-test('点播反馈：2.6 秒延迟与 3 秒失败覆盖搜索点歌、网易云歌单、QQ 歌单、播放整张，行高不变并可重试', async (t) => {
+test('点播反馈：2.6 秒延迟与 3 秒失败覆盖搜索点歌、网易云歌单、QQ 歌单，行高不变并可重试', async (t) => {
   if (!findEdgeBinary()) { t.skip('Microsoft Edge not found on this host'); return; }
   const fixture = await createFixture().start();
   let browser = null;
@@ -516,59 +516,9 @@ test('点播反馈：2.6 秒延迟与 3 秒失败覆盖搜索点歌、网易云�
     assert.equal(playCalls3.at(-1).body.id, 'pl-qq-1');
     assert.equal(playCalls3.at(-1).body.index, 1);
 
-    // 4) 播放整张：按钮高度不变、就地“正在…”、失败后常驻原因 + 重试；重试成功换到第一首。
-    failOnce = true;
-    const oldBeforeWhole = await browser.evalJs("document.getElementById('song').textContent");
-    const playAllMetrics = await browser.evalJs(`(() => {
-      const b = document.querySelector('#detail .playall');
-      const r = b.getBoundingClientRect();
-      return { height: r.height, width: r.width, text: b.textContent.trim(), disabled: b.disabled };
-    })()`);
-    await browser.evalJs("document.querySelector('#detail .playall').click()");
-    await sleep(160);
-    const playAllPending = await browser.evalJs(`(() => {
-      const b = document.querySelector('#detail .playall');
-      const r = b.getBoundingClientRect();
-      return {
-        height: r.height, width: r.width, text: b.textContent.trim(),
-        ariaBusy: b.getAttribute('aria-busy'),
-        status: document.getElementById('playStatus').textContent
-      };
-    })()`);
-    assert.match(playAllPending.text, /正在/);
-    assert.match(playAllPending.status, /正在/);
-    assert.equal(playAllPending.ariaBusy, 'true');
-    assert.ok(Math.abs(playAllPending.height - playAllMetrics.height) <= 1, `播放整张等待时按钮高度变化 ${playAllMetrics.height} -> ${playAllPending.height}`);
-    assert.equal(await browser.evalJs("document.getElementById('song').textContent"), oldBeforeWhole);
-    await sleep(2800);
-    const playAllErr = await browser.evalJs(`(() => {
-      const b = document.querySelector('#detail .playall');
-      const r = b.getBoundingClientRect();
-      return {
-        height: r.height, text: b.textContent.trim(),
-        status: document.getElementById('playStatus').textContent,
-        statusError: document.getElementById('playStatus').classList.contains('has-error'),
-        disabled: b.disabled
-      };
-    })()`);
-    assert.match(playAllErr.text, /重试/);
-    assert.match(playAllErr.status, /模拟点播失败/);
-    assert.equal(playAllErr.statusError, true);
-    assert.ok(Math.abs(playAllErr.height - playAllMetrics.height) <= 1, `播放整张失败后按钮高度变化 ${playAllMetrics.height} -> ${playAllErr.height}`);
-    assert.equal(await browser.evalJs("document.getElementById('song').textContent"), oldBeforeWhole, '播放整张失败后播放坞仍显示旧曲目');
-    await browser.evalJs("document.querySelector('#detail .playall').click()");
-    await browser.waitFor("document.getElementById('song').textContent === '夜航（模拟曲目）' && document.getElementById('badge').textContent === '播放中'");
-    const playAllDone = await browser.evalJs(`(() => ({
-      text: document.querySelector('#detail .playall').textContent.trim(),
-      status: document.getElementById('playStatus').textContent,
-      statusError: document.getElementById('playStatus').classList.contains('has-error'),
-      retryCount: document.querySelectorAll('#detail .retry-btn').length
-    }))()`);
-    assert.equal(playAllDone.text, '▶ 播放整张');
-    assert.match(playAllDone.status, /已在电脑 QQ 开始播放/);
-    assert.equal(playAllDone.statusError, false);
-    assert.equal(playAllDone.retryCount, 0);
-    assert.ok(Math.abs(await browser.evalJs("document.querySelector('#detail .playall').getBoundingClientRect().height") - playAllMetrics.height) <= 1);
+    // 4) 歌单上方不再有播放整张按钮；每首歌右侧保留与搜索一致的加号。
+    assert.equal(await browser.evalJs("document.querySelector('#detail .playall')"), null);
+    assert.equal(await browser.evalJs("document.querySelectorAll('#detail .songlist li .queue-add').length"), 6);
     assert.deepEqual(browser.consoleErrors, []);
     assert.deepEqual(browser.pageErrors, []);
   } finally {

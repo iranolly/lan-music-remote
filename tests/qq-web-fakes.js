@@ -40,6 +40,8 @@ function createFakeQQWebAdapter(options = {}) {
   let userActivated = options.userActivated !== false;
   let seekFail = false;
   let seekDelayMs = Number(options.seekDelayMs) || 0;
+  let volume = Number.isFinite(Number(options.volume)) ? Math.max(0, Math.min(1, Number(options.volume))) : 0.65;
+  let volumeFail = false;
   let previewOnly = options.previewOnly === true;
   let modeFail = false;
   let queueFail = false;
@@ -86,6 +88,7 @@ function createFakeQQWebAdapter(options = {}) {
       firstPlayRequired: Boolean(loggedIn && !userActivated),
       playMode,
       playModeText: modeText,
+      volume,
       seekable: false,
       transport: false,
       sm: false,
@@ -158,6 +161,17 @@ function createFakeQQWebAdapter(options = {}) {
     calls.push({ method: 'act', action, officialPromptClick: Boolean(context && context.officialPromptClick), expectedMid: context && context.expectedMid || null });
     if (closed) return { ...state(), ok: false, action, code: 'closed', error: 'QQ 网页播放器已关闭' };
     if (!loggedIn) return { ...state(), ok: false, action, code: 'login-required', error: '请先在电脑专用 QQ 音乐窗口登录' };
+    if (action === 'volume') {
+      const value = Number(context && context.value);
+      if (!Number.isFinite(value) || value < 0 || value > 1) {
+        return { ...state(), ok: false, action, code: 'invalid-volume', status: 400, error: '音量必须在 0 到 1 之间' };
+      }
+      if (volumeFail) {
+        return { ...state(), ok: false, action, code: 'volume-not-verified', error: 'QQ 官网未确认音量已改变' };
+      }
+      volume = value;
+      return { ...state(), ok: true, action, verified: true, volume };
+    }
     if (action === 'mode') {
       if (modeFail) {
         return { ...state(), ok: false, action: 'mode', verified: false, code: 'mode-not-changed', error: '官网播放模式没有切换，请重试' };
@@ -655,6 +669,12 @@ function createFakeQQWebAdapter(options = {}) {
     setPauseFail(value) {
       pauseFail = Boolean(value);
     },
+    setVolumeFail(value) {
+      volumeFail = Boolean(value);
+    },
+    volume() {
+      return volume;
+    },
     setAutoAdvance(value) {
       autoAdvance = Boolean(value);
     },
@@ -737,7 +757,7 @@ function createFakePlatform(options = {}) {
   let nePauseFail = false;
   let neUnverifiable = false;
   const neMode = 0;
-  const neVolume = 0.75;
+  let neVolume = 0.75;
   const favorite = false;
   const caps = {
     os: 'win32',
@@ -819,6 +839,15 @@ function createFakePlatform(options = {}) {
       calls.push({ method: 'seek', platform: platformName, position: pos });
       nePosition = pos;
       return { ok: true, position: pos };
+    },
+    async setVolume(source, value) {
+      calls.push({ method: 'setVolume', source, volume: value });
+      const target = Number(value);
+      if (!Number.isFinite(target) || target < 0 || target > 1) {
+        return { ok: false, status: 400, code: 'invalid-volume', error: '音量必须在 0 到 1 之间' };
+      }
+      neVolume = target;
+      return { ok: true, action: 'volume', verified: true, volume: neVolume };
     },
     async playPlaylist(platformName, id, opts) {
       calls.push({ method: 'playPlaylist', platform: platformName, id, index: opts.index });

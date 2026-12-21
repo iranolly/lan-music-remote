@@ -76,6 +76,7 @@ function createChromeService(options = {}) {
     id: osPlatform, label: 'Chrome 网页播放器', chrome: true,
     neStatus: ne.status,
     neAct: ne.act,
+    setVolume: (source, volume) => ne.setVolume(volume),
     seek: ne.seek,
     getQueue: ne.queue,
     actQueue: (action, body) => {
@@ -103,7 +104,16 @@ function createChromeService(options = {}) {
       }
       const song = playlist.songs[index];
       if (!song) return { ok: false, status: 400, code: 'invalid-index', error: '歌曲序号超出歌单范围' };
-      return { ...await ne.playItem('song', song.id), mode: 'play', source: 'netease-web' };
+      // 点歌单里的任意一首都要用整张歌单替换当前官网队列，并从点击的这首开始。
+      // 官网“播放全部”先完成整队替换，再由队列点播切到目标曲；全部走现有官方按钮/队列操作并读回核实。
+      const replaced = await ne.playItem('playlist', id);
+      if (!replaced || !replaced.ok) return { ...(replaced || {}), mode: 'play', source: 'netease-web' };
+      if (index === 0) {
+        return { ...replaced, mode: 'play', source: 'netease-web', index: 0, queueReplaced: true };
+      }
+      const jumped = await ne.queuePlay(index);
+      if (!jumped || !jumped.ok) return { ...(jumped || {}), mode: 'play', source: 'netease-web', index };
+      return { ...jumped, mode: 'play', source: 'netease-web', index, queueReplaced: true };
     },
     waitForSourceSilent,
     caps: async () => ({

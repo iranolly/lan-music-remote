@@ -77,7 +77,7 @@ function createModel() {
       ok: true, web: true, client: 'qq-web', running: true, loggedIn: true, loginRequired: false,
       firstPlayRequired: false, known: false, title: '', artist: '', album: '', mid: '',
       playing: false, status: 'Unknown', position: 0, duration: 0, seekable: false,
-      playMode: 0, transport: false, code: 'no-track', error: '尚未选择 QQ 音乐歌曲', notice: null
+      playMode: 0, volume: 0.7, transport: false, code: 'no-track', error: '尚未选择 QQ 音乐歌曲', notice: null
     },
     playlists: {
       ne: { id: 'pl-ne-1', name: '网易云虚构歌单（模拟）', creator: '虚构创建者', songs: nePlaylistSongs },
@@ -112,6 +112,7 @@ function createFixture() {
   let playHandler = null;
   let queuePlayHandler = null;
   let actHandler = null;
+  let volumeHandler = null;
   let capsOverride = null;
   let updateHandler = null;
   const state = { handler: null, delayMs: 0, networkFail: false };
@@ -287,10 +288,18 @@ function createFixture() {
         }
         const { source, track, index } = findPlayTrack(body);
         applyTrack(source, track, { index });
-        if (source === 'ne') model.ne.queueIndex = Number.isInteger(Number(body.index)) && body.id !== undefined ? 0 : model.ne.queueIndex;
-        if (source === 'qq' && body.kind !== 'song') {
-          const qi = model.queues.qq.findIndex(t => t.mid === track.mid);
-          if (qi >= 0) model.qq.queueIndex = qi;
+        if (body.kind !== 'song') {
+          const pl = model.playlists[source];
+          model.queues[source] = pl.songs.map(t => clone(t));
+          if (source === 'qq') {
+            const qi = model.queues.qq.findIndex(t => t.mid === track.mid);
+            model.qq.queueIndex = qi >= 0 ? qi : 0;
+          } else {
+            const ni = Number.isInteger(Number(body.index)) && Number(body.index) >= 0 ? Number(body.index) : 0;
+            model.ne.queueIndex = Math.min(ni, Math.max(0, model.queues.ne.length - 1));
+          }
+        } else if (source === 'ne') {
+          model.ne.queueIndex = Number.isInteger(Number(body.index)) && body.id !== undefined ? 0 : model.ne.queueIndex;
         }
         return json(res, {
           ok: true, mode: 'play', platform: source,
@@ -426,6 +435,24 @@ function createFixture() {
         model[source].position = Math.max(0, Math.min(Number(model[source].duration) || pos, pos));
         return json(res, { ok: true, position: model[source].position });
       }
+      if (p === '/api/volume' && req.method === 'POST') {
+        const source = body.platform === 'qq' ? 'qq' : 'ne';
+        const value = Number(body.volume);
+        if (!Number.isFinite(value) || value < 0 || value > 1) {
+          return json(res, { ok: false, action: 'volume', code: 'invalid-volume', error: '音量必须在 0 到 1 之间' }, 400);
+        }
+        const mode = volumeHandler ? await volumeHandler({ ...body, platform: source }, source) : {};
+        if (mode && mode.delayMs) await sleep(mode.delayMs);
+        if (mode && mode.fail) {
+          return json(res, {
+            ok: false, action: 'volume', code: mode.code || 'volume-not-verified',
+            error: mode.message || '模拟音量调节失败'
+          }, mode.status || 409);
+        }
+        const actual = mode && mode.actual !== undefined ? Number(mode.actual) : value;
+        model[source].volume = Math.max(0, Math.min(1, actual));
+        return json(res, { ok: true, action: 'volume', volume: model[source].volume });
+      }
       return json(res, { ok: false, error: 'not found' }, 404);
     } catch (e) {
       return json(res, { ok: false, error: 'fixture error' }, 500);
@@ -444,6 +471,7 @@ function createFixture() {
     setPlayHandler(fn) { playHandler = fn; },
     setQueuePlayHandler(fn) { queuePlayHandler = fn; },
     setActHandler(fn) { actHandler = fn; },
+    setVolumeHandler(fn) { volumeHandler = fn; },
     setState(source, patch) { Object.assign(model[source], patch); },
     resetModel() {
       const fresh = createModel();

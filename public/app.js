@@ -604,6 +604,177 @@ function renderProgress(source, d) {
   renderLyrics(source, d, canSeek);
 }
 
+let volumePanelOpen = false;
+let volumeAdjusting = false;
+let volumeTouchId = null;
+let volumeTouchActive = false;
+let volumeSource = '';
+let volumeAvailable = false;
+let volumeActual = null;
+let volumeCommitBusy = false;
+let volumeCommitPending = null;
+
+function clampVolumeValue(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : null;
+}
+
+function volumeInfoFor(source, state) {
+  const src = source === 'qq' || source === 'ne' ? source : '';
+  const d = src && state ? state[src] : null;
+  const c = (caps && src && caps[src]) || {};
+  const raw = d ? d.volume : null;
+  const value = typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : null;
+  let available = Boolean(src) && Boolean(c.volume) && value !== null;
+  if (available && src === 'qq') {
+    available = Boolean(d.ok || d.running) && (d.web === true ? (d.loggedIn !== false && !d.loginRequired) : true);
+  } else if (available && src === 'ne') {
+    available = Boolean(d.ok || d.running);
+  }
+  return { source: src, available, value };
+}
+
+function setVolumeDisplay(value, options = {}) {
+  const v = clampVolumeValue(value);
+  if (v === null) return;
+  const range = $('volumeRange');
+  const pct = Math.round(v * 100);
+  if (range) {
+    if (options.updateInput !== false && range.value !== String(pct)) range.value = String(pct);
+    range.style.setProperty('--vol-fill', pct.toFixed(2) + '%');
+  }
+  const label = $('volumeValue');
+  if (label && label.textContent !== pct + '%') label.textContent = pct + '%';
+  const btn = $('volume');
+  if (btn) {
+    const aria = '音量：' + pct + '%';
+    if (btn.getAttribute('aria-label') !== aria) btn.setAttribute('aria-label', aria);
+    if (btn.title !== '调节音量') btn.title = '调节音量';
+  }
+}
+
+function renderVolume(source, d) {
+  const btn = $('volume');
+  const range = $('volumeRange');
+  const valueEl = $('volumeValue');
+  if (!btn || !range) return;
+  const state = source ? { [source]: d } : null;
+  const info = volumeInfoFor(source, state);
+  const sourceChanged = info.source !== volumeSource;
+  volumeSource = info.source;
+  volumeAvailable = info.available;
+  if (sourceChanged) {
+    volumeAdjusting = false;
+    volumeTouchActive = false;
+    volumeTouchId = null;
+    volumeCommitPending = null;
+    volumeActual = null;
+  }
+  if (!info.available) {
+    volumeActual = null;
+    setVolumePanelOpen(false);
+    btn.disabled = true;
+    if (btn.getAttribute('aria-label') !== '音量不可用') btn.setAttribute('aria-label', '音量不可用');
+    if (btn.title !== '当前播放器音量不可调') btn.title = '当前播放器音量不可调';
+    range.disabled = true;
+    if (range.value !== '0') range.value = '0';
+    range.style.setProperty('--vol-fill', '0%');
+    if (valueEl && valueEl.textContent !== '--') valueEl.textContent = '--';
+    return;
+  }
+  btn.disabled = false;
+  range.disabled = false;
+  if (sourceChanged || (!volumeAdjusting && !volumeCommitBusy)) volumeActual = info.value;
+  if ((sourceChanged || (!volumeAdjusting && !volumeCommitBusy)) && volumeActual !== null) {
+    setVolumeDisplay(volumeActual, { updateInput: true });
+  }
+  btn.setAttribute('aria-expanded', String(volumePanelOpen));
+}
+
+function restoreActualVolume() {
+  if (volumeActual !== null) setVolumeDisplay(volumeActual, { updateInput: true });
+}
+
+function setVolumePanelOpen(open) {
+  if (open && !volumeAvailable) return;
+  if (volumePanelOpen === open) return;
+  volumePanelOpen = open;
+  const dock = $('playerDock');
+  if (dock) dock.classList.toggle('volume-open', open);
+  const panel = $('volumePanel');
+  if (panel) panel.hidden = !open;
+  const btn = $('volume');
+  if (btn) {
+    btn.classList.toggle('on', open);
+    btn.setAttribute('aria-expanded', String(open));
+  }
+  if (open) {
+    if (!volumeAdjusting && !volumeCommitBusy && volumeActual !== null) setVolumeDisplay(volumeActual, { updateInput: true });
+    return;
+  }
+  volumeTouchActive = false;
+  volumeTouchId = null;
+  if (volumeAdjusting) {
+    volumeAdjusting = false;
+    restoreActualVolume();
+  }
+}
+
+function closeVolumePanel() { setVolumePanelOpen(false); }
+
+function previewVolumePercent(percent) {
+  const v = clampVolumeValue(Number(percent) / 100);
+  if (v === null) return;
+  setVolumeDisplay(v, { updateInput: true });
+}
+
+async function commitVolume(rawValue) {
+  const value = clampVolumeValue(rawValue);
+  if (value === null) return;
+  const source = playTarget;
+  if (!stateLoaded || !source || dualActive || !volumeAvailable || volumeSource !== source) {
+    restoreActualVolume();
+    return;
+  }
+  volumeCommitPending = { source, value };
+  if (volumeCommitBusy) return;
+  volumeCommitBusy = true;
+  stateEpoch += 1;
+  try {
+    while (volumeCommitPending) {
+      const job = volumeCommitPending;
+      volumeCommitPending = null;
+      if (job.source !== playTarget || dualActive) break;
+      let r = null;
+      try {
+        r = await api('/api/volume', { method: 'POST', body: JSON.stringify({ platform: job.source, volume: job.value }) });
+      } catch (e) {
+        if (!(e && e.message === '需要配对')) toast('音量调节失败');
+      }
+      if (job.source !== playTarget) break;
+      if (r && r.ok) {
+        const actual = clampVolumeValue(r.volume);
+        volumeActual = actual !== null ? actual : job.value;
+        if (lastState && lastState[job.source]) lastState[job.source].volume = volumeActual;
+        if (!volumeCommitPending && !volumeAdjusting) setVolumeDisplay(volumeActual, { updateInput: true });
+      } else {
+        const msg = (r && r.error) || '音量调节失败';
+        toast(msg);
+        if (!volumeCommitPending) {
+          restoreActualVolume();
+          break;
+        }
+      }
+    }
+  } finally {
+    volumeCommitBusy = false;
+    if (!volumeAdjusting && !volumeCommitPending && volumeActual !== null) {
+      setVolumeDisplay(volumeActual, { updateInput: true });
+    }
+    try { await tick(true); } catch (_) {}
+  }
+}
+
 const lyricScroll = $('lyricsScroll');
 const playerDock = $('playerDock');
 new ResizeObserver(() => {
@@ -1327,6 +1498,7 @@ function renderLoadingDock() {
   updateTransport();
   renderProgress(null, null);
   renderMode(0, false, platform);
+  renderVolume(null, null);
 }
 
 function renderDockEmpty() {
@@ -1344,6 +1516,7 @@ function renderDockEmpty() {
   updateTransport();
   renderProgress(null, null);
   renderMode(0, false, platform);
+  renderVolume(null, null);
 }
 
 function renderDockFromView(source, d, view) {
@@ -1365,6 +1538,7 @@ function renderDockFromView(source, d, view) {
     ? Boolean(c.mode) && Boolean(d && d.ok)
     : (Boolean(c.webPlayer) && Boolean(c.mode) && Boolean(d && d.web) && d.loggedIn !== false && !d.loginRequired && (d.ok || d.running === true));
   renderMode(d && typeof d.playMode === 'number' ? d.playMode : 0, modeEnabled, source);
+  renderVolume(source, d);
 }
 
 function renderDualDock() {
@@ -1382,6 +1556,7 @@ function renderDualDock() {
   updateTransport();
   renderProgress(null, null);
   renderMode(0, false, null);
+  renderVolume(null, null);
 }
 
 function renderDock(s) {
@@ -1482,6 +1657,7 @@ async function tick(force) {
       transportOn = false;
       updateTransport();
       renderMode(0, false, null);
+      renderVolume(null, null);
     }
   } finally {
     if (stateAbort === controller) stateAbort = null;
@@ -1705,7 +1881,7 @@ function revealLatestSearch(seq, source, query, guard) {
 }
 
 function autoScrollSuppressed() {
-  return document.hidden || isSeeking || touchSeekActive || seekCommitLock ||
+  return document.hidden || isSeeking || touchSeekActive || seekCommitLock || volumeAdjusting ||
     !$('sheet').hidden || activePointerCount > 0 || activeTouchCount > 0 ||
     (Date.now() - lastWheelAt < 250) || (Date.now() - lastTouchMoveAt < 250);
 }
@@ -1746,6 +1922,20 @@ async function playSearchTrack(button, source) {
   }
   playRequestBusy = false;
   try { await tick(true); } catch (_) {}
+}
+
+function queueAddButtonHtml(id, name, disabled = false) {
+  return `<button class="queue-add" type="button" data-add-id="${esc(id)}" aria-label="添加 ${esc(name)} 到下一首" title="添加到下一首"${disabled ? ' disabled aria-disabled="true"' : ''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="M12 5v14" /></svg></button>`;
+}
+
+function bindQueueAddButtons(container, source) {
+  if (!container) return;
+  container.querySelectorAll('[data-add-id]').forEach(button => {
+    button.onclick = () => {
+      if (button.disabled || platform !== source) return;
+      void addTrackNext(button, source);
+    };
+  });
 }
 
 async function addTrackNext(button, source) {
@@ -1842,8 +2032,7 @@ async function search() {
     const songList = tracks.length ? `<div class="sec-title">歌曲</div><ul class="queuelist">${tracks.map(track =>
       `<li class="queue-item"><button class="queue-play" data-song-id="${esc(track.id)}">
         <span class="q-idx" aria-hidden="true">▶</span><span class="q-meta"><span class="q-name">${esc(track.name)}</span>
-        <span class="q-art">${esc(track.artist)}</span></span></button>
-        <button class="queue-add" type="button" data-add-id="${esc(track.id)}" aria-label="添加 ${esc(track.name)} 到下一首" title="添加到下一首"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="M12 5v14" /></svg></button></li>`).join('')}</ul>` : '';
+        <span class="q-art">${esc(track.artist)}</span></span></button>${queueAddButtonHtml(track.id, track.name)}</li>`).join('')}</ul>` : '';
     $('results').innerHTML = songList + (tracks.length && playlists.length ? '<div class="sec-title">歌单</div>' : '') +
       renderPlaylistCards(playlists);
     $('results').setAttribute('aria-busy', 'false');
@@ -1853,9 +2042,7 @@ async function search() {
         void playSearchTrack(button, source);
       };
     });
-    $('results').querySelectorAll('[data-add-id]').forEach(button => {
-      button.onclick = () => { void addTrackNext(button, source); };
-    });
+    bindQueueAddButtons($('results'), source);
     bindCardClicks($('results'));
     revealLatestSearch(seq, source, q, revealGuard);
   } catch (e) {
@@ -2380,42 +2567,10 @@ async function queuePlay(index) {
   try { await tick(true); } catch (_) {}
 }
 
-function detailActionsHtml(id) {
-  const c = platformCaps();
-  const webQq = platform === 'qq' && Boolean(c.webPlayer);
-  const qqLoggedOut = webQq && lastState && lastState.qq && (lastState.qq.loginRequired || lastState.qq.loggedIn === false || lastState.qq.code === 'login-required');
-  const canPlay = webQq ? Boolean(c.trackPlay) && !qqLoggedOut : Boolean(c.playlistPlay);
-  const canOpen = Boolean(c.playlistOpen) && !webQq;
-  let playBtn = '';
-  if (platform === 'qq') {
-    if (webQq) {
-      if (qqLoggedOut) {
-        playBtn = `<button class="playall" disabled aria-disabled="true" aria-label="请先登录 QQ 音乐">▶ 请先登录 QQ 音乐</button>`;
-      } else if (canPlay) {
-        playBtn = `<button class="playall" data-play="${esc(id)}" aria-label="播放整张歌单">▶ 播放整张</button>`;
-      } else {
-        playBtn = `<button class="playall" disabled aria-disabled="true" aria-label="QQ 网页播放器未就绪">▶ 播放整张</button>`;
-      }
-    } else {
-      playBtn = canPlay
-        ? `<button class="playall" data-play="${esc(id)}" aria-label="交给电脑播放">▶ 交给电脑播放</button>`
-        : `<button class="playall" disabled aria-disabled="true" aria-label="交给电脑播放（未开启桥接）">▶ 交给电脑播放</button>`;
-    }
-  } else if (canPlay || canOpen) {
-    const label = canPlay ? '播放整张' : '在电脑上打开歌单';
-    const icon = canPlay ? '▶ 播放整张' : '↗ 打开歌单';
-    playBtn = `<button class="playall" data-play="${esc(id)}" aria-label="${label}">${icon}</button>`;
-  } else {
-    playBtn = `<button class="playall" disabled aria-disabled="true" aria-label="播放整张歌单（不支持）">▶ 播放整张</button>`;
-  }
-  return `<div class="detail-actions">${playBtn}</div>`;
-}
-
 async function playAll(id, index, button) {
   const source = platform;
-  const qqStatus = source === 'qq' ? $('playStatus') : null;
   const statusEl = $('playStatus');
-  const triggerIsWhole = Boolean(button && button.classList && button.classList.contains('playall'));
+  const qqStatus = source === 'qq' ? statusEl : null;
   if (button && button.disabled) return;
   if (playRequestBusy) return;
   const webMode = source === 'qq' && Boolean(platformCaps().webPlayer);
@@ -2425,32 +2580,17 @@ async function playAll(id, index, button) {
   const timeout = controller ? setTimeout(() => controller.abort(), 50000) : null;
   playRequestBusy = true;
   stateEpoch += 1;
-  const trackButton = triggerIsWhole ? null : button;
-  const row = trackButton ? trackButton.closest('li') : null;
-  const line = trackButton ? (trackButton.querySelector('.a') || trackButton.querySelector('.name')) : null;
-  let origLabel = button && triggerIsWhole ? button.textContent : '';
-  if (button && triggerIsWhole && button.dataset.origLabel) origLabel = button.dataset.origLabel;
-  if (button && triggerIsWhole) button.dataset.origLabel = origLabel;
-  if (row) markRowPending(row, trackButton, line);
-  if (button && triggerIsWhole) {
-    button.classList.add('is-pending');
-    button.classList.remove('is-retry');
-    button.setAttribute('aria-busy', 'true');
-    button.disabled = true;
-    button.textContent = webMode ? '正在定位并播放…' : '正在交给电脑…';
-  }
+  const row = button ? button.closest('li') : null;
+  const line = button ? (button.querySelector('.a') || button.querySelector('.name')) : null;
+  if (row) markRowPending(row, button, line);
   if (statusEl) {
     statusEl.classList.remove('has-error');
     if (!qqStatus) statusEl.textContent = '';
   }
-  if (qqStatus) {
-    report('正在电脑 QQ 定位歌曲并确认播放…');
-  }
+  if (qqStatus) report('正在电脑 QQ 定位歌曲并确认播放…');
   try {
     const payload = { platform: source, id };
-    // 播放整张歌单必须省略 index，让网易云 Chrome 路径触发官网“播放全部”整队替换；
-    // 明确点某一首（包括第 1 首）才携带 index:0。
-    if (!triggerIsWhole && typeof index === 'number' && index >= 0) payload.index = index;
+    if (typeof index === 'number' && index >= 0) payload.index = index;
     if (account) payload.account = true;
     const r = await api('/api/play', { method: 'POST', body: JSON.stringify(payload), signal: controller?.signal });
     if (!r || !r.ok) {
@@ -2471,37 +2611,19 @@ async function playAll(id, index, button) {
       report(msg);
       toast(msg);
       if (statusEl) statusEl.classList.add('has-error');
-      if (row) {
-        finishRowError(row, trackButton, line, msg, () => { void playAll(id, index, trackButton); }, '重试播放这首歌');
-      } else if (button && triggerIsWhole) {
-        button.disabled = false;
-        button.textContent = '↻ 重试';
-        button.setAttribute('aria-label', '重试播放整张');
-        button.classList.remove('is-pending');
-        button.classList.add('is-retry');
-        button.removeAttribute('aria-busy');
-        if (button.textContent.trim() === '↻ 重试') button.onclick = () => { void playAll(id, index, button); };
-      }
+      if (row) finishRowError(row, button, line, msg, () => { void playAll(id, index, button); }, '重试播放这首歌');
       return;
     }
     setPlayTarget(source);
-    if (row) finishRowOk(row, trackButton, line);
-    if (button && triggerIsWhole) {
-      button.disabled = false;
-      button.setAttribute('aria-busy', 'false');
-      button.removeAttribute('aria-busy');
-      button.classList.remove('is-pending');
-      button.classList.remove('is-retry');
-      button.textContent = origLabel || (webMode ? '▶ 播放整张' : '▶ 交给电脑播放');
-      if (origLabel) button.setAttribute('aria-label', origLabel.replace(/^[▶↗↻]\s*/, ''));
-    }
+    if (row) finishRowOk(row, button, line);
     if (statusEl) statusEl.classList.remove('has-error');
     if (qqStatus && r.source === 'qq-web') {
       report(qqPlaySuccessText(r, '已在电脑 QQ 开始播放'));
+      toast(qqPlaySuccessText(r, '已在电脑 QQ 开始播放'));
     } else {
+      if (statusEl) statusEl.textContent = '';
       toast(r.mode === 'play' ? '已开始播放' : '已在电脑打开');
     }
-    if (qqStatus && r.source === 'qq-web') toast(qqPlaySuccessText(r, '已在电脑 QQ 开始播放'));
     // 请求期间用户已切到队列页时，成功后刷新实际列表内容，不能只靠状态轮询改高亮。
     if (activeView === 'queue' && platform === source) await loadQueue();
   } catch (e) {
@@ -2512,25 +2634,9 @@ async function playAll(id, index, button) {
     report(msg);
     toast(msg);
     if (statusEl) statusEl.classList.add('has-error');
-    if (row) {
-      finishRowError(row, trackButton, line, msg, () => { void playAll(id, index, trackButton); }, '重试播放这首歌');
-    } else if (button && triggerIsWhole) {
-      button.disabled = false;
-      button.classList.remove('is-pending');
-      button.classList.add('is-retry');
-      button.removeAttribute('aria-busy');
-      button.textContent = '↻ 重试';
-      button.setAttribute('aria-label', '重试播放整张');
-    }
+    if (row) finishRowError(row, button, line, msg, () => { void playAll(id, index, button); }, '重试播放这首歌');
   } finally {
-    if (controller) {
-      clearTimeout(timeout);
-      if (button && triggerIsWhole && button.disabled) button.disabled = false;
-    }
-    if (button && triggerIsWhole) {
-      button.classList.remove('is-pending');
-      button.removeAttribute('aria-busy');
-    }
+    if (controller) clearTimeout(timeout);
     playRequestBusy = false;
     try { await tick(true); } catch (_) {}
   }
@@ -2582,21 +2688,19 @@ async function openPlaylist(id, options = {}) {
     const qqLoggedOut = webQq && lastState && lastState.qq && (lastState.qq.loginRequired || lastState.qq.loggedIn === false || lastState.qq.code === 'login-required');
     const canPlayTrack = webQq ? (Boolean(c.trackPlay) && !qqLoggedOut) : (platform === 'ne' && Boolean(c.playlistPlay));
     const songs = Array.isArray(p.songs) ? p.songs : [];
-    const initialStatus = webQq
-      ? (qqLoggedOut
-        ? '请先在电脑专用 QQ 音乐窗口登录，完成后会自动识别'
-        : (songs.length ? '' : '歌单里还没有歌曲'))
-      : '';
+    const initialStatus = webQq && qqLoggedOut
+      ? '请先在电脑专用 QQ 音乐窗口登录，完成后会自动识别'
+      : (songs.length ? '' : '歌单里还没有歌曲');
     const accountTag = account ? '<span class="tag-account">我的歌单</span>' : '';
 
     $('detail').innerHTML = `
       <button type="button" class="back-btn" id="detailBack" aria-label="返回">← 返回</button>
       <h2>${accountTag}${esc(p.name)}</h2>
       <div class="sub">${p.count} 首${p.creator ? ' · ' + esc(p.creator) : ''}</div>
-      ${detailActionsHtml(p.id)}
       <p class="play-status" id="playStatus" role="status">${esc(initialStatus)}</p>
       <ul class="songlist">${songs.map((s, i) => {
         const missingMid = webQq && !s.mid;
+        const addId = String(s.mid || s.id || '');
         return `
         <li data-index="${i}">
           <button class="track-btn" data-index="${i}"${canPlayTrack && !missingMid ? '' : ' disabled'} aria-label="${missingMid ? '缺少官方歌曲标识，暂不能播放 ' : '播放 '}${esc(s.name)}"${missingMid ? ' title="缺少官方歌曲标识"' : ''}>
@@ -2606,23 +2710,13 @@ async function openPlaylist(id, options = {}) {
               <div class="a">${esc(s.artist || '')}${s.dur ? ' · ' + mmss(s.dur) : ''}${missingMid ? ' · 缺少官方歌曲标识' : ''}</div>
             </span>
           </button>
+          ${queueAddButtonHtml(addId, s.name, !addId)}
         </li>`;
       }).join('')}
       </ul>`;
 
     bindBack();
-    const pa = $('detail').querySelector('.playall');
-    if (pa && !pa.disabled && songs.length === 0) {
-      pa.disabled = true;
-      pa.setAttribute('aria-disabled', 'true');
-      pa.setAttribute('aria-label', '歌单为空');
-      pa.textContent = '▶ 歌单为空';
-    }
-    if (pa && !pa.disabled) {
-      pa.dataset.origLabel = pa.textContent.trim();
-      pa.onclick = () => playAll(p.id, undefined, pa);
-    }
-
+    bindQueueAddButtons($('detail'), selectedPlatform);
     if (canPlayTrack) {
       [...$('detail').querySelectorAll('.track-btn')].forEach(el => {
         el.onclick = () => playAll(p.id, Number(el.dataset.index), el);
@@ -2705,6 +2799,72 @@ seekEl.addEventListener('change', () => {
   });
 });
 
+const volumeRangeEl = $('volumeRange');
+function volumePercentAtX(clientX) {
+  const rect = volumeRangeEl.getBoundingClientRect();
+  if (!(rect.width > 0)) return Number(volumeRangeEl.value) || 0;
+  const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  return Math.round(ratio * 100);
+}
+function volumeTouchIdOf(t) {
+  return t && t.identifier != null ? t.identifier : 0;
+}
+function finishTouchVolume(commit) {
+  if (!volumeTouchActive) return;
+  volumeTouchActive = false;
+  volumeTouchId = null;
+  if (commit && !volumeRangeEl.disabled) {
+    volumeAdjusting = false;
+    commitVolume(Number(volumeRangeEl.value) / 100);
+  } else {
+    volumeAdjusting = false;
+    restoreActualVolume();
+  }
+}
+volumeRangeEl.addEventListener('input', () => {
+  if (volumeRangeEl.disabled || volumeTouchActive) return;
+  volumeAdjusting = true;
+  previewVolumePercent(Number(volumeRangeEl.value));
+});
+volumeRangeEl.addEventListener('change', () => {
+  if (volumeRangeEl.disabled || volumeTouchActive) return;
+  volumeAdjusting = false;
+  commitVolume(Number(volumeRangeEl.value) / 100);
+});
+volumeRangeEl.addEventListener('touchstart', (e) => {
+  if (volumeRangeEl.disabled) return;
+  const t = e.touches && e.touches[0];
+  if (!t || !Number.isFinite(Number(t.clientX))) return;
+  volumeTouchId = volumeTouchIdOf(t);
+  volumeTouchActive = true;
+  volumeAdjusting = true;
+  previewVolumePercent(volumePercentAtX(Number(t.clientX)));
+  if (e.cancelable) e.preventDefault();
+}, { passive: false });
+volumeRangeEl.addEventListener('touchmove', (e) => {
+  if (!volumeTouchActive || volumeRangeEl.disabled) return;
+  const list = [...(e.touches || [])];
+  const t = list.find((item) => volumeTouchIdOf(item) === volumeTouchId) || list[0];
+  if (!t || !Number.isFinite(Number(t.clientX))) return;
+  previewVolumePercent(volumePercentAtX(Number(t.clientX)));
+  if (e.cancelable) e.preventDefault();
+}, { passive: false });
+volumeRangeEl.addEventListener('touchend', (e) => {
+  if (!volumeTouchActive) return;
+  if (e.cancelable) e.preventDefault();
+  finishTouchVolume(true);
+}, { passive: false });
+volumeRangeEl.addEventListener('touchcancel', () => { finishTouchVolume(false); });
+['pointerup', 'pointercancel'].forEach(ev => {
+  volumeRangeEl.addEventListener(ev, () => {
+    setTimeout(() => {
+      if (volumeTouchActive || !volumeAdjusting) return;
+      volumeAdjusting = false;
+      commitVolume(Number(volumeRangeEl.value) / 100);
+    }, 80);
+  });
+});
+
 function openSheet(title, trigger) {
   const sheet = $('sheet');
   if (sheet.hidden) {
@@ -2772,7 +2932,32 @@ $('next').onclick = () => act('next');
 $('toggle').onclick = () => act('toggle');
 $('pauseNe').onclick = () => { void pauseSource('ne'); };
 $('pauseQq').onclick = () => { void pauseSource('qq'); };
-$('mode').onclick = () => act('mode');
+$('mode').onclick = () => {
+  if (volumePanelOpen) closeVolumePanel();
+  act('mode');
+};
+$('volume').onclick = () => {
+  if (volumePanelOpen) closeVolumePanel();
+  else setVolumePanelOpen(true);
+};
+document.addEventListener('pointerdown', (e) => {
+  if (!volumePanelOpen) return;
+  const t = e.target;
+  if (t && t.closest && (t.closest('#volumePanel') || t.closest('#volume'))) return;
+  closeVolumePanel();
+}, true);
+document.addEventListener('click', (e) => {
+  if (!volumePanelOpen) return;
+  const t = e.target;
+  if (t && t.closest && (t.closest('#volumePanel') || t.closest('#volume'))) return;
+  closeVolumePanel();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && volumePanelOpen && $('sheet').hidden) {
+    e.preventDefault();
+    closeVolumePanel();
+  }
+});
 $('sheetClose').onclick = closeSheet;
 $('sheetBackdrop').onclick = closeSheet;
 $('mine').onclick = loadMine;

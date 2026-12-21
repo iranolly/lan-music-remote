@@ -153,7 +153,21 @@ function pageSnapshot(waitForAccountHydration) {
   const volumeFill = document.querySelector('.player_voice .player_progress__inner .player_progress__play') ||
     footer?.querySelector('.player_voice .player_progress__inner .player_progress__play') ||
     footer?.querySelector('.player_voice__bar .player_voice__bar__inner');
-  const volume = volumeFill?.style.width?.endsWith('%') ? Number.parseFloat(volumeFill.style.width) / 100 : null;
+  let volume = null;
+  {
+    const rawWidth = volumeFill?.style?.width || '';
+    if (rawWidth.endsWith('%')) {
+      const pct = Number.parseFloat(rawWidth);
+      if (Number.isFinite(pct)) volume = Math.max(0, Math.min(1, pct / 100));
+    } else if (rawWidth.endsWith('px')) {
+      const bar = volumeFill?.parentElement;
+      const fullWidth = bar?.getBoundingClientRect ? bar.getBoundingClientRect().width : (bar?.clientWidth || 0);
+      const px = Number.parseFloat(rawWidth);
+      if (Number.isFinite(px) && Number.isFinite(fullWidth) && fullWidth > 0) {
+        volume = Math.max(0, Math.min(1, px / fullWidth));
+      }
+    }
+  }
   const ua = navigator.userActivation;
   let documentId = '';
   try {
@@ -1230,6 +1244,7 @@ function createQQWebAdapter(options = {}) {
     ? Math.max(50, Number(options.sameDocumentSwitchTimeoutMs))
     : Math.max(trackSwitchTimeoutMs, 8000);
   const evaluateTimeoutMs = Number.isFinite(Number(options.evaluateTimeoutMs)) ? Math.max(100, Number(options.evaluateTimeoutMs)) : 12000;
+  const volumeSettleMs = Number.isFinite(Number(options.volumeSettleMs)) ? Math.max(10, Number(options.volumeSettleMs)) : 900;
 
   let session = null;
   let sessionName = '';
@@ -1371,6 +1386,7 @@ function createQQWebAdapter(options = {}) {
       firstPlayRequired: false,
       playMode: lastPlayMode,
       playModeText: lastPlayMode === null || lastPlayMode === undefined ? '' : ['列表循环', '单曲循环', '随机播放', '顺序循环'][lastPlayMode] || '',
+      volume: null,
       sm: false,
       background: null,
       focused: null,
@@ -1572,6 +1588,9 @@ function createQQWebAdapter(options = {}) {
       !(single && single.errorCode !== null)
     );
 
+    const rawVolume = snap.volume;
+    const volume = typeof rawVolume === 'number' && Number.isFinite(rawVolume)
+      ? Math.max(0, Math.min(1, rawVolume)) : null;
     return baseState({
       ok: Boolean(snap.pageReady && known && !loginRequired),
       running: true,
@@ -1589,7 +1608,7 @@ function createQQWebAdapter(options = {}) {
       firstPlayRequired,
       playMode,
       playModeText,
-      volume: snap.volume ?? null,
+      volume,
       favorite: snap.favorite ?? null,
       seekable,
       transport,
@@ -3764,11 +3783,11 @@ function createQQWebAdapter(options = {}) {
   async function actLocked(action, context = {}) {
     const actionName = String(action || '');
     if (!enabled) return disabledState({ action: actionName });
-    const extra = options.extraControls === true && ['volumeUp', 'volumeDown', 'favorite'].includes(actionName);
+    const extra = options.extraControls === true && ['volumeUp', 'volumeDown', 'volume', 'favorite'].includes(actionName);
     if (!extra && !['toggle', 'play', 'pause', 'next', 'prev', 'mode'].includes(actionName)) {
       return baseState({ action: actionName, code: 'unsupported', status: 501, error: '不支持的 QQ 网页操作' });
     }
-    const pre = actionName === 'mode'
+    const pre = actionName === 'mode' || actionName === 'volume'
       ? ((!started && !session) ? baseState({ action: actionName, code: 'not-started', error: 'QQ 官方网页后台控制未启动' }) : null)
       : requireActionReadyLocked(actionName);
     if (pre) return pre;
@@ -3795,34 +3814,106 @@ function createQQWebAdapter(options = {}) {
         const state = normalizeState(before);
         if (state.loginRequired) return { ...state, ok: false };
         const isFavorite = actionName === 'favorite';
-        const target = Number.isFinite(before.volume)
-          ? Math.max(0, Math.min(1, before.volume + (actionName === 'volumeUp' ? 0.1 : -0.1))) : null;
-        if (isFavorite ? typeof before.favorite !== 'boolean' : target === null) {
-          return { ...state, ok: false, code: 'control-unavailable', error: '官网暂未提供此控件' };
+        let target = null;
+        if (actionName === 'volume') {
+          const requested = Number(context && context.value);
+          if (!Number.isFinite(requested) || requested < 0 || requested > 1) {
+            return { ...state, ok: false, action: actionName, status: 400, code: 'invalid-volume', error: '音量必须在 0 到 1 之间' };
+          }
+          target = requested;
+        } else if (actionName === 'volumeUp' || actionName === 'volumeDown') {
+          target = Number.isFinite(before.volume)
+            ? Math.max(0, Math.min(1, before.volume + (actionName === 'volumeUp' ? 0.1 : -0.1))) : null;
         }
-        const result = await runPageAction('/* op:extra */', pageExtra, { args: [actionName, target] });
-        if (result?.ok) {
-          const end = now() + 1800;
+        if (isFavorite ? typeof before.favorite !== 'boolean' : target === null || !Number.isFinite(before.volume)) {
+          return {
+            ...state, ok: false, action: actionName,
+            code: isFavorite ? 'control-unavailable' : 'volume-unavailable',
+            error: isFavorite ? '官网暂未提供此控件' : '官网暂未提供可调节的音量控件'
+          };
+        }
+        if (isFavorite) {
+          const result = await runPageAction('/* op:extra */', pageExtra, { args: [actionName, target] });
+          if (result?.ok) {
+            const end = now() + 1800;
+            do {
+              const after = await readSnapshotResilientLocked();
+              if (after.mid !== before.mid) break;
+              if (after.favorite === !before.favorite) {
+                return {
+                  ...normalizeState(after),
+                  ok: true,
+                  action: actionName,
+                  code: null,
+                  error: null,
+                  isFavorite: after.favorite,
+                  favorite: after.favorite
+                };
+              }
+              await sleep(Math.max(1, pollMs));
+            } while (now() < end);
+          }
+          return { ...state, ok: false, action: actionName, code: 'control-not-verified', error: 'QQ 官网未确认这项操作已生效' };
+        }
+        const VOLUME_TOLERANCE = 0.01;
+        const sameTrack = after => after && after.mid === before.mid;
+        if (Math.abs(before.volume - target) <= VOLUME_TOLERANCE) {
+          return { ...state, ok: true, action: actionName, code: null, error: null, verified: true, unchanged: true, volume: before.volume };
+        }
+        let coord = target;
+        let previousVolume = before.volume;
+        let last = before;
+        const points = [];
+        for (let attempt = 0; attempt < 5; attempt++) {
+          const result = await runPageAction('/* op:extra */', pageExtra, { args: [actionName, coord] });
+          if (!result?.ok) {
+            return { ...state, ok: false, action: actionName, code: 'volume-unavailable', error: '官网暂未提供可调节的音量控件' };
+          }
+          let after = last;
+          const end = now() + volumeSettleMs;
           do {
-            const after = await readSnapshotResilientLocked();
-            if (after.mid !== before.mid) break;
-            if (isFavorite ? after.favorite === !before.favorite :
-              Number.isFinite(after.volume) && Math.abs(after.volume - target) < 0.07) {
-              return {
-                ...normalizeState(after),
-                ok: true,
-                action: actionName,
-                code: null,
-                error: null,
-                isFavorite: after.favorite,
-                favorite: after.favorite,
-                volume: after.volume
-              };
-            }
             await sleep(Math.max(1, pollMs));
+            after = await readSnapshotResilientLocked();
+            if (!sameTrack(after)) break;
+            if (Number.isFinite(after.volume) && (previousVolume === null || Math.abs(after.volume - previousVolume) > 0.0005)) break;
           } while (now() < end);
+          if (!sameTrack(after)) {
+            return { ...normalizeState(after), ok: false, action: actionName, code: 'track-changed', error: '播放的歌曲已改变，音量未确认' };
+          }
+          last = after;
+          if (!Number.isFinite(after.volume)) {
+            return { ...state, ok: false, action: actionName, code: 'volume-not-verified', error: 'QQ 官网未确认音量已改变', volume: null };
+          }
+          points.push({ c: coord, v: after.volume });
+          if (Math.abs(after.volume - target) <= VOLUME_TOLERANCE) {
+            return {
+              ...normalizeState(after),
+              ok: true, action: actionName, code: null, error: null, verified: true, volume: after.volume
+            };
+          }
+          previousVolume = after.volume;
+          let next;
+          if (points.length >= 2) {
+            const a = points[points.length - 2];
+            const b = points[points.length - 1];
+            const dc = b.c - a.c;
+            const dv = b.v - a.v;
+            if (Math.abs(dc) > 0.0001 && Math.abs(dv) > 0.01) next = b.c + (target - b.v) / (dv / dc);
+          }
+          if (!Number.isFinite(next)) next = coord + (target - after.volume);
+          next = Math.max(0, Math.min(1, next));
+          if (Math.abs(next - coord) < 0.004) next = Math.max(0, Math.min(1, coord + (target > after.volume ? 0.02 : -0.02)));
+          coord = next;
         }
-        return { ...state, ok: false, code: 'control-not-verified', error: 'QQ 官网未确认这项操作已生效' };
+        if (Number.isFinite(last.volume) && Math.abs(last.volume - target) <= 0.02) {
+          return { ...normalizeState(last), ok: true, action: actionName, code: null, error: null, verified: true, volume: last.volume };
+        }
+        return {
+          ...normalizeState(last),
+          ok: false, action: actionName,
+          code: 'volume-not-verified', error: 'QQ 官网未确认音量已改变',
+          volume: Number.isFinite(last.volume) ? last.volume : null
+        };
       }
       if (actionName === 'pause') return await actionPauseLocked();
       if (actionName === 'play') return await actionPlayLocked(context || {});
@@ -3974,6 +4065,7 @@ function createQQWebAdapter(options = {}) {
         reconnect: 'opt-in',
         seek: true,
         mode: true,
+        volume: options.extraControls === true,
         queue: true,
         accountPlaylists: true,
         fallbackToNetease: false
@@ -3996,6 +4088,7 @@ function createQQWebAdapter(options = {}) {
     selectTrack: (mid, context = {}) => enqueue(() => selectLocked(mid, context)),
     status: () => enqueue(statusLocked),
     act: (action, context = {}) => enqueue(() => actLocked(action, context)),
+    setVolume: (value) => enqueue(() => actLocked('volume', { value })),
     officialPromptClickEnabled: () => allowOfficialPromptClick,
     seek: (position, expectedMid) => enqueue(() => seekLocked(position, expectedMid)),
     queue: () => enqueue(queueLocked),

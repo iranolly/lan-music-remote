@@ -296,15 +296,17 @@ test('无头 Edge 手机宽度 E2E：QQ 网页选曲播放、暂停恢复、切�
     await browser.evalJs("document.querySelector('#results .card').click()");
     await browser.waitFor("document.querySelectorAll('#detail .songlist li').length === 3");
     const detailUi = await browser.evalJs(`(() => ({
-      playAll: document.querySelector('#detail .playall').textContent.trim(),
-      playAllDisabled: document.querySelector('#detail .playall').disabled,
+      playAllExists: Boolean(document.querySelector('#detail .playall')),
+      addCount: document.querySelectorAll('#detail .songlist li .queue-add').length,
+      addDisabled: [...document.querySelectorAll('#detail .songlist li .queue-add')].map((b) => b.disabled),
       status: document.getElementById('playStatus').textContent,
       trackDisabled: [...document.querySelectorAll('#detail .track-btn')].map((b) => b.disabled),
       thirdLabel: document.querySelector('#detail .track-btn[data-index="2"]').getAttribute('aria-label'),
       thirdText: document.querySelector('#detail .songlist li[data-index="2"]').textContent
     }))()`);
-    assert.equal(detailUi.playAll, '▶ 播放整张');
-    assert.equal(detailUi.playAllDisabled, false);
+    assert.equal(detailUi.playAllExists, false, '歌单上方不应再有播放整张按钮');
+    assert.equal(detailUi.addCount, 3);
+    assert.deepEqual(detailUi.addDisabled, [false, false, true]);
     assert.equal(detailUi.status, '', 'QQ 歌单初始不应显示多余文字提示');
     assert.deepEqual(detailUi.trackDisabled, [false, false, true]);
     assert.match(detailUi.thirdLabel, /缺少官方歌曲标识/);
@@ -490,8 +492,13 @@ test('无头 Edge 手机宽度 E2E：QQ 网页选曲播放、暂停恢复、切�
 
     // 点选普通曲仍可正常播放。
     adapter.setPreviewOnly(false);
+    const selectsBeforeNormal = adapter.calls.filter((c) => c.method === 'select').length;
     await browser.evalJs("document.querySelector('#detail .track-btn[data-index=\"0\"]').click()");
     await browser.waitFor("document.getElementById('song').textContent === 'Warpath' && document.getElementById('badge').textContent === '播放中'");
+    for (let i = 0; i < 100 && adapter.calls.filter((c) => c.method === 'select').length <= selectsBeforeNormal; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(adapter.calls.filter((c) => c.method === 'select').length > selectsBeforeNormal, '普通曲点击应已完成选择');
 
     // 缺少 MID 的第 3 首按钮禁用，程序化点击也不会发起请求。
     const selectsBeforeMissing = adapter.calls.filter((c) => c.method === 'select').length;
@@ -525,7 +532,7 @@ test('无头 Edge 手机宽度 E2E：QQ 网页选曲播放、暂停恢复、切�
       document.getElementById('search').click();
     })()`);
     await browser.waitFor("!document.getElementById('detail').hidden && document.querySelectorAll('#detail .songlist li').length >= 1");
-    await browser.evalJs("document.querySelector('#detail .playall').click()");
+    await browser.evalJs("document.querySelector('#detail .track-btn[data-index=\"0\"]').click()");
     await browser.waitFor("document.getElementById('soundSource').dataset.source === 'ne' && document.getElementById('badge').textContent === '播放中'");
     state = await api('/api/state?force=1');
     assert.equal(state.json.ne.playing, true);
@@ -681,14 +688,14 @@ test('无头 Edge 手机/桌面 E2E：QQ 登录/首播引导、完整播控、�
     await browser.evalJs("document.querySelector('#results .card').click()");
     await browser.waitFor("document.querySelectorAll('#detail .songlist li').length === 3");
     const loggedOutDetail = await browser.evalJs(`(() => ({
-      playAllText: document.querySelector('#detail .playall').textContent.trim(),
-      playAllDisabled: document.querySelector('#detail .playall').disabled,
+      playAllExists: Boolean(document.querySelector('#detail .playall')),
+      addDisabled: [...document.querySelectorAll('#detail .songlist li .queue-add')].map((b) => b.disabled),
       tracksDisabled: [...document.querySelectorAll('#detail .track-btn')].every((b) => b.disabled),
       importNe: document.getElementById('importNe'),
       status: document.getElementById('playStatus').textContent
     }))()`);
-    assert.equal(loggedOutDetail.playAllText, '▶ 请先登录 QQ 音乐');
-    assert.equal(loggedOutDetail.playAllDisabled, true);
+    assert.equal(loggedOutDetail.playAllExists, false);
+    assert.deepEqual(loggedOutDetail.addDisabled, [false, false, true]);
     assert.equal(loggedOutDetail.tracksDisabled, true);
     assert.equal(loggedOutDetail.importNe, null);
     assert.match(loggedOutDetail.status, /登录/);
@@ -726,9 +733,9 @@ test('无头 Edge 手机/桌面 E2E：QQ 登录/首播引导、完整播控、�
     await browser.waitFor("document.querySelectorAll('#results .card').length === 1");
     await browser.evalJs("document.querySelector('#results .card').click()");
     await browser.waitFor("document.querySelectorAll('#detail .songlist li').length === 3");
-    assert.equal(await browser.evalJs("document.querySelector('#detail .playall').textContent.trim()"), '▶ 播放整张');
+    assert.equal(await browser.evalJs("document.querySelector('#detail .playall')"), null);
     await browser.evalJs("document.querySelector('#detail .track-btn[data-index=\"0\"]').click()");
-    await browser.waitFor("document.getElementById('playStatus').textContent.includes('未开始') && document.querySelector('#detail .songlist li[data-index=\"0\"] .retry-btn')");
+    await browser.waitFor("document.getElementById('playStatus').textContent.includes('未开始') && document.querySelector('#detail .songlist li[data-index=\"0\"] .retry-btn') && document.getElementById('badge').textContent === '已暂停' && document.getElementById('soundSource').dataset.source === 'none'");
     const blockedUi = await browser.evalJs(`(() => ({
       song: document.getElementById('song').textContent,
       badge: document.getElementById('badge').textContent,
@@ -885,17 +892,17 @@ test('无头 Edge 手机/桌面 E2E：QQ 登录/首播引导、完整播控、�
     await browser.waitFor("!document.getElementById('detail').hidden && document.querySelectorAll('#detail .songlist li').length === 2");
     const accountDetail = await browser.evalJs(`(() => ({
       title: document.querySelector('#detail h2').textContent,
-      playAll: document.querySelector('#detail .playall').textContent.trim(),
-      playAllDisabled: document.querySelector('#detail .playall').disabled,
+      playAllExists: Boolean(document.querySelector('#detail .playall')),
+      addCount: document.querySelectorAll('#detail .songlist li .queue-add').length,
       importNe: document.getElementById('importNe'),
       status: document.getElementById('playStatus').textContent
     }))()`);
     assert.match(accountDetail.title, /我的歌单/);
-    assert.equal(accountDetail.playAll, '▶ 播放整张');
-    assert.equal(accountDetail.playAllDisabled, false);
+    assert.equal(accountDetail.playAllExists, false);
+    assert.equal(accountDetail.addCount, 2);
     assert.equal(accountDetail.importNe, null);
     assert.equal(accountDetail.status, '', 'QQ 个人歌单初始不应显示多余文字提示');
-    await browser.evalJs("document.querySelector('#detail .playall').click()");
+    await browser.evalJs("document.querySelector('#detail .track-btn[data-index=\"0\"]').click()");
     await browser.waitFor("document.getElementById('song').textContent === 'Warpath' && document.getElementById('badge').textContent === '播放中' && document.getElementById('playStatus').textContent.includes('已在电脑 QQ 开始播放')");
     assert.equal(adapter.calls.some((c) => c.method === 'accountPlaylist' && c.id === '9821809044'), true);
     const accountPlayState = await api('/api/state?force=1');
@@ -906,13 +913,13 @@ test('无头 Edge 手机/桌面 E2E：QQ 登录/首播引导、完整播控、�
     await browser.evalJs("document.getElementById('detailBack').click()");
     await browser.waitFor("document.getElementById('detail').hidden");
     await browser.evalJs("document.querySelector('#results .card[data-id=\"1678878693\"]').click()");
-    await browser.waitFor("!document.getElementById('detail').hidden && Boolean(document.querySelector('#detail .playall')?.textContent.includes('歌单为空'))");
+    await browser.waitFor("!document.getElementById('detail').hidden && Boolean(document.getElementById('playStatus')?.textContent.includes('还没有歌曲'))");
     const emptyUi = await browser.evalJs(`(() => ({
-      playAllDisabled: document.querySelector('#detail .playall').disabled,
+      playAllExists: Boolean(document.querySelector('#detail .playall')),
       songs: document.querySelectorAll('#detail .songlist li').length,
       status: document.getElementById('playStatus').textContent
     }))()`);
-    assert.equal(emptyUi.playAllDisabled, true);
+    assert.equal(emptyUi.playAllExists, false);
     assert.equal(emptyUi.songs, 0);
     assert.match(emptyUi.status, /还没有歌曲/);
     await browser.evalJs("document.getElementById('detailBack').click()");
@@ -933,7 +940,7 @@ test('无头 Edge 手机/桌面 E2E：QQ 登录/首播引导、完整播控、�
       document.getElementById('search').click();
     })()`);
     await browser.waitFor("!document.getElementById('detail').hidden && document.querySelectorAll('#detail .songlist li').length >= 1");
-    await browser.evalJs("document.querySelector('#detail .playall').click()");
+    await browser.evalJs("document.querySelector('#detail .track-btn[data-index=\"0\"]').click()");
     await browser.waitFor("document.getElementById('badge').textContent === '播放中' && document.getElementById('soundSource').dataset.source === 'ne'");
     switchState = await api('/api/state?force=1');
     assert.equal(switchState.json.ne.playing, true);

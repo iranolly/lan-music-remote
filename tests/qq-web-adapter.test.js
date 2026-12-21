@@ -80,6 +80,9 @@ function createFakeWorld(overrides = {}) {
           nextMid: base.nextMid || null,
           prevMid: base.prevMid || null,
           muted: false,
+          volume: 0.45,
+          volumeStuck: false,
+          volumeMissing: false,
           loggedIn: true,
           playMode: 0,
           queue: [WARPATH, NEXT_TRACK],
@@ -228,6 +231,16 @@ function createFakeWorld(overrides = {}) {
         if (expression.includes('/* op:queue-add-next */')) {
           this.queueAddCalls.push(expression);
           return { ok: true, method: 'site-storage-sync', index: 1, queueLength: 2 };
+        }
+        if (expression.includes('/* op:extra */')) {
+          if (this.state.volumeMissing) return { ok: false };
+          const matched = expression.match(/"volume",\s*(-?[0-9.]+)/);
+          if (!matched) return { ok: false };
+          const coord = Number(matched[1]);
+          if (!this.state.volumeStuck) {
+            this.state.volume = Math.max(0, Math.min(1, 0.94 * coord + 0.03));
+          }
+          return { ok: true };
         }
         if (expression.includes('/* op:mode */')) {
           if (!this.state.modeStuck) this.state.playMode = (Number(this.state.playMode) + 1) % 4;
@@ -453,6 +466,7 @@ function createFakeWorld(overrides = {}) {
           loggedIn: s.loggedIn !== false,
           playMode: Number.isInteger(s.playMode) ? s.playMode : 0,
           playModeText: ['列表循环', '单曲循环', '随机播放', '顺序循环'][Number(s.playMode) || 0],
+          volume: Number.isFinite(Number(s.volume)) ? Number(s.volume) : null,
           controls: {
             play: true,
             playActive: Boolean(s.playing || s.uiPausedOptimistic),
@@ -515,6 +529,51 @@ test('QQ Chrome：空白的手势状态可发起播放，官网报告拦截时�
     const blocked = await adapter.act('play');
     assert.equal(blocked.ok, false);
     assert.equal(blocked.code, 'needs-user-gesture');
+  } finally {
+    await adapter.close();
+    cleanup(opts.profileDir);
+  }
+});
+
+test('QQ 适配器：按官网读回校准设置任意音量，控制缺失或未变化不假成功', async () => {
+  const world = createFakeWorld();
+  const opts = fastOptions({
+    enabled: true, preserveDocument: true, extraControls: true, volumeSettleMs: 30, sessionFactory: world.factory
+  });
+  const adapter = createQQWebAdapter(opts);
+  try {
+    await adapter.start();
+    const session = world.sessions[0];
+    const before = await adapter.status();
+    assert.equal(before.volume, 0.45);
+
+    const set = await adapter.act('volume', { value: 0.82 });
+    assert.equal(set.ok, true, JSON.stringify(set));
+    assert.equal(set.verified, true);
+    assert.ok(Math.abs(set.volume - 0.82) <= 0.02, String(set.volume));
+    assert.ok(Math.abs(session.state.volume - 0.82) <= 0.02);
+    assert.ok(session.evaluateCalls.filter(c => c.expression.includes('/* op:extra */')).length >= 2, '应按官网实际读回调校坐标');
+
+    const invalid = await adapter.act('volume', { value: 1.2 });
+    assert.equal(invalid.ok, false);
+    assert.equal(invalid.code, 'invalid-volume');
+    assert.equal(invalid.status, 400);
+
+    const unchanged = await adapter.act('volume', { value: set.volume });
+    assert.equal(unchanged.ok, true);
+    assert.equal(unchanged.unchanged, true);
+
+    session.state.volumeMissing = true;
+    const missing = await adapter.act('volume', { value: 0.5 });
+    assert.equal(missing.ok, false);
+    assert.equal(missing.code, 'volume-unavailable');
+    session.state.volumeMissing = false;
+
+    session.state.volumeStuck = true;
+    const stuck = await adapter.act('volume', { value: 0.22 });
+    assert.equal(stuck.ok, false);
+    assert.equal(stuck.code, 'volume-not-verified');
+    assert.equal(await adapter.status().then(s => s.volume), set.volume, '未确认时不改写真实读回值');
   } finally {
     await adapter.close();
     cleanup(opts.profileDir);

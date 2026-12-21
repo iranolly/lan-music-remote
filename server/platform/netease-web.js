@@ -460,7 +460,7 @@ function fail(code, error, status = 409, state = {}) {
   return { ...state, ok: false, code, error, status };
 }
 
-function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirstPlayClick = false } = {}) {
+function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirstPlayClick = false, volumeSettleMs = 900 } = {}) {
   let likedTracks = null;
   async function page(operation, input) {
     const session = getSession();
@@ -535,6 +535,61 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
       : fail('playback-not-verified', '未能确认网易云原曲持续播放', 409, after || before);
   }
 
+  const VOLUME_TOLERANCE = 0.01;
+
+  async function adjustVolume(before, target, action = 'volume') {
+    if (Number.isFinite(before.volume) && Math.abs(before.volume - target) <= VOLUME_TOLERANCE) {
+      return { ...before, ok: true, verified: true, action, volume: before.volume, unchanged: true };
+    }
+    let coord = target;
+    let previousVolume = before.volume;
+    let last = before;
+    const points = [];
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (!await page('volume', coord)) return fail('volume-not-verified', '网易云音乐未确认音量已改变', 409, last);
+      let current = last;
+      const settleEnd = Date.now() + volumeSettleMs;
+      do {
+        await delay(120);
+        current = await status();
+        if (current.volume !== null && (previousVolume === null || Math.abs(current.volume - previousVolume) > 0.0005)) break;
+      } while (Date.now() < settleEnd);
+      last = current;
+      if (current.volume === null) return fail('volume-not-verified', '网易云音乐未确认音量已改变', 409, current);
+      points.push({ c: coord, v: current.volume });
+      if (Math.abs(current.volume - target) <= VOLUME_TOLERANCE) {
+        return { ...current, ok: true, verified: true, action, volume: current.volume };
+      }
+      previousVolume = current.volume;
+      let next;
+      if (points.length >= 2) {
+        const a = points[points.length - 2];
+        const b = points[points.length - 1];
+        const dc = b.c - a.c;
+        const dv = b.v - a.v;
+        if (Math.abs(dc) > 0.0001 && Math.abs(dv) > 0.01) next = b.c + (target - b.v) / (dv / dc);
+      }
+      if (!Number.isFinite(next)) next = coord + (target - current.volume);
+      next = Math.max(0, Math.min(1, next));
+      if (Math.abs(next - coord) < 0.004) next = Math.max(0, Math.min(1, coord + (target > current.volume ? 0.02 : -0.02)));
+      coord = next;
+    }
+    if (Number.isFinite(last.volume) && Math.abs(last.volume - target) <= 0.02) {
+      return { ...last, ok: true, verified: true, action, volume: last.volume };
+    }
+    return fail('volume-not-verified', '网易云音乐未确认音量已改变', 409, last);
+  }
+
+  async function setVolume(rawTarget) {
+    const target = Number(rawTarget);
+    if (!Number.isFinite(target) || target < 0 || target > 1) {
+      return fail('invalid-volume', '音量必须在 0 到 1 之间', 400);
+    }
+    const before = await status();
+    if (!before.known || !before.ok) return before;
+    return adjustVolume(before, target, 'volume');
+  }
+
   async function act(action) {
     const before = await status();
     const requested = action === 'toggle' ? (before.playing ? 'pause' : 'play') : action;
@@ -550,39 +605,7 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
     if (requested === 'volumeUp' || requested === 'volumeDown') {
       const baseVolume = Number.isFinite(before.volume) ? before.volume : 1;
       const volume = Math.max(0, Math.min(1, baseVolume + (requested === 'volumeUp' ? 0.1 : -0.1)));
-      let coord = volume;
-      let previousVolume = before.volume;
-      let last = before;
-      const points = [];
-      for (let attempt = 0; attempt < 5; attempt++) {
-        if (!await page('volume', coord)) return fail('volume-not-verified', '网易云音乐未确认音量已改变', 409, last);
-        let current = last;
-        const settleEnd = Date.now() + 900;
-        do {
-          await delay(120);
-          current = await status();
-          if (current.volume !== null && (previousVolume === null || Math.abs(current.volume - previousVolume) > 0.0005)) break;
-        } while (Date.now() < settleEnd);
-        last = current;
-        if (current.volume === null) return fail('volume-not-verified', '网易云音乐未确认音量已改变', 409, current);
-        points.push({ c: coord, v: current.volume });
-        if (Math.abs(current.volume - volume) <= 0.009) return { ...current, ok: true, verified: true };
-        previousVolume = current.volume;
-        let next;
-        if (points.length >= 2) {
-          const a = points[points.length - 2];
-          const b = points[points.length - 1];
-          const dc = b.c - a.c;
-          const dv = b.v - a.v;
-          if (Math.abs(dc) > 0.0001 && Math.abs(dv) > 0.01) next = b.c + (volume - b.v) / (dv / dc);
-        }
-        if (!Number.isFinite(next)) next = coord + (volume - current.volume);
-        next = Math.max(0, Math.min(1, next));
-        if (Math.abs(next - coord) < 0.004) next = Math.max(0, Math.min(1, coord + (volume > current.volume ? 0.02 : -0.02)));
-        coord = next;
-      }
-      if (last.volume !== null && Math.abs(last.volume - volume) <= 0.02) return { ...last, ok: true };
-      return fail('volume-not-verified', '网易云音乐未确认音量已改变', 409, last);
+      return adjustVolume(before, volume, requested);
     }
     if (requested === 'mode') {
       await page('act', 'mode');
@@ -848,8 +871,8 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
   }
 
   return {
-    status, act, seek, queue, queuePlay, queueAddNext, queueMove, playbackGate,
-    playItem: (kind, id) => browse(() => playItem(kind, id)),
+    status, act, setVolume, seek, queue, queuePlay, queueAddNext, queueMove, playbackGate,
+    playItem: (kind, id, options) => browse(() => playItem(kind, id, options)),
     mine: () => browse(mine),
     playlist: id => browse(() => playlist(id))
   };

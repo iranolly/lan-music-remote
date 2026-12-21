@@ -268,14 +268,18 @@ async function searchAndOpenPlaylist(browser, name) {
   })()`);
   await browser.waitFor("document.querySelectorAll('#results .card').length >= 1 && !document.getElementById('results').hidden");
   await browser.evalJs("document.querySelector('#results .card').click()");
-  await browser.waitFor("!document.getElementById('detail').hidden && Boolean(document.querySelector('#detail .playall'))");
+  await browser.waitFor("!document.getElementById('detail').hidden && document.querySelectorAll('#detail .songlist li').length >= 1");
 }
 
 function playItemOpsSince(fake, start) {
   return fake.st.ops.slice(start).filter(o => o.op === 'play-item').map(o => o.handled);
 }
 
-test('网易云整张：请求省略 index 走歌单动作，旧队列 A 换成 B，下一首为 B2；显式点 B1 仍保留 index:0 单曲操作', async (t) => {
+function queuePlayOpsSince(fake, start) {
+  return fake.st.ops.slice(start).filter(o => o.op === 'queue-play').map(o => o.input);
+}
+
+test('网易云歌单点歌：点击任意一首用整张歌单替换旧队列并从该首开始，不再显示播放整张按钮', async (t) => {
   if (!findEdgeBinary()) { t.skip('Microsoft Edge not found on this host'); return; }
   const h = await startIsolatedHarness();
   let browser = null;
@@ -296,27 +300,29 @@ test('网易云整张：请求省略 index 走歌单动作，旧队列 A 换成 
     assert.deepEqual(oldUi.names, OLD_QUEUE.map(id => SONGS[id]));
     assert.equal(oldUi.current, SONGS['1001']);
 
-    // 打开新歌单 B 详情并点击“播放整张”。
+    // 打开新歌单 B 详情：没有播放整张按钮，每首歌右侧都有加号。
     await searchAndOpenPlaylist(browser, '新歌单');
     assert.equal(await browser.evalJs("document.querySelector('#detail h2').textContent"), PLAYLISTS['9002'].name);
+    assert.equal(await browser.evalJs("document.querySelector('#detail .playall')"), null);
+    assert.equal(await browser.evalJs("document.querySelectorAll('#detail .songlist li .queue-add').length"), 4);
     const opsBefore = h.fake.st.ops.length;
-    await browser.evalJs("document.querySelector('#detail .playall').click()");
-    await browser.waitFor("window.__playBodies.length >= 1 && document.querySelector('#detail .playall').getAttribute('aria-busy') !== 'true' && document.getElementById('song').textContent === '新歌单第一首（模拟）'");
+    await browser.evalJs("document.querySelector('#detail .track-btn[data-index=\"2\"]').click()");
+    await browser.waitFor("window.__playBodies.length >= 1 && document.getElementById('song').textContent === '新歌单第三首（模拟）'", 8000);
     const body = (await browser.evalJs('window.__playBodies')).at(-1);
-    assert.deepEqual(body, { platform: 'ne', id: '9002' }, '整张请求必须不带 index');
-    assert.equal(Object.hasOwn(body, 'index'), false);
-    assert.deepEqual(playItemOpsSince(h.fake, opsBefore), [{ kind: 'playlist', id: '9002' }], '官网动作应为歌单播放全部');
+    assert.deepEqual(body, { platform: 'ne', id: '9002', index: 2 }, '点第 3 首必须携带 index:2');
+    assert.deepEqual(playItemOpsSince(h.fake, opsBefore), [{ kind: 'playlist', id: '9002' }], '官网先以歌单播放全部替换整队');
+    assert.deepEqual(queuePlayOpsSince(h.fake, opsBefore), ['2003'], '再通过官网队列点播切到点击的歌曲');
 
     const queue = (await h.api('/api/queue?platform=ne')).json;
     assert.equal(queue.ok, true);
     assert.equal(queue.total, 4);
-    assert.equal(queue.currentIndex, 0);
+    assert.equal(queue.currentIndex, 2);
     assert.deepEqual(queue.list.map(x => x.id), NEW_QUEUE);
     assert.deepEqual(queue.list.map(x => x.name), NEW_QUEUE.map(id => SONGS[id]));
 
     // 成功后打开手机队列：应真实刷新为 B 的顺序/条数/当前项，而不是仅改高亮。
     await browser.evalJs("document.getElementById('queue').click()");
-    await browser.waitFor("document.querySelectorAll('#results .queue-item').length === 4 && document.querySelector('#results .queue-item.current')?.dataset.index === '0'");
+    await browser.waitFor("document.querySelectorAll('#results .queue-item').length === 4 && document.querySelector('#results .queue-item.current')?.dataset.index === '2'");
     const refreshedUi = await browser.evalJs(`(() => ({
       heading: document.querySelector('#results .sec-title').textContent,
       names: [...document.querySelectorAll('#results .queue-item .q-name')].map(e => e.textContent),
@@ -324,27 +330,32 @@ test('网易云整张：请求省略 index 走歌单动作，旧队列 A 换成 
     }))()`);
     assert.match(refreshedUi.heading, /4 首/);
     assert.deepEqual(refreshedUi.names, NEW_QUEUE.map(id => SONGS[id]));
-    assert.equal(refreshedUi.current, SONGS['2001']);
+    assert.equal(refreshedUi.current, SONGS['2003']);
 
-    // 下一首必须是 B2，且队列顺序/当前项同步。
+    // 下一首必须是 B4，且队列顺序/当前项同步。
     await browser.evalJs("document.getElementById('next').click()");
-    await browser.waitFor("document.getElementById('song').textContent === '新歌单第二首（模拟）' && document.querySelector('#results .queue-item.current')?.dataset.index === '1'");
+    await browser.waitFor("document.getElementById('song').textContent === '新歌单第四首（模拟）' && document.querySelector('#results .queue-item.current')?.dataset.index === '3'");
     const afterNext = (await h.api('/api/queue?platform=ne')).json;
     assert.equal(afterNext.total, 4);
-    assert.equal(afterNext.currentIndex, 1);
+    assert.equal(afterNext.currentIndex, 3);
     assert.deepEqual(afterNext.list.map(x => x.id), NEW_QUEUE);
 
-    // 显式点第 1 首 B1：仍保留 index:0，且官网动作是单曲而不是整张。
+    // 点第 1 首 B1：同样整队替换，从第 1 首开始，无需再切队列。
     h.fake.resetOldQueue();
     h.fake.st.playingItemDelayMs = 0;
     await searchAndOpenPlaylist(browser, '新歌单');
     const opsBeforeB1 = h.fake.st.ops.length;
     const bodiesBeforeB1 = (await browser.evalJs('window.__playBodies')).length;
     await browser.evalJs("document.querySelector('#detail .track-btn[data-index=\"0\"]').click()");
-    await browser.waitFor(`window.__playBodies.length > ${bodiesBeforeB1} && document.getElementById('song').textContent === '新歌单第一首（模拟）'`);
+    await browser.waitFor(`window.__playBodies.length > ${bodiesBeforeB1} && document.getElementById('song').textContent === '新歌单第一首（模拟）'`, 8000);
     const b1Body = (await browser.evalJs('window.__playBodies')).at(-1);
-    assert.deepEqual(b1Body, { platform: 'ne', id: '9002', index: 0 }, '明确点第 1 首必须保留 index:0');
-    assert.deepEqual(playItemOpsSince(h.fake, opsBeforeB1), [{ kind: 'song', id: '2001' }], '明确点第 1 首应走单曲动作');
+    assert.deepEqual(b1Body, { platform: 'ne', id: '9002', index: 0 }, '点第 1 首保留 index:0');
+    assert.deepEqual(playItemOpsSince(h.fake, opsBeforeB1), [{ kind: 'playlist', id: '9002' }], '点第 1 首也用整张歌单替换队列');
+    assert.deepEqual(queuePlayOpsSince(h.fake, opsBeforeB1), [], '第 1 首已由整队播放开始，无需额外切队列');
+    const queueB1 = (await h.api('/api/queue?platform=ne')).json;
+    assert.equal(queueB1.total, 4);
+    assert.equal(queueB1.currentIndex, 0);
+    assert.deepEqual(queueB1.list.map(x => x.id), NEW_QUEUE);
 
     assert.deepEqual(browser.consoleErrors, []);
     assert.deepEqual(browser.pageErrors, []);
@@ -354,7 +365,7 @@ test('网易云整张：请求省略 index 走歌单动作，旧队列 A 换成 
   }
 });
 
-test('网易云整张：等待期间手机队列已展开时，成功后刷新实际内容而非只改高亮', async (t) => {
+test('网易云歌单点歌：等待期间手机队列已展开时，成功后刷新实际内容而非只改高亮', async (t) => {
   if (!findEdgeBinary()) { t.skip('Microsoft Edge not found on this host'); return; }
   const h = await startIsolatedHarness({ playingItemDelayMs: 350 });
   let browser = null;
@@ -363,13 +374,13 @@ test('网易云整张：等待期间手机队列已展开时，成功后刷新�
     await pairBrowser(browser, SONGS['1001']);
     await searchAndOpenPlaylist(browser, '新歌单');
 
-    // 点“播放整张”后立即点开队列；此时官网尚在旧队列 A，手机先显示 A。
-    await browser.evalJs("document.querySelector('#detail .playall').click(); document.getElementById('queue').click();");
+    // 点第 3 首后立即点开队列；此时官网尚在旧队列 A，手机先显示 A。
+    await browser.evalJs("document.querySelector('#detail .track-btn[data-index=\"2\"]').click(); document.getElementById('queue').click();");
     await browser.waitFor("document.querySelectorAll('#results .queue-item').length === 3 && document.querySelector('#results .queue-item .q-name')?.textContent === '旧歌单第一首（模拟）'");
 
     // 等官网成功切到 B 并完成状态更新：队列展开时内容必须刷新到 4 首 B，而非停在 A 只改高亮。
-    await browser.waitFor("document.getElementById('song').textContent === '新歌单第一首（模拟）'", 6000);
-    await browser.waitFor("document.querySelectorAll('#results .queue-item').length === 4 && document.querySelector('#results .queue-item.current')?.dataset.index === '0'", 6000);
+    await browser.waitFor("document.getElementById('song').textContent === '新歌单第三首（模拟）'", 8000);
+    await browser.waitFor("document.querySelectorAll('#results .queue-item').length === 4 && document.querySelector('#results .queue-item.current')?.dataset.index === '2'", 8000);
     const ui = await browser.evalJs(`(() => ({
       heading: document.querySelector('#results .sec-title').textContent,
       names: [...document.querySelectorAll('#results .queue-item .q-name')].map(e => e.textContent),
@@ -377,10 +388,10 @@ test('网易云整张：等待期间手机队列已展开时，成功后刷新�
     }))()`);
     assert.match(ui.heading, /4 首/);
     assert.deepEqual(ui.names, NEW_QUEUE.map(id => SONGS[id]));
-    assert.equal(ui.current, SONGS['2001']);
+    assert.equal(ui.current, SONGS['2003']);
     const queue = (await h.api('/api/queue?platform=ne')).json;
     assert.equal(queue.total, 4);
-    assert.equal(queue.currentIndex, 0);
+    assert.equal(queue.currentIndex, 2);
     assert.deepEqual(queue.list.map(x => x.id), NEW_QUEUE);
     assert.deepEqual(browser.consoleErrors, []);
     assert.deepEqual(browser.pageErrors, []);
@@ -418,7 +429,7 @@ async function installQueueHold(browser) {
   })()`);
 }
 
-test('异步收口：队列旧 GET 挂起时整张先刷新 B，晚到 A 响应不能覆写', async (t) => {
+test('异步收口：队列旧 GET 挂起时点歌先刷新 B，晚到 A 响应不能覆写', async (t) => {
   if (!findEdgeBinary()) { t.skip('Microsoft Edge not found on this host'); return; }
   const h = await startIsolatedHarness();
   let browser = null;
@@ -432,9 +443,9 @@ test('异步收口：队列旧 GET 挂起时整张先刷新 B，晚到 A 响应�
     await browser.evalJs("window.__armQueueHold(); document.getElementById('queue').click()");
     await browser.waitFor("window.__qHoldStarted === true");
 
-    // 旧队列 GET 未返回时点“播放整张”：成功后必须先刷新成 B 4 首。
-    await browser.evalJs("document.querySelector('#detail .playall').click()");
-    await browser.waitFor("document.getElementById('song').textContent === '新歌单第一首（模拟）' && document.querySelectorAll('#results .queue-item').length === 4 && document.querySelector('#results .queue-item.current')?.dataset.index === '0'", 6000);
+    // 旧队列 GET 未返回时点第 3 首：成功后必须先刷新成 B 4 首并高亮第 3 首。
+    await browser.evalJs("document.querySelector('#detail .track-btn[data-index=\"2\"]').click()");
+    await browser.waitFor("document.getElementById('song').textContent === '新歌单第三首（模拟）' && document.querySelectorAll('#results .queue-item').length === 4 && document.querySelector('#results .queue-item.current')?.dataset.index === '2'", 8000);
 
     // 再放行旧 A 响应：不得把已经刷新好的 B 4 首覆盖回 A 3 首。
     await browser.evalJs('window.__releaseQueueHold()');
@@ -447,11 +458,11 @@ test('异步收口：队列旧 GET 挂起时整张先刷新 B，晚到 A 响应�
     }))()`);
     assert.match(ui.heading, /4 首/);
     assert.deepEqual(ui.names, NEW_QUEUE.map(id => SONGS[id]));
-    assert.equal(ui.current, SONGS['2001']);
+    assert.equal(ui.current, SONGS['2003']);
     assert.equal(ui.queueOn, true);
     const queue = (await h.api('/api/queue?platform=ne')).json;
     assert.equal(queue.total, 4);
-    assert.equal(queue.currentIndex, 0);
+    assert.equal(queue.currentIndex, 2);
     assert.deepEqual(queue.list.map(x => x.id), NEW_QUEUE);
     assert.deepEqual(browser.consoleErrors, []);
     assert.deepEqual(browser.pageErrors, []);
@@ -471,8 +482,8 @@ test('异步收口：成功后队列刷新挂起时离开去搜索或切换来�
     await searchAndOpenPlaylist(browser, '新歌单');
     await installQueueHold(browser);
 
-    // 点整张后立即打开队列；队列返回时整张请求仍在进行，activeView 已切到队列。
-    await browser.evalJs("document.querySelector('#detail .playall').click(); document.getElementById('queue').click();");
+    // 点歌后立即打开队列；队列返回时点歌请求仍在进行，activeView 已切到队列。
+    await browser.evalJs("document.querySelector('#detail .track-btn[data-index=\"2\"]').click(); document.getElementById('queue').click();");
     await browser.waitFor("document.querySelectorAll('#results .queue-item').length === 3");
     // 整张成功后触发的自动刷新 GET 挂起（调用时后端已是 B）。
     await browser.evalJs('window.__armQueueHold()');
@@ -503,8 +514,8 @@ test('异步收口：成功后队列刷新挂起时离开去搜索或切换来�
     // 等上一轮播请求收尾，再复验切换来源：旧刷新返回时也不得把 QQ 页抢回网易云队列。
     await sleep(250);
     await browser.evalJs("document.querySelector('#results .card').click()");
-    await browser.waitFor("!document.getElementById('detail').hidden && Boolean(document.querySelector('#detail .playall'))");
-    await browser.evalJs("document.querySelector('#detail .playall').click(); document.getElementById('queue').click();");
+    await browser.waitFor("!document.getElementById('detail').hidden && document.querySelectorAll('#detail .songlist li').length >= 1");
+    await browser.evalJs("document.querySelector('#detail .track-btn[data-index=\"0\"]').click(); document.getElementById('queue').click();");
     await browser.waitFor("document.querySelectorAll('#results .queue-item').length === 4");
     await browser.evalJs('window.__armQueueHold()');
     await browser.waitFor("window.__qHoldStarted === true", 6000);

@@ -377,9 +377,11 @@ function createQQWebVisibleAdapter(options = {}) {
     return result.data;
   }
 
-  async function act(action) {
+  async function act(action, context = {}) {
     if (!enabled) return blankState({ action, code: 'disabled', error: 'QQ 官方网页播放器未启用' });
-    const result = await request('/v1/act', { method: 'POST', body: { action }, timeoutMs: requestTimeoutMs });
+    const body = { action };
+    if (context && context.value !== undefined) body.value = context.value;
+    const result = await request('/v1/act', { method: 'POST', body, timeoutMs: requestTimeoutMs });
     if (result.error) return hostErrorState(action, result.error.code, result.error.error);
     if (result.data.documentId !== undefined) lastDiagnostics.documentId = result.data.documentId;
     if (result.data.targetId !== undefined) lastDiagnostics.targetId = result.data.targetId;
@@ -643,6 +645,7 @@ async function createVisiblePlayerHost(options = {}) {
       env,
       home,
       muteAudio: options.muteAudio === true,
+      extraControls: options.extraControls === undefined ? true : options.extraControls === true,
       preserveDocument: true,
       autoReconnect: false,
       allowPageRecovery: false,
@@ -825,7 +828,8 @@ async function createVisiblePlayerHost(options = {}) {
         }
         if (url.pathname === '/v1/act' && req.method === 'POST') {
           const body = await readRequestBody(req);
-          sendJson(res, 200, decorate(await adapter.act(String(body.action || ''))));
+          const context = body && body.value !== undefined ? { value: body.value } : {};
+          sendJson(res, 200, decorate(await adapter.act(String(body.action || ''), context)));
           return;
         }
         if (url.pathname === '/v1/seek' && req.method === 'POST') {

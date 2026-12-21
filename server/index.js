@@ -189,6 +189,7 @@ function createServer(options = {}) {
         muteAudio: options.qqWebMuteAudio,
         platform: options.osPlatform || process.platform,
         adapterOptions: options.qqWebAdapterOptions,
+        extraControls: options.extraControls === true || options.qqWebExtraControls === true,
         officialPromptClick: options.qqWebOfficialPromptClick === true
       });
 
@@ -239,10 +240,10 @@ function createServer(options = {}) {
       'pause-other-source-failed', 'other-source-audible', 'other-source-unresponsive', 'other-source-unavailable', 'other-source-unverified',
       'single-track-page', 'document-reloaded', 'document-changed', 'target-changed',
       'first-play-track-mismatch', 'playback-stopped',
-      'mode-not-changed', 'seek-not-verified', 'seek-unavailable', 'queue-unavailable', 'no-track'
+      'mode-not-changed', 'seek-not-verified', 'seek-unavailable', 'volume-not-verified', 'volume-unavailable', 'track-changed', 'queue-unavailable', 'no-track'
     ].includes(code)) return 409;
     if (code === 'missing-mid') return 422;
-    if (code === 'invalid-mid' || code === 'invalid-index' || code === 'invalid-position' || code === 'invalid-id' || code === 'queue-index-invalid') return 400;
+    if (code === 'invalid-mid' || code === 'invalid-index' || code === 'invalid-position' || code === 'invalid-volume' || code === 'invalid-id' || code === 'queue-index-invalid') return 400;
     return 502;
   }
 
@@ -820,6 +821,7 @@ function createServer(options = {}) {
           seek: Boolean(ready),
           queue: Boolean(ready),
           mode: Boolean(ready),
+          volume: Boolean(ready && web.capabilities.volume === true),
           trackPlay: ready,
           webPlayer: true,
           webConfigured: ready,
@@ -873,7 +875,8 @@ function createServer(options = {}) {
                 previous = other;
               }
             }
-            const r = await qqWeb.act(action);
+            const actContext = b.value !== undefined ? { value: b.value } : {};
+            const r = await qqWeb.act(action, actContext);
             if (previous && !r?.ok) await recoverChromeSwitch('qq', previous);
             stateCache.t = 0;
             const status = r && r.ok ? 200 : r && r.status ? mapUpstreamStatus(r, 200) : 200;
@@ -944,6 +947,41 @@ function createServer(options = {}) {
         const r = await PLATFORM.seek(platform, position);
         if (r && r.ok) stateCache.t = 0;
         return json(res, r, r && r.ok ? 200 : mapUpstreamStatus(r, 501));
+      }
+
+      if (p === '/api/volume' && req.method === 'POST') {
+        const b = await readBody(req);
+        const platform = b.platform === 'ne' ? 'ne' : 'qq';
+        const rawVolume = b.volume;
+        const volume = typeof rawVolume === 'number' || typeof rawVolume === 'string' ? Number(rawVolume) : NaN;
+        if (!Number.isFinite(volume) || volume < 0 || volume > 1) {
+          return json(res, { ok: false, action: 'volume', code: 'invalid-volume', error: '音量必须在 0 到 1 之间' }, 400);
+        }
+        const execute = async () => {
+          let r;
+          if (platform === 'qq') {
+            if (!qqWeb) {
+              return json(res, { ok: false, action: 'volume', code: 'unsupported', error: 'QQ 音乐专用窗口未就绪' }, 501);
+            }
+            r = typeof qqWeb.setVolume === 'function'
+              ? await qqWeb.setVolume(volume)
+              : await qqWeb.act('volume', { value: volume });
+            if (r && r.ok) stateCache.t = 0;
+            const status = r && r.ok ? 200 : (r && Number.isInteger(r.status) ? r.status : qqWebErrorStatus(r));
+            return json(res, r, status);
+          }
+          if (!PLATFORM || typeof PLATFORM.setVolume !== 'function') {
+            return json(res, { ok: false, action: 'volume', code: 'unsupported', error: '当前播放器不支持音量调节' }, 501);
+          }
+          r = await PLATFORM.setVolume(platform, volume);
+          if (r && r.ok) stateCache.t = 0;
+          return json(res, r, r && r.ok ? 200 : mapUpstreamStatus(r, 409));
+        };
+        if (qqWeb) {
+          await runMediaOp(execute);
+          return;
+        }
+        return execute();
       }
 
       if (p === '/api/queue' && req.method === 'GET') {
