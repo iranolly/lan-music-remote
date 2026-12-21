@@ -11,6 +11,7 @@ const { createNeteaseWeb } = require('./platform/netease-web');
 const createWin32 = require('./platform/win32');
 const { SITES, chromeProfiles, chromeProfileExists, openChromePlayer } = require('./chrome-players');
 const { playlistNetease } = require('./playlist');
+const { checkForUpdate } = require('./update-check');
 
 // 页面明确处于“无曲目/未登录”等安静状态时不是未知状态：QQ 官网在尚无当前曲目时
 // 会返回 known:false + code:'no-track'，不能因此阻断另一音源起播。
@@ -115,7 +116,17 @@ function createChromeService(options = {}) {
       qq: { volume: true, favorite: true }
     })
   };
-  const app = createServer({ ...options, platform, qqWeb, sourceWatch: true });
+  const updateCheckOption = options.updateCheck === false
+    ? false
+    : (typeof options.updateCheck === 'function' ? options.updateCheck : checkForUpdate);
+  const app = createServer({
+    ...options,
+    platform,
+    qqWeb,
+    sourceWatch: true,
+    updateCheck: updateCheckOption,
+    updatePlatform: osPlatform
+  });
   let closed = false;
   const openingSources = new Map();
 
@@ -223,6 +234,11 @@ async function main() {
     if (line.trim() === 'q') void shutdown();
   });
   console.log('输入 r 后回车可重新打开已关闭的专用窗口，输入 q 后回车可退出。');
+  void service.checkUpdate().then(info => {
+    if (info && info.ok === true && info.updateAvailable === true && info.message) {
+      console.log(info.message);
+    }
+  }).catch(() => {});
   await open();
 }
 

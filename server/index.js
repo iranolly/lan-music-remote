@@ -192,6 +192,41 @@ function createServer(options = {}) {
         officialPromptClick: options.qqWebOfficialPromptClick === true
       });
 
+  // 更新检查只在本机入口显式启用；测试直接 createServer 时保持关闭，避免访问外网。
+  const updateCheckFn = typeof options.updateCheck === 'function' ? options.updateCheck : null;
+  const updatePlatform = options.updatePlatform || (PLATFORM && PLATFORM.id) || process.platform;
+  const UPDATE_CACHE_MS = 10 * 60 * 1000;
+  let updateResult = null;
+  let updateCheckedAt = 0;
+  let updatePending = null;
+  function refreshUpdate(force = false) {
+    if (!updateCheckFn) {
+      return Promise.resolve({ ok: false, code: 'update-disabled', error: '未启用更新检查' });
+    }
+    if (!force && updateResult && Date.now() - updateCheckedAt < UPDATE_CACHE_MS) {
+      return Promise.resolve(updateResult);
+    }
+    if (updatePending) return updatePending;
+    updatePending = (async () => {
+      let result = null;
+      try {
+        result = await updateCheckFn({ currentVersion: VERSION, platform: updatePlatform });
+      } catch (_) {}
+      if (!result || typeof result !== 'object' || result.ok !== true) {
+        result = {
+          ok: false,
+          code: (result && result.code) || 'update-check-failed',
+          error: (result && result.error) || '暂时无法检查更新',
+          checkedAt: Date.now()
+        };
+      }
+      updateResult = result;
+      updateCheckedAt = Date.now();
+      return result;
+    })().finally(() => { updatePending = null; });
+    return updatePending;
+  }
+
   function qqWebErrorStatus(result) {
     const code = result && result.code;
     if ([
@@ -1361,6 +1396,10 @@ function createServer(options = {}) {
         return execute();
       }
 
+      if (p === '/api/update') {
+        return json(res, await refreshUpdate());
+      }
+
       if (p === '/api/health') {
         return json(res, {
           ok: true,
@@ -1439,6 +1478,7 @@ function createServer(options = {}) {
     platform: PLATFORM,
     qqWeb,
     pairCode: PAIR_CODE,
+    checkUpdate: () => refreshUpdate(),
     start,
     close
   };

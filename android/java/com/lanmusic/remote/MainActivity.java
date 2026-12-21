@@ -1,8 +1,11 @@
 package com.lanmusic.remote;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.PorterDuff;
@@ -16,9 +19,12 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.RouteInfo;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -47,6 +53,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.ConnectException;
@@ -57,6 +65,7 @@ import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
@@ -92,6 +101,12 @@ public class MainActivity extends Activity {
 
     private static final String NOTICE_NETWORK = "network";
     private static final String NOTICE_ERROR = "error";
+
+    private static final String UPDATE_API_URL = "https://api.github.com/repos/iranolly/lan-music-remote/releases/latest";
+    private static final String UPDATE_APK_FILE = "update.apk";
+    private static final int UPDATE_IDLE = 0;
+    private static final int UPDATE_DOWNLOADING = 1;
+    private static final int UPDATE_ERROR = 2;
 
     private static final String HOOK_FETCH_JS =
             "(function(){" +
@@ -152,6 +167,15 @@ public class MainActivity extends Activity {
     private TextView networkLine;
     private LinearLayout historyBox;
 
+    private FrameLayout updateSlot;
+    private UpdateInfo updateInfo;
+    private boolean updateDismissed;
+    private boolean updateDownloading;
+    private boolean waitingInstallPermission;
+    private int updateState = UPDATE_IDLE;
+    private int updateProgress;
+    private String updateError = "";
+
     private static class Conn {
         String base;
         String networkKey;
@@ -188,6 +212,13 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static class UpdateInfo {
+        String latestVersion = "";
+        String apkUrl = "";
+        long size = 0;
+        String sha256 = "";
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -202,6 +233,7 @@ public class MainActivity extends Activity {
         loadConns();
         registerNetCallback();
         initialRoute();
+        startUpdateCheck();
     }
 
     private void styleWindow() {
@@ -218,6 +250,7 @@ public class MainActivity extends Activity {
         mainHandler.postDelayed(new Runnable() {
             @Override
             public void run() {
+                resumeUpdateAfterPermission();
                 scheduleNetworkCheck(120);
             }
         }, 120);
@@ -370,7 +403,7 @@ public class MainActivity extends Activity {
             historyBox = null;
         }
 
-        setContentView(scroll);
+        setScreenWithUpdateSlot(scroll);
         if (selectAll && input != null && input.length() > 0) {
             addressInput.requestFocus();
             addressInput.setSelection(0, input.length());
@@ -690,7 +723,7 @@ public class MainActivity extends Activity {
         });
         root.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
-        setContentView(root);
+        setScreenWithUpdateSlot(root);
     }
 
     private void cancelLoading() {
@@ -729,6 +762,9 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        s.setSupportZoom(false);
+        s.setBuiltInZoomControls(false);
+        s.setDisplayZoomControls(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
@@ -751,7 +787,7 @@ public class MainActivity extends Activity {
         webLoadingOverlay = overlayRoot;
         root.addView(overlayRoot, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        setContentView(root);
+        setScreenWithUpdateSlot(root);
         w.loadUrl(base + "/");
     }
 
@@ -1163,6 +1199,411 @@ public class MainActivity extends Activity {
 
     private Conn latestConn() {
         return conns.isEmpty() ? null : conns.get(0);
+    }
+
+    // ---------------- update ----------------
+
+    private void setScreenWithUpdateSlot(View content) {
+        LinearLayout wrapper = new LinearLayout(this);
+        wrapper.setOrientation(LinearLayout.VERTICAL);
+        wrapper.setBackgroundColor(COLOR_BG);
+        updateSlot = new FrameLayout(this);
+        updateSlot.setVisibility(View.GONE);
+        wrapper.addView(updateSlot, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        wrapper.addView(content, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        setContentView(wrapper);
+        renderUpdateBanner();
+    }
+
+    private void startUpdateCheck() {
+        final String current = currentVersionName();
+        if (current.length() == 0) return;
+        netExec.submit(new Runnable() {
+            @Override
+            public void run() {
+                final UpdateInfo info = fetchUpdateInfo(current);
+                if (info == null) return;
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (destroyed || updateInfo != null) return;
+                        updateInfo = info;
+                        updateDismissed = false;
+                        updateState = UPDATE_IDLE;
+                        updateError = "";
+                        renderUpdateBanner();
+                    }
+                });
+            }
+        });
+    }
+
+    private String currentVersionName() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return pi == null || pi.versionName == null ? "" : pi.versionName.trim();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private UpdateInfo fetchUpdateInfo(String currentVersion) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(UPDATE_API_URL).openConnection();
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(5000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestMethod("GET");
+            conn.setRequestProperty("User-Agent", "LanMusicRemote-Android/" + currentVersion);
+            conn.setRequestProperty("Accept", "application/vnd.github+json");
+            int code = conn.getResponseCode();
+            if (code != 200) return null;
+            String body = readTextLimited(conn.getInputStream(), 512 * 1024);
+            JSONObject release = new JSONObject(body);
+            String latest = stripVersionPrefix(release.optString("tag_name", ""));
+            if (parseVersion(latest) == null || parseVersion(currentVersion) == null) return null;
+            if (compareVersions(latest, currentVersion) <= 0) return null;
+            JSONArray assets = release.optJSONArray("assets");
+            String expected = "lan-music-remote-" + latest + "-android.apk";
+            JSONObject asset = null;
+            if (assets != null) {
+                for (int i = 0; i < assets.length(); i++) {
+                    JSONObject item = assets.optJSONObject(i);
+                    if (item != null && expected.equals(item.optString("name", ""))) {
+                        asset = item;
+                        break;
+                    }
+                }
+            }
+            if (asset == null) return null;
+            String apkUrl = asset.optString("browser_download_url", "");
+            if (!apkUrl.startsWith("https://")) return null;
+            UpdateInfo info = new UpdateInfo();
+            info.latestVersion = latest;
+            info.apkUrl = apkUrl;
+            info.size = asset.optLong("size", 0);
+            info.sha256 = parseSha256(asset.optString("digest", ""));
+            return info;
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (conn != null) try { conn.disconnect(); } catch (Exception ignored) { }
+        }
+    }
+
+    private void renderUpdateBanner() {
+        if (updateSlot == null) return;
+        updateSlot.removeAllViews();
+        if (updateInfo == null || updateDismissed) {
+            updateSlot.setVisibility(View.GONE);
+            return;
+        }
+        updateSlot.setVisibility(View.VISIBLE);
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(14), dp(4), dp(4), dp(4));
+        bar.setBackground(shapeStroke(COLOR_CARD, 0xFF27583B, 14, 1));
+
+        TextView text = new TextView(this);
+        text.setTextColor(COLOR_FG);
+        text.setTextSize(13.5f);
+        text.setMaxLines(2);
+        text.setEllipsize(TextUtils.TruncateAt.END);
+        bar.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+
+        if (updateState == UPDATE_DOWNLOADING) {
+            text.setText(updateProgress > 0 ? "正在下载更新 " + updateProgress + "%" : "正在下载更新…");
+        } else if (updateState == UPDATE_ERROR) {
+            text.setText(TextUtils.isEmpty(updateError) ? "更新失败，请重试" : updateError);
+            Button retry = makeSmallButton("重试", true);
+            retry.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    beginUpdateFlow();
+                }
+            });
+            LinearLayout.LayoutParams actionLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+            actionLp.leftMargin = dp(6);
+            bar.addView(retry, actionLp);
+        } else {
+            text.setText("发现新版本 " + updateInfo.latestVersion);
+            Button update = makeSmallButton("更新", true);
+            update.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    beginUpdateFlow();
+                }
+            });
+            LinearLayout.LayoutParams actionLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+            actionLp.leftMargin = dp(6);
+            bar.addView(update, actionLp);
+        }
+
+        if (updateState != UPDATE_DOWNLOADING) {
+            TextView close = new TextView(this);
+            close.setText("×");
+            close.setTextColor(COLOR_HINT);
+            close.setTextSize(21);
+            close.setGravity(Gravity.CENTER);
+            close.setContentDescription("以后再说");
+            close.setClickable(true);
+            close.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    updateDismissed = true;
+                    renderUpdateBanner();
+                }
+            });
+            bar.addView(close, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        }
+
+        FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        barLp.setMargins(dp(12), dp(10), dp(12), dp(4));
+        updateSlot.addView(bar, barLp);
+    }
+
+    private void beginUpdateFlow() {
+        if (updateInfo == null || updateDownloading) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !getPackageManager().canRequestPackageInstalls()) {
+            waitingInstallPermission = true;
+            try {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(intent);
+            } catch (Exception e) {
+                waitingInstallPermission = false;
+                updateState = UPDATE_ERROR;
+                updateError = "请到系统设置允许安装未知应用";
+                renderUpdateBanner();
+            }
+            return;
+        }
+        startUpdateDownload();
+    }
+
+    private void resumeUpdateAfterPermission() {
+        if (destroyed || !waitingInstallPermission) return;
+        waitingInstallPermission = false;
+        if (updateInfo == null || updateDownloading) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !getPackageManager().canRequestPackageInstalls()) {
+            updateState = UPDATE_IDLE;
+            renderUpdateBanner();
+            return;
+        }
+        startUpdateDownload();
+    }
+
+    private void startUpdateDownload() {
+        final UpdateInfo info = updateInfo;
+        if (info == null || updateDownloading) return;
+        updateDownloading = true;
+        updateState = UPDATE_DOWNLOADING;
+        updateProgress = 0;
+        updateError = "";
+        renderUpdateBanner();
+        netExec.submit(new Runnable() {
+            @Override
+            public void run() {
+                final String failure = downloadUpdateApk(info);
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (destroyed) return;
+                        updateDownloading = false;
+                        if (failure == null) {
+                            updateState = UPDATE_IDLE;
+                            updateError = "";
+                            renderUpdateBanner();
+                            launchUpdateInstaller();
+                        } else {
+                            updateState = UPDATE_ERROR;
+                            updateError = failure;
+                            renderUpdateBanner();
+                            Toast.makeText(MainActivity.this, failure, Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void postUpdateProgress(final int pct) {
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (destroyed || !updateDownloading) return;
+                updateProgress = pct;
+                if (updateState == UPDATE_DOWNLOADING) renderUpdateBanner();
+            }
+        });
+    }
+
+    private String downloadUpdateApk(UpdateInfo info) {
+        if (info == null || info.apkUrl == null || !info.apkUrl.startsWith("https://")) return "更新地址不正确";
+        HttpURLConnection conn = null;
+        InputStream in = null;
+        FileOutputStream out = null;
+        File tmp = new File(getFilesDir(), UPDATE_APK_FILE + ".part");
+        File dst = new File(getFilesDir(), UPDATE_APK_FILE);
+        try {
+            conn = (HttpURLConnection) new URL(info.apkUrl).openConnection();
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(15000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestMethod("GET");
+            conn.setRequestProperty("User-Agent", "LanMusicRemote-Android");
+            conn.setRequestProperty("Accept", "application/vnd.android.package-archive");
+            int code = conn.getResponseCode();
+            if (code != 200) return "下载失败（HTTP " + code + "）";
+            if (tmp.exists()) tmp.delete();
+            in = conn.getInputStream();
+            out = new FileOutputStream(tmp);
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[16384];
+            long total = 0;
+            int lastPct = -1;
+            long lastAt = 0;
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                total += n;
+                if (total > 50L * 1024 * 1024) return "更新文件过大";
+                out.write(buf, 0, n);
+                digest.update(buf, 0, n);
+                if (info.size > 0) {
+                    int pct = (int) Math.min(99, total * 100 / info.size);
+                    long now = SystemClock.uptimeMillis();
+                    if (pct != lastPct && (pct >= 99 || now - lastAt >= 100)) {
+                        lastPct = pct;
+                        lastAt = now;
+                        postUpdateProgress(pct);
+                    }
+                }
+            }
+            out.flush();
+            out.close();
+            out = null;
+            in.close();
+            in = null;
+            if (info.size > 0 && total != info.size) return "更新文件不完整，请重试";
+            if (info.sha256 != null && info.sha256.length() > 0) {
+                String actual = sha256Hex(digest.digest());
+                if (!info.sha256.equalsIgnoreCase(actual)) return "更新文件校验失败，请重试";
+            }
+            if (dst.exists()) dst.delete();
+            if (!tmp.renameTo(dst)) return "无法保存更新文件";
+            return null;
+        } catch (SocketTimeoutException e) {
+            return "下载超时，请重试";
+        } catch (Exception e) {
+            return "下载失败，请检查网络";
+        } finally {
+            if (out != null) try { out.close(); } catch (Exception ignored) { }
+            if (in != null) try { in.close(); } catch (Exception ignored) { }
+            if (conn != null) try { conn.disconnect(); } catch (Exception ignored) { }
+            if (tmp.exists()) tmp.delete();
+        }
+    }
+
+    private void launchUpdateInstaller() {
+        File apk = new File(getFilesDir(), UPDATE_APK_FILE);
+        if (!apk.isFile() || apk.length() <= 0) {
+            updateState = UPDATE_ERROR;
+            updateError = "更新文件不存在";
+            renderUpdateBanner();
+            return;
+        }
+        try {
+            Uri uri = UpdateFileProvider.uriFor(this, apk);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (ActivityNotFoundException e) {
+            updateState = UPDATE_ERROR;
+            updateError = "无法打开系统安装器";
+            renderUpdateBanner();
+        } catch (Exception e) {
+            updateState = UPDATE_ERROR;
+            updateError = "无法打开系统安装器";
+            renderUpdateBanner();
+        }
+    }
+
+    private static String readTextLimited(InputStream is, int limit) throws IOException {
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int total = 0;
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                if (total + n > limit) throw new IOException("response too large");
+                bos.write(buf, 0, n);
+                total += n;
+            }
+            return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+        } finally {
+            try { is.close(); } catch (Exception ignored) { }
+        }
+    }
+
+    private static String stripVersionPrefix(String value) {
+        if (value == null) return "";
+        String s = value.trim();
+        if (s.startsWith("v") || s.startsWith("V")) s = s.substring(1);
+        return s;
+    }
+
+    private static int[] parseVersion(String value) {
+        String s = stripVersionPrefix(value);
+        if (!s.matches("\\d+(\\.\\d+){1,3}")) return null;
+        String[] parts = s.split("\\.");
+        int[] out = new int[parts.length];
+        try {
+            for (int i = 0; i < parts.length; i++) out[i] = Integer.parseInt(parts[i]);
+        } catch (Exception e) {
+            return null;
+        }
+        return out;
+    }
+
+    private static int compareVersions(String a, String b) {
+        int[] va = parseVersion(a);
+        int[] vb = parseVersion(b);
+        if (va == null || vb == null) return 0;
+        int len = Math.max(va.length, vb.length);
+        for (int i = 0; i < len; i++) {
+            int x = i < va.length ? va[i] : 0;
+            int y = i < vb.length ? vb[i] : 0;
+            if (x != y) return x > y ? 1 : -1;
+        }
+        return 0;
+    }
+
+    private static String parseSha256(String digest) {
+        if (digest == null) return "";
+        String d = digest.trim();
+        if (d.regionMatches(true, 0, "sha256:", 0, 7)) d = d.substring(7);
+        return d.matches("[0-9a-fA-F]{64}") ? d.toLowerCase(Locale.US) : "";
+    }
+
+    private static String sha256Hex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (int i = 0; i < bytes.length; i++) {
+            int v = bytes[i] & 0xff;
+            if (v < 16) sb.append('0');
+            sb.append(Integer.toHexString(v));
+        }
+        return sb.toString();
     }
 
     // ---------------- helpers ----------------

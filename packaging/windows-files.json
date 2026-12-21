@@ -1,5 +1,5 @@
 {
-  "entry": "lan-music-remote-1.3.1",
+  "entry": "lan-music-remote-1.4.0",
   "files": [
     "README.md",
     "allow-firewall.cmd",
@@ -28,6 +28,7 @@
     "server/qq-web-service.js",
     "server/sanitize.js",
     "server/short-link.js",
+    "server/update-check.js",
     "start-chrome-login.cmd",
     "start.command",
     "start.sh",

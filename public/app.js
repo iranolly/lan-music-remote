@@ -189,6 +189,7 @@ async function pair() {
     dualActive = false;
     renderLoadingDock();
     hidePair();
+    void checkServerUpdate();
     await loadCaps();
     syncBrowseTabUI();
     await tick(true);
@@ -197,6 +198,25 @@ async function pair() {
   } catch (e) {
     $('pairErr').textContent = '连接失败';
   }
+}
+
+let serverUpdateVersion = '';
+async function checkServerUpdate() {
+  if (!store.token) return;
+  try {
+    const r = await api('/api/update');
+    if (!r || r.ok !== true || r.updateAvailable !== true || !r.latestVersion) return;
+    const banner = $('serverUpdate');
+    const text = $('serverUpdateText');
+    if (!banner || !text) return;
+    const version = String(r.latestVersion);
+    try {
+      if (localStorage.getItem('server-update-dismissed') === version) return;
+    } catch (_) {}
+    serverUpdateVersion = version;
+    text.textContent = '电脑端有新版本 ' + version + '，请在电脑上升级';
+    banner.hidden = false;
+  } catch (_) {}
 }
 
 async function loadCaps() {
@@ -2778,6 +2798,16 @@ if (searchClearBtn) {
 updateSearchClear();
 $('pairBtn').onclick = pair;
 $('code').addEventListener('keydown', e => { if (e.key === 'Enter') pair(); });
+const serverUpdateClose = $('serverUpdateClose');
+if (serverUpdateClose) {
+  serverUpdateClose.onclick = () => {
+    const banner = $('serverUpdate');
+    if (banner) banner.hidden = true;
+    if (serverUpdateVersion) {
+      try { localStorage.setItem('server-update-dismissed', serverUpdateVersion); } catch (_) {}
+    }
+  };
+}
 
 document.addEventListener('keydown', (e) => {
   const sheet = $('sheet');
@@ -2810,6 +2840,7 @@ document.addEventListener('visibilitychange', () => {
     clearTimeout(timer);
     timer = null;
   } else if (store.token) {
+    void checkServerUpdate();
     loadCaps().finally(() => {
       tick(true).finally(() => { schedulePoll(); });
     });
@@ -2849,6 +2880,7 @@ async function place() {
   if (t || p) history.replaceState(null, '', u.pathname + (u.search ? '?' + u.searchParams.toString() : ''));
   if (!store.token) { showPair(); return; }
   hidePair();
+  void checkServerUpdate();
   await loadCaps();
   setPlatform(platform);
 }

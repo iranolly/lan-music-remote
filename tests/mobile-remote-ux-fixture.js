@@ -113,6 +113,7 @@ function createFixture() {
   let queuePlayHandler = null;
   let actHandler = null;
   let capsOverride = null;
+  let updateHandler = null;
   const state = { handler: null, delayMs: 0, networkFail: false };
 
   function caps() {
@@ -248,6 +249,12 @@ function createFixture() {
         });
       }
       if (p === '/api/caps') return json(res, caps());
+      if (p === '/api/update') {
+        const response = updateHandler
+          ? await updateHandler()
+          : { ok: false, code: 'update-disabled', error: '未启用更新检查' };
+        return json(res, response);
+      }
       if (p === '/api/state') {
         if (state.networkFail) {
           state.networkFail = false;
@@ -430,6 +437,7 @@ function createFixture() {
     calls,
     state,
     setCaps(fn) { capsOverride = fn; },
+    setUpdateHandler(fn) { updateHandler = fn; },
     setStateHandler(fn) { state.handler = fn; },
     setStateDelay(ms) { state.delayMs = ms; },
     setSearchHandler(fn) { searchHandler = fn; },

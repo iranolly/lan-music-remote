@@ -25,8 +25,24 @@ test('Windows 打包清单包含分享链接与双 Chrome运行文件', () => {
   }
   assert.ok(!manifest.files.some((f) => f.includes('.lan-remote-bridge.json') || f.startsWith('tests/')));
   assert.ok(manifest.files.includes('server/sanitize.js'));
+  assert.ok(manifest.files.includes('server/update-check.js'));
   assert.ok(manifest.files.includes('pc-driver/mc.exe'));
   assert.equal(new Set(manifest.files).size, manifest.files.length);
+});
+
+test('自动更新依赖的版本号与 Windows 打包入口、安卓清单保持一致', () => {
+  const root = path.resolve(__dirname, '..');
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const android = fs.readFileSync(path.join(root, 'android/AndroidManifest.xml'), 'utf8');
+  const versionName = /android:versionName="([^"]+)"/.exec(android);
+  const versionCode = /android:versionCode="(\d+)"/.exec(android);
+  assert.ok(versionName && versionCode, 'AndroidManifest 需要 versionName 与 versionCode');
+  assert.equal(versionName[1], pkg.version, 'Android versionName 必须等于 package.json version');
+  const parts = pkg.version.split('.').map(Number);
+  assert.equal(parts.length, 3, '版本号使用 主.次.修订 三段格式');
+  assert.ok(parts.every(Number.isInteger), '版本号各段必须是数字');
+  assert.equal(Number(versionCode[1]), parts[0] * 100 + parts[1] * 10 + parts[2], 'versionCode 按 主*100+次*10+修订 递增');
+  assert.equal(manifest.entry, `lan-music-remote-${pkg.version}`, 'Windows 打包入口目录名带当前版本号');
 });
 
 test('Windows .cmd 脚本必须为 UTF-8 无 BOM 且 CRLF 换行', () => {

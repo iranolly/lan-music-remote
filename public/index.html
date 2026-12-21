@@ -3,7 +3,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#111214">
 <title>音乐遥控</title>
 <link rel="manifest" href="/manifest.json">
@@ -26,6 +26,11 @@
         <button id="queue" aria-label="当前播放列表" title="当前播放列表" aria-controls="results"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 5H3" /> <path d="M11 12H3" /> <path d="M11 19H3" /> <path d="M21 16V5" /> <circle cx="18" cy="16" r="3" /></svg></button>
       </section>
     </header>
+
+    <section class="update-note" id="serverUpdate" hidden role="status" aria-live="polite">
+      <span class="update-note-text" id="serverUpdateText"></span>
+      <button type="button" class="update-note-close" id="serverUpdateClose" aria-label="关闭更新提示"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg></button>
+    </section>
 
     <section class="guide guide-compact" id="playerReopen" hidden aria-live="polite"></section>
     <section class="guide guide-compact" id="qqGuide" hidden aria-live="polite"></section>
