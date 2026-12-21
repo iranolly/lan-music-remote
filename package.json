@@ -1,6 +1,6 @@
 {
   "name": "lan-music-remote",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "description": "局域网音乐遥控：Windows 和 macOS 的网易云音乐与 QQ 音乐专用 Chrome 播放器",
   "engines": {
