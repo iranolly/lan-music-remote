@@ -13,6 +13,7 @@ const {
   validateDedicatedProfile,
   createBrowserSession
 } = require('./qq-web-cdp');
+const { normalizeSong } = require('./qq-web-queue');
 
 const OFFICIAL_ORIGIN = 'https://y.qq.com';
 const PLAYER_PATH = '/n/ryqq_v2/player';
@@ -329,9 +330,7 @@ function pageSelectQueue(queue, targetMid) {
     isAdd: false,
     isPlay: true,
     index,
-    time: Date.now(),
-    uin: '',
-    isvip: false
+    time: Date.now()
   };
   try {
     storage.setItem('playSongData', JSON.stringify({ value: payload, expire: 0 }));
@@ -375,7 +374,7 @@ function pageRestoreActivationQueue() {
       return { ok: true, restored: 'queue' };
     }
     storage.setItem('playSongData', JSON.stringify({
-      value: { songList: [], isAdd: false, isPlay: false, index: 0, time: Date.now(), uin: '', isvip: false },
+      value: { songList: [], isAdd: false, isPlay: false, index: 0, time: Date.now() },
       expire: 0
     }));
     sessionStorage.removeItem('__lmrQQActivationQueueBackup');
@@ -740,9 +739,7 @@ function pageQueueMutation(kind, input) {
     isAdd: false,
     isPlay,
     index: nextIndex,
-    time: Date.now(),
-    uin: value.uin || '',
-    isvip: Boolean(value.isvip)
+    time: Date.now()
   };
   try {
     storage.setItem('playSongData', JSON.stringify({ value: payload, expire: 0 }));
@@ -752,15 +749,16 @@ function pageQueueMutation(kind, input) {
   return { ok: true, method: 'site-storage-sync', index: nextIndex, queueLength: songList.length, ...extra };
 }
 
-function pageSelectQueueIndex(index) {
+function pageSelectQueueIndex(index, queueOverride) {
   const targetIndex = Number(index);
   if (!Number.isInteger(targetIndex) || targetIndex < 0) return { ok: false, code: 'queue-index-invalid' };
   let parsed;
   try { parsed = JSON.parse(localStorage.getItem('playSongData') || 'null'); } catch { parsed = null; }
   const value = parsed && typeof parsed === 'object' ? (parsed.value && typeof parsed.value === 'object' ? parsed.value : parsed) : null;
   if (!value || !Array.isArray(value.songList) || !value.songList.length) return { ok: false, code: 'queue-unavailable' };
-  if (targetIndex >= value.songList.length) return { ok: false, code: 'queue-index-invalid' };
-  const target = value.songList[targetIndex];
+  const songList = Array.isArray(queueOverride) && queueOverride.length ? queueOverride : value.songList;
+  if (targetIndex >= songList.length) return { ok: false, code: 'queue-index-invalid' };
+  const target = songList[targetIndex];
   const targetMid = String(target && (target.mid || target.songmid) || '').trim();
   if (!/^[0-9A-Za-z]{14}$/.test(targetMid)) return { ok: false, code: 'queue-index-invalid' };
   try { if (new URL(location.href).searchParams.has('mid')) return { ok: false, code: 'single-track-page' }; } catch {}
@@ -782,13 +780,11 @@ function pageSelectQueueIndex(index) {
   if (!storage) return { ok: false, code: 'storage-unavailable' };
   const payload = {
     ...value,
-    songList: value.songList,
+    songList,
     isAdd: false,
     isPlay: true,
     index: targetIndex,
-    time: Date.now(),
-    uin: value.uin || '',
-    isvip: Boolean(value.isvip)
+    time: Date.now()
   };
   try {
     storage.setItem('playSongData', JSON.stringify({ value: payload, expire: 0 }));
@@ -796,6 +792,64 @@ function pageSelectQueueIndex(index) {
     return { ok: false, code: 'storage-write-failed' };
   }
   return { ok: true, method: 'site-storage-sync', index: targetIndex, targetMid, queueLength: value.songList.length };
+}
+
+// 只向官网同源公开曲目信息接口取当前登录账号视角的歌曲字段（含 action/pay/try），
+// 由官网服务端决定当前账号是否有完整播放/试听权限；不在本地伪造权限，不读取/转存 Cookie。
+function pageFetchTrackInfo(mids, types) {
+  return (async () => {
+    const list = Array.isArray(mids)
+      ? mids.map((x) => String(x || '').trim()).filter((x) => /^[0-9A-Za-z]{14}$/.test(x))
+      : [];
+    if (!list.length) return { ok: true, tracks: [] };
+    const typeList = list.map((_, i) => (Array.isArray(types) && Number.isFinite(Number(types[i])) ? Number(types[i]) : 0));
+    try {
+      const tracks = [];
+      // 歌单队列最多 200 首；分批查询避免 GET 查询串过长被官网/CDN 截断或拒绝。
+      for (let start = 0; start < list.length; start += 100) {
+        const chunkMids = list.slice(start, start + 100);
+        const chunkTypes = typeList.slice(start, start + 100);
+        const payload = encodeURIComponent(JSON.stringify({
+          comm: { ct: 24, cv: 0 },
+          req_1: {
+            module: 'music.trackInfo.UniformRuleCtrl',
+            method: 'CgiGetTrackInfo',
+            param: { types: chunkTypes, mids: chunkMids }
+          }
+        }));
+        const res = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg?data=' + payload, {
+          credentials: 'include',
+          headers: { Accept: 'application/json' }
+        });
+        if (!res || !res.ok) return { ok: false, code: 'track-info-unavailable' };
+        const data = await res.json();
+        const chunkTracks = data && data.code === 0 && data.req_1 && data.req_1.code === 0 &&
+          data.req_1.data && Array.isArray(data.req_1.data.tracks)
+          ? data.req_1.data.tracks
+          : null;
+        if (!chunkTracks) return { ok: false, code: 'track-info-unavailable' };
+        tracks.push(...chunkTracks);
+      }
+      return { ok: true, tracks };
+    } catch {
+      return { ok: false, code: 'track-info-unavailable' };
+    }
+  })();
+}
+
+function pageStoredQueue() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem('playSongData') || 'null');
+    const value = parsed && typeof parsed === 'object' ? (parsed.value && typeof parsed.value === 'object' ? parsed.value : parsed) : null;
+    if (!value || !Array.isArray(value.songList) || !value.songList.length) return { ok: false, code: 'queue-unavailable' };
+    return {
+      ok: true,
+      queue: value.songList,
+      index: Number.isInteger(value.index) ? value.index : 0
+    };
+  } catch {
+    return { ok: false, code: 'queue-unavailable' };
+  }
 }
 
 function pageAccountPlaylists() {
@@ -1034,12 +1088,25 @@ function restoreActivationQueueExpression(origin) {
   return guardExpression(origin, '/* op:restore-activation-queue */', `(${pageRestoreActivationQueue.toString()})()`);
 }
 
-function selectQueueIndexExpression(origin, index) {
+function selectQueueIndexExpression(origin, index, queue = null) {
+  const override = Array.isArray(queue) && queue.length ? JSON.stringify(queue) : 'null';
   return guardExpression(
     origin,
     '/* op:select-queue-index */',
-    `/* queue-index:${Number(index)} */ (${pageSelectQueueIndex.toString()})(${JSON.stringify(Number(index))})`
+    `/* queue-index:${Number(index)} */ (${pageSelectQueueIndex.toString()})(${JSON.stringify(Number(index))}, ${override})`
   );
+}
+
+function trackInfoExpression(origin, mids, types) {
+  return guardExpression(
+    origin,
+    '/* op:track-info */',
+    `(${pageFetchTrackInfo.toString()})(${JSON.stringify(mids)}, ${JSON.stringify(types)})`
+  );
+}
+
+function storedQueueExpression(origin) {
+  return guardExpression(origin, '/* op:stored-queue */', `(${pageStoredQueue.toString()})()`);
 }
 
 function queueAddNextExpression(origin, song) {
@@ -1328,6 +1395,56 @@ function createQQWebAdapter(options = {}) {
 
   function isTransportError(error) {
     return Boolean(error && (error.code === 'browser-disconnected' || error.code === 'browser-start-failed'));
+  }
+
+  async function fetchAccountTracks(items) {
+    if (!session || !session.isAlive()) throw new QQWebError('browser-disconnected', '专用浏览器未连接');
+    const mids = [];
+    const types = [];
+    for (const item of Array.isArray(items) ? items : []) {
+      const mid = String(item && item.mid || '').trim();
+      if (!isValidMid(mid)) continue;
+      mids.push(mid);
+      types.push(Number.isFinite(Number(item && item.type)) ? Number(item.type) : 0);
+    }
+    if (!mids.length) return { ok: false, code: 'track-info-unavailable', tracks: [] };
+    let response;
+    try {
+      response = await session.evaluate(trackInfoExpression(origin, mids, types), {
+        awaitPromise: true,
+        timeout: evaluateTimeoutMs
+      });
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+      return { ok: false, code: error.code || 'evaluation-failed', tracks: [] };
+    }
+    if (!response || response.ok !== true || !Array.isArray(response.tracks)) {
+      return { ok: false, code: (response && response.code) || 'track-info-unavailable', tracks: [] };
+    }
+    return { ok: true, tracks: response.tracks };
+  }
+
+  // 点歌、加入下一首、队列点播前，用官网曲目信息接口按当前登录账号刷新 action/pay/try 字段；
+  // 公开歌单接口带的是未登录视角的试听标记，不能直接当成官网队列权限，否则 VIP 账号也会被带成试听。
+  async function refreshQueueForAccount(queue) {
+    if (!Array.isArray(queue) || !queue.length) return { ok: false, queue };
+    const fetched = await fetchAccountTracks(queue);
+    if (!fetched.ok || !fetched.tracks.length) return { ok: false, queue };
+    const fresh = new Map();
+    for (const raw of fetched.tracks) {
+      let song = null;
+      try { song = normalizeSong(raw); } catch (_) { song = null; }
+      if (song && song.mid) fresh.set(song.mid, song);
+    }
+    if (!fresh.size) return { ok: false, queue };
+    let refreshed = 0;
+    const next = queue.map((song) => {
+      const replacement = song && fresh.get(song.mid);
+      if (!replacement) return song;
+      refreshed++;
+      return replacement;
+    });
+    return refreshed > 0 ? { ok: true, queue: next, refreshed } : { ok: false, queue };
   }
 
   function normalizeState(snap, extra = {}) {
@@ -1778,7 +1895,7 @@ function createQQWebAdapter(options = {}) {
     }
     const beforeDoc = beforeSnap.documentId || null;
     const beforeTarget = currentTargetId();
-    const queue = context && Array.isArray(context.queue) ? context.queue : null;
+    let queue = context && Array.isArray(context.queue) ? context.queue : null;
     const startingEmpty = options.bootstrapEmptyQueue === true && !beforeSnap.mid && !beforeSnap.title;
     const officialClickContext = Boolean(
       allowOfficialPromptClick &&
@@ -1903,6 +2020,12 @@ function createQQWebAdapter(options = {}) {
         code: 'song-not-in-queue',
         error: queueSelectErrorMessage('song-not-in-queue')
       });
+    }
+    try {
+      const refreshed = await refreshQueueForAccount(queue);
+      if (refreshed.ok) queue = refreshed.queue;
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
     }
     const needsActivationBackup = firstPlayActionable || Boolean(startingEmpty && officialClickContext);
     if (needsActivationBackup && !activationBackupTaken) {
@@ -2648,7 +2771,15 @@ function createQQWebAdapter(options = {}) {
           let verifiedSnap = snap;
           let verifiedState = latestState;
           let queueRestored = null;
-          const originalQueue = Array.isArray(context.originalQueue) ? context.originalQueue : null;
+          let originalQueue = Array.isArray(context.originalQueue) ? context.originalQueue : null;
+          if (originalQueue && originalQueue.length) {
+            try {
+              const refreshed = await refreshQueueForAccount(originalQueue);
+              if (refreshed.ok) originalQueue = refreshed.queue;
+            } catch (error) {
+              if (isTransportError(error) || error.code === 'page-closed') throw error;
+            }
+          }
           if (originalQueue && originalQueue.length && originalQueue[0] && originalQueue[0].mid !== expectedMid) {
             let restoreResponse = null;
             try {
@@ -3309,9 +3440,22 @@ function createQQWebAdapter(options = {}) {
     }
     const beforeDoc = beforeSnap.documentId || null;
     const beforeTarget = currentTargetId();
+    let refreshedQueue = null;
+    try {
+      const stored = await session.evaluate(storedQueueExpression(origin), {
+        awaitPromise: false,
+        timeout: evaluateTimeoutMs
+      });
+      if (stored && stored.ok === true && Array.isArray(stored.queue) && stored.queue[targetIndex]) {
+        const refreshed = await refreshQueueForAccount(stored.queue);
+        if (refreshed.ok) refreshedQueue = refreshed.queue;
+      }
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+    }
     let response;
     try {
-      response = await session.evaluate(selectQueueIndexExpression(origin, targetIndex), {
+      response = await session.evaluate(selectQueueIndexExpression(origin, targetIndex, refreshedQueue), {
         awaitPromise: false,
         timeout: evaluateTimeoutMs
       });
@@ -3411,6 +3555,15 @@ function createQQWebAdapter(options = {}) {
         return baseState({ action, ok: false, code: 'queue-index-invalid', error: queueIndexErrorMessage('queue-index-invalid') });
       }
     }
+    let songForMutation = input;
+    if (kind === 'add-next') {
+      try {
+        const refreshed = await refreshQueueForAccount([input]);
+        if (refreshed.ok && refreshed.queue[0]) songForMutation = refreshed.queue[0];
+      } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed') throw error;
+      }
+    }
     let snap;
     try {
       snap = await readSnapshotResilientLocked();
@@ -3431,7 +3584,7 @@ function createQQWebAdapter(options = {}) {
     let response;
     try {
       const expression = kind === 'add-next'
-        ? queueAddNextExpression(origin, input)
+        ? queueAddNextExpression(origin, songForMutation)
         : queueMoveExpression(origin, input && input.from, input && input.to);
       response = await session.evaluate(expression, { awaitPromise: false, timeout: evaluateTimeoutMs });
     } catch (error) {
@@ -3891,6 +4044,10 @@ module.exports = {
   pageNext,
   pagePrev,
   pageSelectQueue,
+  pageFetchTrackInfo,
+  pageStoredQueue,
+  trackInfoExpression,
+  storedQueueExpression,
   pageSeek,
   pageCycleMode,
   pageExtra,

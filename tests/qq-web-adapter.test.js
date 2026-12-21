@@ -53,6 +53,9 @@ function createFakeWorld(overrides = {}) {
       clickCalls: [],
       activationCalls: [],
       queueSyncs: [],
+      trackInfoCalls: [],
+      queueAddCalls: [],
+      queueIndexCalls: [],
       backupCalls: 0,
       restoreCalls: 0,
       documentLoads: 0,
@@ -209,6 +212,23 @@ function createFakeWorld(overrides = {}) {
         if (this.pageClosed) throw new CdpError('page-closed', '页面已关闭');
         if (evalOptions.userGesture !== undefined) throw new Error('adapter must not set userGesture');
         if (expression.includes('/* op:snapshot */')) return this.snapshot();
+        if (expression.includes('/* op:track-info */')) {
+          this.trackInfoCalls.push(expression);
+          const configured = overrides.trackInfoTracks;
+          if (Array.isArray(configured)) return { ok: true, tracks: configured };
+          if (configured && typeof configured === 'object' && Array.isArray(configured.tracks)) return { ok: true, tracks: configured.tracks };
+          return { ok: false, code: 'track-info-unavailable' };
+        }
+        if (expression.includes('/* op:stored-queue */')) {
+          if (overrides.storedQueue && Array.isArray(overrides.storedQueue.queue)) {
+            return { ok: true, queue: overrides.storedQueue.queue, index: Number(overrides.storedQueue.index) || 0 };
+          }
+          return { ok: false, code: 'queue-unavailable' };
+        }
+        if (expression.includes('/* op:queue-add-next */')) {
+          this.queueAddCalls.push(expression);
+          return { ok: true, method: 'site-storage-sync', index: 1, queueLength: 2 };
+        }
         if (expression.includes('/* op:mode */')) {
           if (!this.state.modeStuck) this.state.playMode = (Number(this.state.playMode) + 1) % 4;
           return { ok: true, method: 'control' };
@@ -316,6 +336,7 @@ function createFakeWorld(overrides = {}) {
           };
         }
         if (expression.includes('/* op:select-queue-index */')) {
+          this.queueIndexCalls.push(expression);
           const marker = expression.match(/\/\* queue-index:(\d+) \*\//);
           const index = marker ? Number(marker[1]) : -1;
           const queue = Array.isArray(this.state.queue) ? this.state.queue : [];
@@ -1802,5 +1823,77 @@ test('QQ Chrome 首次提示点击：未显式选项或非官方提示上下文�
     assert.equal(session.backupCalls, 0);
   } finally {
     await adapter.close();
+  }
+});
+
+test('QQ Chrome 队列：按当前账号刷新歌曲权限字段，不写死空 uin / false isvip，也不绕过非会员试听', async () => {
+  const freshPlayable = (mid, extra = {}) => ({
+    id: mid === WARPATH ? 101 : 102,
+    mid,
+    type: 0,
+    name: mid === WARPATH ? 'Warpath' : '上上签',
+    title: mid === WARPATH ? 'Warpath' : '上上签',
+    singer: [{ name: mid === WARPATH ? 'MIKS' : '幸儿ECHASL' }],
+    album: { id: 1, mid: 'ALBUM000000001', name: mid === WARPATH ? 'Warpath' : '上上签' },
+    interval: mid === WARPATH ? 150 : 246,
+    pay: { pay_play: mid === WARPATH ? 0 : 1, pay_month: 1 },
+    action: { switch: 403 },
+    file: { media_mid: mid, size_try: 0 },
+    vs: [],
+    ...extra
+  });
+  const staleWarpath = { mid: WARPATH, type: 0, name: 'Warpath', interval: 150, action: { play: 1 }, pay: { payplay: 0 }, disabled: false };
+  const staleVip = {
+    mid: NEXT_TRACK, type: 0, name: '上上签', title: '上上签',
+    singer: [{ name: '幸儿ECHASL' }], album: { name: '上上签' }, interval: 246,
+    action: { play: 0, play_lq: 0, try: 1 }, pay: { payplay: 1 },
+    file: { media_mid: NEXT_TRACK, size_try: 960887 }, disabled: false, tryPlay: true
+  };
+  const world = createFakeWorld({
+    tracks: {
+      [WARPATH]: { ...FAKE_TRACKS[WARPATH], hasMedia: true },
+      [NEXT_TRACK]: { ...FAKE_TRACKS[NEXT_TRACK], hasMedia: true }
+    },
+    pageState: { userActivated: true, hasMedia: true, queue: [WARPATH, NEXT_TRACK] },
+    trackInfoTracks: [freshPlayable(WARPATH), freshPlayable(NEXT_TRACK)],
+    storedQueue: { queue: [staleWarpath, staleVip], index: 0 }
+  });
+  const adapter = createQQWebAdapter(fastOptions({
+    enabled: true,
+    preserveDocument: true,
+    sessionFactory: world.factory
+  }));
+  try {
+    await adapter.start();
+    const session = world.sessions[0];
+
+    const selected = await adapter.select(NEXT_TRACK, { queue: [staleWarpath, staleVip] });
+    assert.equal(selected.ok, true, JSON.stringify(selected));
+    const sync = session.queueSyncs[session.queueSyncs.length - 1];
+    const syncedVip = sync.queue.find((song) => song && song.mid === NEXT_TRACK);
+    assert.ok(syncedVip);
+    assert.equal(syncedVip.action.play, 1, 'VIP 账号点歌应使用服务端返回的可播放权限');
+    assert.equal(Boolean(syncedVip.tryPlay), false, '不能沿用旧队列的 tryPlay');
+    const selectExpr = session.evaluateCalls.filter((c) => c.expression.includes('/* op:select-queue */')).pop().expression;
+    assert.equal(/"uin":""/.test(selectExpr), false, '不得写死空 uin');
+    assert.equal(/"isvip":false/.test(selectExpr), false, '不得写死 isvip:false');
+
+    const added = await adapter.queueAddNext(staleVip);
+    assert.equal(added.ok, true, JSON.stringify(added));
+    const addExpr = session.queueAddCalls[session.queueAddCalls.length - 1];
+    assert.ok(addExpr);
+    assert.match(addExpr, /"play_lq":1/);
+    assert.equal(/"tryPlay":true/.test(addExpr), false, '加入下一首也应使用当前账号权限');
+
+    const queuePlayed = await adapter.queuePlay(0);
+    assert.equal(queuePlayed.ok, true, JSON.stringify(queuePlayed));
+    assert.equal(queuePlayed.mid, WARPATH);
+    const queueIndexExpr = session.queueIndexCalls[session.queueIndexCalls.length - 1];
+    assert.ok(queueIndexExpr);
+    assert.match(queueIndexExpr, /"play_lq":1/, '旧队列点播应按当前账号刷新后写回');
+    assert.equal(/"tryPlay":true/.test(queueIndexExpr), false, '旧队列点播不能残留试听标记');
+  } finally {
+    await adapter.close();
+    cleanup(profileDirOf(world));
   }
 });

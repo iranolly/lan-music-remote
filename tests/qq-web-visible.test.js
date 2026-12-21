@@ -107,6 +107,8 @@ function fakeSession({ tracks = RAW_SONGS } = {}) {
       calls.push({ expression, options: evalOptions });
       if (!alive) throw Object.assign(new Error('连接已断开'), { code: 'browser-disconnected' });
       if (evalOptions.userGesture !== undefined) throw new Error('不得设置 userGesture');
+      if (expression.includes('/* op:track-info */')) return { ok: false, code: 'track-info-unavailable' };
+      if (expression.includes('/* op:stored-queue */')) return { ok: false, code: 'queue-unavailable' };
       if (expression.includes('/* op:select-queue */')) {
         this.storageSyncCalls++;
         const mids = [...expression.matchAll(/"([0-9A-Za-z]{14})"/g)]
@@ -505,6 +507,12 @@ function queueFixtureHtml() {
   var TRACKS = {
     '${WARPATH}': { title: 'Warpath', artist: 'MIKS', album: 'Warpath', dur: 150 },
     '${NEXT}': { title: '上上签', artist: '幸儿ECHASL', album: '上上签', dur: 246 }
+  };
+  window.fetch = function (url) {
+    if (String(url || '').indexOf('u.y.qq.com/cgi-bin/musicu.fcg') >= 0) {
+      return Promise.resolve({ ok: false, status: 503, json: function () { return Promise.resolve({}); } });
+    }
+    return Promise.reject(new Error('unexpected local fixture fetch'));
   };
   function render(mid) {
     var t = TRACKS[mid];

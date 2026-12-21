@@ -1088,6 +1088,8 @@ function createFakeVisibleSession(options = {}) {
       calls.push({ expression, options: evalOptions });
       if (!alive) throw Object.assign(new Error('连接已断开'), { code: 'browser-disconnected' });
       if (evalOptions.userGesture !== undefined) throw new Error('不得设置 userGesture');
+      if (expression.includes('/* op:track-info */')) return { ok: false, code: 'track-info-unavailable' };
+      if (expression.includes('/* op:stored-queue */')) return { ok: false, code: 'queue-unavailable' };
       if (expression.includes('/* op:select-queue */')) {
         this.storageSyncCalls++;
         const mids = [...expression.matchAll(/"([0-9A-Za-z]{14})"/g)]

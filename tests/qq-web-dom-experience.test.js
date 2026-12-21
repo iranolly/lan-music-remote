@@ -326,13 +326,51 @@ function playerHtml() {
     return Boolean(el && !el.hidden && el.getClientRects().length);
   };
   window.__docMarker = function () { return state.docMarker; };
+  window.__trackInfoRequests = [];
+  window.__vipScenario = { accountVip: false, vipMids: {} };
+  window.__setVipScenario = function (accountVip, mids) {
+    var map = {};
+    (mids || []).forEach(function (mid) { map[mid] = true; });
+    window.__vipScenario = { accountVip: Boolean(accountVip), vipMids: map };
+  };
   var origFetch = window.fetch;
   window.fetch = function (url, opts) {
     var s = String(url || '');
     if (s.indexOf('u.y.qq.com/cgi-bin/musicu.fcg') >= 0) {
       var parsed = new URL(s);
       var data = JSON.parse(decodeURIComponent(parsed.searchParams.get('data') || '{}'));
-      var id = String(data && data.req_1 && data.req_1.param && data.req_1.param.disstid || '');
+      var req1 = data && data.req_1 || {};
+      if (req1.module === 'music.trackInfo.UniformRuleCtrl' && req1.method === 'CgiGetTrackInfo') {
+        var tParam = req1.param || {};
+        var tMids = Array.isArray(tParam.mids) ? tParam.mids : [];
+        var tTypes = Array.isArray(tParam.types) ? tParam.types : [];
+        window.__trackInfoRequests.push({ mids: tMids.slice(), types: tTypes.slice() });
+        var vip = window.__vipScenario || { accountVip: false, vipMids: {} };
+        var tracksOut = tMids.map(function (mid, i) {
+          var meta = TRACKS[mid] || { title: mid, artist: '', album: '', dur: 0 };
+          var restricted = Boolean(vip.vipMids[mid]) && !vip.accountVip;
+          return {
+            id: 100 + i,
+            mid: mid,
+            type: Number(tTypes[i]) || 0,
+            name: meta.title,
+            title: meta.title,
+            singer: [{ name: meta.artist }],
+            album: { id: 1, mid: 'ALBUM000000001', name: meta.album },
+            interval: meta.dur,
+            pay: restricted ? { pay_play: 1, pay_month: 1 } : { pay_play: 0 },
+            action: { switch: restricted ? 16384 : 403 },
+            file: { media_mid: mid, size_try: restricted ? 960887 : 0, b_30s: 60964 },
+            vs: []
+          };
+        });
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: function () { return Promise.resolve({ code: 0, req_1: { code: 0, data: { tracks: tracksOut } } }); }
+        });
+      }
+      var id = String(req1 && req1.param && req1.param.disstid || '');
       var list = id === '9821809044' ? RAW : [];
       return Promise.resolve({
         ok: true,
@@ -689,6 +727,51 @@ test('QQ 网页适配器（本地模拟 DOM + 真实无头浏览器）：登录�
     assert.equal(previewPause.playing, false);
     assert.equal(previewPause.documentId, docId);
     assert.equal(adapter.diagnostics().documentChanges, 0);
+
+    // 切到 VIP 账号后，旧的非会员公开队列不得把 VIP 曲继续标成试听；
+    // 产品写入官网队列前按当前账号刷新权限字段，仍由官网服务端决定能否完整播放。
+    await session.evaluate(`window.__setVipScenario(true, ['${WARPATH}'])`);
+    const staleWarpath = {
+      mid: WARPATH, type: 0, name: 'Warpath', title: 'Warpath',
+      singer: [{ name: 'MIKS' }], album: { name: 'Warpath' }, interval: 150,
+      action: { play: 0, play_lq: 0, try: 1 }, pay: { payplay: 1 },
+      file: { media_mid: WARPATH, size_try: 960887 }, disabled: false, tryPlay: true
+    };
+    const staleNext = {
+      mid: NEXT, type: 0, name: '上上签', title: '上上签',
+      singer: [{ name: '幸儿ECHASL' }], album: { name: '上上签' }, interval: 246,
+      action: { play: 1, play_lq: 1 }, pay: { payplay: 0 },
+      file: { media_mid: NEXT, size_try: 0 }, disabled: false
+    };
+    const publicTrialQueue = [staleWarpath, staleNext];
+    const vipSelected = await adapter.select(WARPATH, { queue: publicTrialQueue });
+    assert.equal(vipSelected.ok, true, JSON.stringify(vipSelected));
+    assert.equal(vipSelected.mid, WARPATH);
+    const storedVipValue = await session.evaluate("(() => { var p = JSON.parse(localStorage.getItem('playSongData') || 'null'); return p && p.value; })()");
+    assert.ok(storedVipValue);
+    const storedWarpathVip = storedVipValue.songList.find((song) => song && song.mid === WARPATH);
+    assert.ok(storedWarpathVip);
+    assert.equal(storedWarpathVip.action.play, 1, 'VIP 账号应使用官网返回的可播放权限字段');
+    assert.equal(Boolean(storedWarpathVip.tryPlay), false, 'VIP 账号不应沿用旧队列的试听标记');
+    assert.equal(Object.prototype.hasOwnProperty.call(storedVipValue, 'uin'), false, '不得写死空 uin');
+    assert.equal(Object.prototype.hasOwnProperty.call(storedVipValue, 'isvip'), false, '不得写死 isvip:false');
+    assert.ok((await session.evaluate('window.__trackInfoRequests.length')) > 0, '应向官网曲目信息接口刷新当前账号权限');
+
+    // 队列点播也刷新页面里已有的旧队列，而不是只修 /api/play 新写入的队列。
+    await session.evaluate(`window.__setVipScenario(false, ['${WARPATH}'])`);
+    const nonVipSelected = await adapter.select(NEXT, { queue: publicTrialQueue });
+    assert.equal(nonVipSelected.ok, true, JSON.stringify(nonVipSelected));
+    const storedNonVipValue = await session.evaluate("(() => { var p = JSON.parse(localStorage.getItem('playSongData') || 'null'); return p && p.value; })()");
+    const storedWarpathNonVip = storedNonVipValue.songList.find((song) => song && song.mid === WARPATH);
+    assert.equal(storedWarpathNonVip.action.play, 0, '非 VIP 账号仍按官网返回的试听权限处理');
+    assert.equal(storedWarpathNonVip.tryPlay, true, '非 VIP 账号不得被本地伪造成可完整播放');
+    await session.evaluate(`window.__setVipScenario(true, ['${WARPATH}'])`);
+    const queueVip = await adapter.queuePlay(0);
+    assert.equal(queueVip.ok, true, JSON.stringify(queueVip));
+    assert.equal(queueVip.mid, WARPATH);
+    const storedAfterQueuePlay = await session.evaluate("(() => { var p = JSON.parse(localStorage.getItem('playSongData') || 'null'); return p && p.value; })()");
+    assert.equal(storedAfterQueuePlay.songList[0].action.play, 1, '队列点播应按当前 VIP 账号刷新旧队列权限');
+    assert.equal(Boolean(storedAfterQueuePlay.songList[0].tryPlay), false);
   } finally {
     if (adapter) await adapter.close();
     if (session && session.isAlive()) await session.close().catch(() => {});
