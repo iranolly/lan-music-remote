@@ -689,10 +689,8 @@ function pageQueueMutation(kind, input) {
   try { if (new URL(location.href).searchParams.has('mid')) return { ok: false, code: 'single-track-page' }; } catch {}
   const isAdd = kind === 'add-next';
   const song = isAdd && input && input.song && typeof input.song === 'object' ? input.song : null;
-  if (isAdd) {
-    const mid = String(song && (song.mid || song.songmid) || '').trim();
-    if (!/^[0-9A-Za-z]{14}$/.test(mid)) return { ok: false, code: 'invalid-mid' };
-  }
+  const targetMid = isAdd ? String(song && (song.mid || song.songmid) || '').trim() : '';
+  if (isAdd && !/^[0-9A-Za-z]{14}$/.test(targetMid)) return { ok: false, code: 'invalid-mid' };
   let parsed = null;
   try { parsed = JSON.parse(localStorage.getItem('playSongData') || 'null'); } catch { parsed = null; }
   const wrappedValue = parsed && typeof parsed === 'object' && parsed.value && typeof parsed.value === 'object' ? parsed.value : null;
@@ -705,12 +703,31 @@ function pageQueueMutation(kind, input) {
   let isPlay = false;
   let extra = {};
   if (isAdd) {
-    const effectiveIndex = storedIndex >= 0 ? storedIndex : 0;
-    const insertAt = original.length ? effectiveIndex + 1 : 0;
-    songList = original.slice();
-    songList.splice(insertAt, 0, song);
-    nextIndex = original.length ? effectiveIndex : 0;
-    extra = { index: insertAt };
+    const midOf = (item) => String(item && (item.mid || item.songmid) || '').trim();
+    const currentItem = storedIndex >= 0 ? original[storedIndex] : null;
+    if (currentItem && midOf(currentItem) === targetMid) {
+      return { ok: true, method: 'noop', already: true, index: storedIndex, currentIndex: storedIndex, queueLength: original.length };
+    }
+    const existingIndex = original.findIndex((item) => midOf(item) === targetMid);
+    if (existingIndex >= 0) {
+      // 与网易云一致：已在队列中的歌只移到当前曲目之后，不重复插入，也不改变当前播放曲目。
+      songList = original.slice();
+      const existing = songList.splice(existingIndex, 1)[0];
+      const currentAfter = currentItem ? songList.indexOf(currentItem) : -1;
+      const insertAt = currentAfter >= 0 ? currentAfter + 1 : 0;
+      songList.splice(insertAt, 0, existing);
+      nextIndex = currentItem ? songList.indexOf(currentItem) : 0;
+      if (nextIndex < 0) nextIndex = 0;
+      isPlay = Boolean(currentItem) && nextIndex !== storedIndex;
+      extra = { index: insertAt, currentIndex: nextIndex, already: false };
+    } else {
+      const effectiveIndex = storedIndex >= 0 ? storedIndex : 0;
+      const insertAt = original.length ? effectiveIndex + 1 : 0;
+      songList = original.slice();
+      songList.splice(insertAt, 0, song);
+      nextIndex = original.length ? effectiveIndex : 0;
+      extra = { index: insertAt, currentIndex: nextIndex, already: false };
+    }
   } else {
     const from = Number(input && input.from);
     const to = Number(input && input.to);
@@ -1970,12 +1987,11 @@ function createQQWebAdapter(options = {}) {
       firstPlayActionable = true;
     }
     if (beforeSnap.mid === mid) {
-      const media = Array.isArray(beforeSnap.media) ? beforeSnap.media : [];
-      const playingNow = media.length === 1 && !media[0].paused && !media[0].ended;
       // 当前曲目已经是目标且官网首次播放提示仍在时，直接由提示按钮激活当前目标；
       // 此时再改写官网队列会触发官网页面抢先自动播放，既绕过提示点击也可能造成点击前出声。
+      // 其余场景（包括当前曲正在播放或浏览器已经激活）点歌单都必须整队替换为新歌单。
       const sameTargetPrompt = firstPlayActionable === true;
-      const needQueueSync = !sameTargetPrompt && Boolean(queue && queue.length) && !playingNow && beforeSnap.userActivated !== true;
+      const needQueueSync = !sameTargetPrompt && Boolean(queue && queue.length);
       if (!needQueueSync) {
         lastMid = mid;
         lastUrl = basePlayerUrl();
@@ -2799,7 +2815,9 @@ function createQQWebAdapter(options = {}) {
               if (isTransportError(error) || error.code === 'page-closed') throw error;
             }
           }
-          if (originalQueue && originalQueue.length && originalQueue[0] && originalQueue[0].mid !== expectedMid) {
+          // 首播提示激活前可能为避免点击前自动播放而没有预写队列；激活成功后必须把点歌单的完整队列写回，
+          // 即使目标曲本来就在歌单首位也要替换当前旧队列。
+          if (originalQueue && originalQueue.length) {
             let restoreResponse = null;
             try {
               restoreResponse = await session.evaluate(selectQueueExpression(origin, originalQueue, expectedMid), {
@@ -3614,6 +3632,7 @@ function createQQWebAdapter(options = {}) {
       const code = (response && response.code) || 'queue-write-failed';
       return { ...state, ok: false, action, code, error: queueIndexErrorMessage(code) };
     }
+    const hasResponseCurrentIndex = Boolean(response && Object.prototype.hasOwnProperty.call(response, 'currentIndex') && Number.isInteger(Number(response.currentIndex)));
     return {
       ...state,
       ok: true,
@@ -3621,6 +3640,8 @@ function createQQWebAdapter(options = {}) {
       source: 'qq-web',
       code: null,
       error: null,
+      already: Boolean(response && response.already === true),
+      ...(hasResponseCurrentIndex ? { currentIndex: Number(response.currentIndex) } : {}),
       queueIndex: Number.isInteger(Number(response.index)) ? Number(response.index) : state.currentIndex,
       queueLength: Number.isFinite(Number(response.queueLength)) ? Number(response.queueLength) : state.count
     };

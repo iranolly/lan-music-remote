@@ -460,6 +460,18 @@ test('服务端队列接口：QQ 添加下一首与调序走独立队列动作�
     assert.equal(adapter.calls.some(c => c.method === 'queueAddNext' && c.mid === QQ_TRACKS[1].mid), true);
     assert.equal(upstream.calls.some(u => u.includes('get_song_detail_yqq')), true, '应通过官方公开详情确认要添加的歌曲');
     assert.equal(platform.isNePlaying(), true, '添加到下一首不应暂停另一音源');
+    const afterAdd = await api('/api/queue?platform=qq');
+    assert.equal(afterAdd.json.list.length, 2, '添加已在队列且已在下一首的歌曲不重复');
+    assert.deepEqual(afterAdd.json.list.map(x => x.mid), [QQ_TRACKS[0].mid, QQ_TRACKS[1].mid]);
+    assert.equal(afterAdd.json.currentIndex, 0);
+
+    const currentAdd = await api('/api/queue', { method: 'POST', body: { platform: 'qq', action: 'add-next', id: QQ_TRACKS[0].mid } });
+    assert.equal(currentAdd.status, 200, currentAdd.text);
+    assert.equal(currentAdd.json.ok, true);
+    assert.equal(currentAdd.json.already, true, '当前曲就是目标时应返回已在位置，不重复插入');
+    const afterCurrentAdd = await api('/api/queue?platform=qq');
+    assert.equal(afterCurrentAdd.json.list.length, 2);
+    assert.equal(afterCurrentAdd.json.currentIndex, 0);
 
     const move = await api('/api/queue', { method: 'POST', body: { platform: 'qq', action: 'move', from: 0, to: 1 } });
     assert.equal(move.status, 200, move.text);

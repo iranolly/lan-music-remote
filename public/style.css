@@ -468,6 +468,27 @@ body.is-reordering { user-select: none; -webkit-user-select: none; }
   .lyrics-panel[data-state="error"],
   .lyrics-panel[data-state="empty"] { min-height: 76px; padding: 8px 6px 10px; }
 }
+/* 横屏矮窗（如 568×320）同时展开歌词和音量：固定底栏不能顶到顶部栏。 */
+@media (max-width: 899px) and (max-height: 480px) {
+  .dock.lyrics-open.volume-open {
+    --lyrics-height: 44px;
+    height: min(calc(var(--dock-h) - 4px + var(--lyrics-height) + 48px), calc(100dvh - var(--dock-gap) - env(safe-area-inset-bottom) - 72px));
+    padding-top: 4px; padding-bottom: 8px;
+  }
+  .dock.lyrics-open.volume-open .dock-main { height: 34px; flex: 0 0 34px; }
+  .dock.lyrics-open.volume-open .dock-info { height: 34px; gap: 0; justify-content: center; }
+  .dock.lyrics-open.volume-open .dock-info .song {
+    font-size: 14px; line-height: 17px; height: 17px; -webkit-line-clamp: 1;
+  }
+  .dock.lyrics-open.volume-open .dock-sub { height: 15px; }
+  .dock.lyrics-open.volume-open .dock-sub .artist { font-size: 11px; line-height: 15px; height: 15px; }
+  .dock.lyrics-open.volume-open .lyrics-panel { margin-top: 0; }
+  .dock.lyrics-open.volume-open .lyrics-scroll { height: var(--lyrics-height); }
+  .dock.lyrics-open.volume-open .lyrics-panel[data-state="loading"],
+  .dock.lyrics-open.volume-open .lyrics-panel[data-state="error"],
+  .dock.lyrics-open.volume-open .lyrics-panel[data-state="empty"] { min-height: 0; padding: 2px 6px; }
+  .dock.lyrics-open.volume-open .dock-controls { height: 140px; flex-basis: 140px; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
 }

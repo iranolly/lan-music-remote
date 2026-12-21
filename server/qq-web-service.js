@@ -193,6 +193,7 @@ function createQQWebService(options = {}) {
     : createQQWebAdapter({
         ...(options.adapterOptions || {}),
         enabled: true,
+        extraControls: options.extraControls === true,
         profileDir,
         env,
         muteAudio,

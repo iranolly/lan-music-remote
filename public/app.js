@@ -672,7 +672,7 @@ function renderVolume(source, d) {
   }
   if (!info.available) {
     volumeActual = null;
-    setVolumePanelOpen(false);
+    setVolumePanelOpen(false, { restoreFocus: false });
     btn.disabled = true;
     if (btn.getAttribute('aria-label') !== '音量不可用') btn.setAttribute('aria-label', '音量不可用');
     if (btn.title !== '当前播放器音量不可调') btn.title = '当前播放器音量不可调';
@@ -695,9 +695,10 @@ function restoreActualVolume() {
   if (volumeActual !== null) setVolumeDisplay(volumeActual, { updateInput: true });
 }
 
-function setVolumePanelOpen(open) {
+function setVolumePanelOpen(open, options = {}) {
   if (open && !volumeAvailable) return;
   if (volumePanelOpen === open) return;
+  const activeBefore = document.activeElement;
   volumePanelOpen = open;
   const dock = $('playerDock');
   if (dock) dock.classList.toggle('volume-open', open);
@@ -710,6 +711,10 @@ function setVolumePanelOpen(open) {
   }
   if (open) {
     if (!volumeAdjusting && !volumeCommitBusy && volumeActual !== null) setVolumeDisplay(volumeActual, { updateInput: true });
+    const range = $('volumeRange');
+    if (range && !range.disabled) {
+      try { range.focus({ preventScroll: true }); } catch (_) { try { range.focus(); } catch (_) {} }
+    }
     return;
   }
   volumeTouchActive = false;
@@ -717,6 +722,13 @@ function setVolumePanelOpen(open) {
   if (volumeAdjusting) {
     volumeAdjusting = false;
     restoreActualVolume();
+  }
+  if (options.restoreFocus !== false && btn && !btn.disabled) {
+    const focusInside = Boolean(activeBefore && (activeBefore === btn || (panel && panel.contains(activeBefore))));
+    const focusLoose = !activeBefore || activeBefore === document.body || activeBefore === document.documentElement;
+    if (focusInside || focusLoose) {
+      try { btn.focus({ preventScroll: true }); } catch (_) { try { btn.focus(); } catch (_) {} }
+    }
   }
 }
 

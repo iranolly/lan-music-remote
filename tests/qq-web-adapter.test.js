@@ -6,12 +6,14 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 
 const {
   createQQWebAdapter,
   normalizeBaseUrl,
   isValidMid,
-  QQWebError
+  QQWebError,
+  pageQueueMutation
 } = require('../server/platform/qq-web');
 const {
   buildBrowserArgs,
@@ -230,6 +232,7 @@ function createFakeWorld(overrides = {}) {
         }
         if (expression.includes('/* op:queue-add-next */')) {
           this.queueAddCalls.push(expression);
+          if (this.queueAddResult) return this.queueAddResult;
           return { ok: true, method: 'site-storage-sync', index: 1, queueLength: 2 };
         }
         if (expression.includes('/* op:extra */')) {
@@ -1694,10 +1697,11 @@ test('QQ Chrome 首次提示点击：先关闭官网试听告知弹窗，再用�
   }
 });
 
-test('QQ Chrome 首次提示点击：当前曲目已是目标时不改写队列，直接点击官方提示一次并保持原队列', async () => {
+test('QQ Chrome 首次提示点击：当前曲目已是目标时点击前不改写队列，确认播放后写回整张歌单队列', async () => {
+  // 新点开的歌单以当前曲为目标且排在首位；旧官网队列顺序不同。
   const queue = [
-    { mid: NEXT_TRACK, name: '上上签', singer: [{ name: '幸儿ECHASL' }], interval: 246 },
-    { mid: WARPATH, name: 'Warpath', singer: [{ name: 'MIKS' }], interval: 150 }
+    { mid: WARPATH, name: 'Warpath', singer: [{ name: 'MIKS' }], interval: 150 },
+    { mid: NEXT_TRACK, name: '上上签', singer: [{ name: '幸儿ECHASL' }], interval: 246 }
   ];
   const world = createFakeWorld({
     tracks: {
@@ -1731,7 +1735,7 @@ test('QQ Chrome 首次提示点击：当前曲目已是目标时不改写队列�
     assert.equal(selected.code, 'needs-user-gesture');
     assert.equal(selected.mid, WARPATH);
     assert.equal(session.backupCalls, 1);
-    assert.equal(session.queueSyncs.length, 0, '当前曲已是目标时不改写官网队列，避免触发点击前自动播放');
+    assert.equal(session.queueSyncs.length, 0, '首播提示下当前曲已是目标时点击前不改写官网队列，避免触发点击前自动播放');
     const played = await adapter.act('play', { officialPromptClick: true, expectedMid: WARPATH, originalQueue: queue });
     assert.equal(played.ok, true, JSON.stringify(played));
     assert.equal(played.playing, true);
@@ -1740,9 +1744,10 @@ test('QQ Chrome 首次提示点击：当前曲目已是目标时不改写队列�
     assert.equal(played.officialPromptClick, true);
     assert.equal(played.queueRestored, true);
     assert.equal(session.activationCalls.length, 1, '只点击官方开始播放按钮一次');
-    assert.equal(session.queueSyncs.length, 1, '播放确认后恢复原歌单顺序');
-    assert.deepEqual(session.queueSyncs[0].queue.map((x) => x.mid), [NEXT_TRACK, WARPATH]);
+    assert.equal(session.queueSyncs.length, 1, '播放确认后写回点开的整张歌单队列');
+    assert.deepEqual(session.queueSyncs[0].queue.map((x) => x.mid), [WARPATH, NEXT_TRACK]);
     assert.equal(session.queueSyncs[0].target, WARPATH);
+    assert.deepEqual(session.state.queue, [WARPATH, NEXT_TRACK], '即使目标曲在歌单首位，也要替换旧队列');
     assert.equal(adapter.diagnostics().targetId, 'target-1');
   } finally {
     await adapter.close();
@@ -1939,6 +1944,14 @@ test('QQ Chrome 队列：按当前账号刷新歌曲权限字段，不写死空 
 
     const added = await adapter.queueAddNext(staleVip);
     assert.equal(added.ok, true, JSON.stringify(added));
+    assert.equal(added.already, false);
+    session.queueAddResult = { ok: true, method: 'noop', already: true, index: 0, queueLength: 2 };
+    const alreadyAdded = await adapter.queueAddNext(staleVip);
+    assert.equal(alreadyAdded.ok, true, JSON.stringify(alreadyAdded));
+    assert.equal(alreadyAdded.already, true, '官网判定当前曲已在目标位置时应透传 already');
+    assert.equal(alreadyAdded.queueIndex, 0);
+    assert.equal(alreadyAdded.queueLength, 2);
+    session.queueAddResult = null;
     const addExpr = session.queueAddCalls[session.queueAddCalls.length - 1];
     assert.ok(addExpr);
     assert.match(addExpr, /"play_lq":1/);
@@ -1954,5 +1967,113 @@ test('QQ Chrome 队列：按当前账号刷新歌曲权限字段，不写死空 
   } finally {
     await adapter.close();
     cleanup(profileDirOf(world));
+  }
+});
+
+test('QQ 适配器回归：添加到下一首对已在队列歌曲去重并移到当前下一首，当前曲不重复', () => {
+  const A = 'AAAAAAAAAAAAAA';
+  const B = 'BBBBBBBBBBBBBB';
+  const C = 'CCCCCCCCCCCCCC';
+  let stored = JSON.stringify({
+    value: { songList: [{ mid: A, name: 'A' }, { mid: B, name: 'B' }, { mid: C, name: 'C' }], index: 1 },
+    expire: 0
+  });
+  const writes = [];
+  const localStorage = { getItem: (key) => key === 'playSongData' ? stored : null };
+  const document = {
+    getElementById: () => null,
+    createElement: () => ({
+      style: {}, setAttribute() {}, id: '', tabIndex: 0,
+      contentWindow: {
+        localStorage: {
+          setItem(key, value) { writes.push({ key, value }); stored = value; }
+        }
+      }
+    }),
+    body: { appendChild() {} },
+    documentElement: {}
+  };
+  const context = { localStorage, document, Date, URL, location: { href: 'https://y.qq.com/n/ryqq_v2/player' } };
+  const run = (kind, input) => vm.runInNewContext(`(${pageQueueMutation.toString()})(${JSON.stringify(kind)}, ${JSON.stringify(input)})`, context);
+  const lastPayload = () => JSON.parse(writes.at(-1).value).value;
+
+  // 当前曲就是目标：不写队列、不重复插入当前曲。
+  let result = run('add-next', { song: { mid: B, name: 'B' } });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.already, true);
+  assert.equal(result.queueLength, 3);
+  assert.equal(writes.length, 0, '当前曲已在目标位置时不应写存储');
+  assert.deepEqual(JSON.parse(stored).value.songList.map((s) => s.mid), [A, B, C]);
+  assert.equal(JSON.parse(stored).value.index, 1);
+
+  // 目标在当前曲之前：去重并移到当前曲之后，当前索引随 B 前移同步为 0。
+  result = run('add-next', { song: { mid: A, name: 'A' } });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.already, false);
+  let payload = lastPayload();
+  assert.deepEqual(payload.songList.map((s) => s.mid), [B, A, C]);
+  assert.equal(payload.songList.length, 3, '已在队列中的歌曲不应重复插入');
+  assert.equal(payload.index, 0, '当前曲 B 的索引应同步');
+  assert.equal(payload.isPlay, true, '当前曲索引变化时需让官网同步 currentIndex');
+
+  // 目标已在当前下一首位置：仍然只保留一首，顺序不变，且不误触发播放。
+  const writesBeforeNext = writes.length;
+  result = run('add-next', { song: { mid: A, name: 'A' } });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.already, false);
+  assert.ok(writes.length > writesBeforeNext);
+  payload = lastPayload();
+  assert.deepEqual(payload.songList.map((s) => s.mid), [B, A, C]);
+  assert.equal(payload.index, 0);
+  assert.equal(payload.isPlay, false, '当前索引不变时无需重新同步播放状态');
+
+  // 目标在当前曲之后：去重并插到当前曲之后。
+  result = run('add-next', { song: { mid: C, name: 'C' } });
+  payload = lastPayload();
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(payload.songList.map((s) => s.mid), [B, C, A]);
+  assert.equal(payload.songList.length, 3);
+  assert.equal(payload.index, 0);
+  assert.equal(result.queueLength, 3);
+});
+
+test('QQ 适配器：当前曲为目标且已激活/播放中点歌单仍整队替换并从该曲播放', async () => {
+  const queue = [
+    { mid: NEXT_TRACK, name: '上上签', singer: [{ name: '幸儿ECHASL' }], interval: 246 },
+    { mid: WARPATH, name: 'Warpath', singer: [{ name: 'MIKS' }], interval: 150 }
+  ];
+  const cases = [
+    { label: '播放中', pageState: { userActivated: true, playing: true, hasMedia: true, queue: [WARPATH, NEXT_TRACK], queueFirstMid: WARPATH, queueCurrentMid: WARPATH, queueCount: 2 } },
+    { label: '已激活暂停', pageState: { userActivated: true, playing: false, hasMedia: true, queue: [WARPATH, NEXT_TRACK], queueFirstMid: WARPATH, queueCurrentMid: WARPATH, queueCount: 2 } }
+  ];
+  for (const item of cases) {
+    const world = createFakeWorld({ pageState: item.pageState });
+    const opts = fastOptions({
+      enabled: true,
+      preserveDocument: true,
+      sessionFactory: world.factory
+    });
+    const adapter = createQQWebAdapter(opts);
+    try {
+      await adapter.start();
+      const session = world.sessions[0];
+      assert.equal(session.state.mid, WARPATH);
+      const selected = await adapter.select(WARPATH, { queue });
+      assert.equal(selected.ok, true, `${item.label}: ${JSON.stringify(selected)}`);
+      assert.equal(selected.selected, true);
+      assert.equal(selected.mid, WARPATH);
+      assert.equal(session.queueSyncs.length, 1, `${item.label}: 当前曲为目标也要替换整张歌单队列`);
+      assert.deepEqual(session.queueSyncs[0].queue.map((s) => s.mid), [NEXT_TRACK, WARPATH]);
+      assert.equal(session.queueSyncs[0].target, WARPATH);
+      assert.deepEqual(session.state.queue, [NEXT_TRACK, WARPATH], `${item.label}: 官网队列应更新为整张歌单`);
+      const played = await adapter.act('play');
+      assert.equal(played.ok, true, `${item.label}: ${JSON.stringify(played)}`);
+      assert.equal(played.playing, true, `${item.label}: 应从目标曲继续/开始播放`);
+      assert.equal(played.mid, WARPATH);
+      assert.equal(played.verified, true);
+    } finally {
+      await adapter.close();
+      cleanup(opts.profileDir);
+    }
   }
 });

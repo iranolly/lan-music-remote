@@ -10,6 +10,7 @@ const path = require('node:path');
 const http = require('node:http');
 
 const { createNeteaseWeb } = require('../server/platform/netease-web');
+const { createQQWebService } = require('../server/qq-web-service');
 const { createServer } = require('../server/index');
 const { createFixture, PAIR_CODE } = require('./mobile-remote-ux-fixture');
 const { launchEdgeCdp, findEdgeBinary } = require('./edge-cdp-helper');
@@ -184,6 +185,92 @@ test('播放坞音量：与模式键对称，点击/触屏调真实音量并读�
     assert.equal(await browser.evalJs("document.getElementById('volumePanel').hidden"), true);
     assert.equal(fixture.calls.filter(c => c.path === '/api/volume').length, volumeCallsBefore);
 
+    assert.deepEqual(browser.consoleErrors, []);
+    assert.deepEqual(browser.pageErrors, []);
+  } finally {
+    if (browser) await browser.close();
+    await fixture.close();
+  }
+});
+
+test('音量面板键盘焦点与 568×320 矮横屏歌词+音量布局', async (t) => {
+  if (!findEdgeBinary()) { t.skip('Edge/Chrome not found on this host'); return; }
+  const fixture = await createFixture().start();
+  fixture.setCaps(() => ({
+    ok: true, chrome: true, os: 'win32',
+    ne: {
+      webPlayer: false, loggedIn: true, transport: true, status: true, timeline: true,
+      seek: true, mode: true, queue: true, volume: true, favorite: true,
+      accountPlaylists: true, playlistPlay: true, playlistOpen: true
+    },
+    qq: {
+      webPlayer: true, transport: false, status: true, timeline: true, seek: true, queue: true,
+      mode: true, trackPlay: true, playlistPlay: true, playlistOpen: true, accountPlaylists: true,
+      volume: true, favorite: true, loggedIn: null
+    },
+    reopen: { supported: false, sources: [] }
+  }));
+  let browser = null;
+  const pressKey = async (key, code, keyCode) => {
+    const params = { key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
+    if (key === 'Enter') params.text = '\r';
+    await browser.send('Input.dispatchKeyEvent', { type: 'keyDown', ...params });
+    await browser.send('Input.dispatchKeyEvent', { type: 'keyUp', ...params });
+  };
+  try {
+    browser = await launchEdgeCdp(fixture.url, { touch: true });
+    await pair(browser);
+    await browser.waitFor("document.getElementById('volume').disabled === false && !document.getElementById('lyricsHandle').hidden");
+
+    // 键盘 Enter 打开面板后立即聚焦滑条，方向键直接生效。
+    await browser.evalJs("document.getElementById('volume').focus()");
+    await pressKey('Enter', 'Enter', 13);
+    await browser.waitFor("!document.getElementById('volumePanel').hidden && document.activeElement && document.activeElement.id === 'volumeRange'");
+    const beforeRange = await browser.evalJs("Number(document.getElementById('volumeRange').value)");
+    await pressKey('ArrowRight', 'ArrowRight', 39);
+    await waitUntil(() => Math.abs(fixture.model.ne.volume - (beforeRange + 1) / 100) < 0.001, 4000, '方向键调节音量');
+    await browser.waitFor(`document.activeElement.id === 'volumeRange' && Number(document.getElementById('volumeRange').value) === ${beforeRange + 1}`);
+
+    // Escape 关闭后把焦点还给音量按钮。
+    await pressKey('Escape', 'Escape', 27);
+    await browser.waitFor("document.getElementById('volumePanel').hidden && document.activeElement && document.activeElement.id === 'volume'");
+
+    // 568×320 矮横屏：同时展开歌词和音量，dock 不得盖住顶部栏或纵向溢出。
+    await browser.setViewport(568, 320, true);
+    await sleep(120);
+    await browser.evalJs("document.getElementById('lyricsHandle').click()");
+    await browser.waitFor("document.getElementById('playerDock').classList.contains('lyrics-open') && !document.getElementById('lyricsPanel').hidden");
+    await browser.evalJs("document.getElementById('volume').click()");
+    await browser.waitFor("document.getElementById('playerDock').classList.contains('volume-open') && !document.getElementById('volumePanel').hidden && !document.getElementById('playerDock').classList.contains('snapping') && document.getElementById('playerDock').style.height === ''");
+    await sleep(80);
+    const layout = await browser.evalJs(`(() => {
+      const rect = (el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height }; };
+      const top = document.querySelector('.top');
+      const dock = document.getElementById('playerDock');
+      const controls = document.getElementById('dockControls');
+      const toggle = document.getElementById('toggle');
+      const mode = document.getElementById('mode');
+      const volume = document.getElementById('volume');
+      const range = document.getElementById('volumeRange');
+      const lyrics = document.getElementById('lyricsPanel');
+      return {
+        top: rect(top), dock: rect(dock), controls: rect(controls), toggle: rect(toggle),
+        mode: rect(mode), volume: rect(volume), range: rect(range), lyrics: rect(lyrics),
+        innerHeight, innerWidth,
+        overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        overflowY: document.documentElement.scrollHeight > document.documentElement.clientHeight + 1
+      };
+    })()`);
+    assert.ok(layout.dock.top >= layout.top.bottom, `dock 不应盖住顶部栏：dock.top=${layout.dock.top}, top.bottom=${layout.top.bottom}`);
+    assert.ok(layout.dock.top >= 0 && layout.dock.bottom <= layout.innerHeight, 'dock 应完整位于视口内');
+    assert.ok(layout.dock.bottom <= layout.innerHeight, 'dock 不应纵向溢出视口');
+    assert.ok(layout.toggle.bottom <= layout.dock.bottom && layout.toggle.top >= layout.dock.top, '播放键应留在 dock 内');
+    assert.ok(layout.volume.top >= layout.dock.top && layout.volume.bottom <= layout.dock.bottom, '音量键应完整可见');
+    assert.ok(layout.mode.top >= layout.dock.top && layout.mode.bottom <= layout.dock.bottom, '模式键应完整可见');
+    assert.ok(layout.range.top >= layout.dock.top && layout.range.bottom <= layout.toggle.top, '音量滑条应在播放键上方且完整位于 dock 内');
+    assert.ok(layout.controls.bottom <= layout.dock.bottom, '播控区不应溢出 dock');
+    assert.ok(layout.lyrics.top >= layout.dock.top && layout.lyrics.bottom <= layout.controls.top, '歌词区不应挤压播控');
+    assert.equal(layout.overflowX, false, '矮横屏不应横向溢出');
     assert.deepEqual(browser.consoleErrors, []);
     assert.deepEqual(browser.pageErrors, []);
   } finally {
@@ -412,6 +499,24 @@ test('网易云 setVolume：校准并读回实际音量，非法值或无法读�
   assert.equal(blocked.code, 'volume-not-verified');
   assert.equal(blocked.status, 409);
   assert.equal(blocked.volume, 0.3);
+});
+
+test('QQ 服务 headless 路径透传 extraControls，能力声明与音量动作一致', async () => {
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmr-qq-extra-controls-'));
+  const service = createQQWebService({
+    enabled: true, mode: 'headless', extraControls: true, profileDir, env: {}, platform: process.platform
+  });
+  try {
+    assert.ok(service);
+    const caps = await service.caps();
+    assert.equal(caps.capabilities.volume, true);
+    const result = await service.act('volume', { value: 0.5 });
+    assert.notEqual(result.code, 'unsupported', '启用 extraControls 的 headless 适配器应接受音量动作而不是报 unsupported');
+    assert.equal(result.code, 'not-started');
+  } finally {
+    await service.close();
+    try { fs.rmSync(profileDir, { recursive: true, force: true }); } catch {}
+  }
 });
 
 test('服务端 /api/volume：QQ 与网易云分别设置并读回，失败/非法值不假成功', async () => {

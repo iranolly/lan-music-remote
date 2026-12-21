@@ -511,9 +511,21 @@ function createFakeQQWebAdapter(options = {}) {
         if (!loggedIn) return { ...state(), ok: false, action: 'queue-add-next', code: 'login-required', error: '请先在电脑专用 QQ 音乐窗口登录' };
         if (!byMid.has(mid)) return { ...state(), ok: false, action: 'queue-add-next', code: 'invalid-mid', error: '歌曲编号不正确' };
         const currentIndex = queueMids.indexOf(current);
-        const insertAt = queueMids.length ? (currentIndex >= 0 ? currentIndex + 1 : 0) : 0;
-        queueMids.splice(insertAt, 0, mid);
-        return state({ ok: true, action: 'queue-add-next', queueIndex: insertAt, queueLength: queueMids.length, code: null, error: null });
+        const existingIndex = queueMids.indexOf(mid);
+        if (existingIndex >= 0 && existingIndex === currentIndex) {
+          return state({ ok: true, action: 'queue-add-next', already: true, queueIndex: existingIndex, queueLength: queueMids.length, code: null, error: null });
+        }
+        let insertAt;
+        if (existingIndex >= 0) {
+          queueMids.splice(existingIndex, 1);
+          const currentAfter = current ? queueMids.indexOf(current) : -1;
+          insertAt = currentAfter >= 0 ? currentAfter + 1 : 0;
+          queueMids.splice(insertAt, 0, mid);
+        } else {
+          insertAt = queueMids.length ? (currentIndex >= 0 ? currentIndex + 1 : 0) : 0;
+          queueMids.splice(insertAt, 0, mid);
+        }
+        return state({ ok: true, action: 'queue-add-next', already: false, queueIndex: insertAt, queueLength: queueMids.length, code: null, error: null });
       });
     },
     queueMove(from, to) {
