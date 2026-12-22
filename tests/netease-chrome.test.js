@@ -228,7 +228,11 @@ function makeSession(options = {}) {
     preview: false
   };
   let dead = false;
-  const calls = { playItem: 0, gestures: 0, clicks: 0, pause: 0 };
+  const queueTracks = options.queue || [
+    { id: '125', name: '目标曲', artist: '歌手', duration: 200 },
+    { id: '126', name: '下一首', artist: '歌手', duration: 180 }
+  ];
+  const calls = { playItem: 0, gestures: 0, clicks: 0, pause: 0, queuePlay: 0, switchAct: 0 };
   const session = {
     isAlive: () => !dead && !options.aliveFalse,
     info: () => ({ autoplayBlocks: state.blocked ? 1 : 0 }),
@@ -277,6 +281,43 @@ function makeSession(options = {}) {
           state.playing = false;
           state.blocked = false;
           return true;
+        }
+        if (String(expression).includes('"next"') || String(expression).includes('"prev"')) {
+          calls.switchAct++;
+          state.id = options.nextTrack || '126';
+          state.position = 0;
+          state.progress = false;
+          if (state.activated || options.alwaysPlay) {
+            state.playing = true;
+            state.blocked = false;
+            state.position = 1;
+            state.progress = true;
+          } else {
+            // 未激活的新文档里只换曲不动：不产生播放尝试，也不解除阻塞。
+            state.playing = false;
+            state.blocked = false;
+          }
+        }
+        return true;
+      }
+      if (operation === 'queue') {
+        return { total: queueTracks.length, currentIndex: Math.max(0, queueTracks.findIndex(t => t.id === state.id)), list: queueTracks };
+      }
+      if (operation === 'queue-play') {
+        const targetId = expression.match(/\)\("queue-play", "([^"]+)"\)/)?.[1] || '125';
+        calls.queuePlay++;
+        state.attempts++;
+        state.id = targetId;
+        state.position = 0;
+        state.progress = false;
+        if (state.activated || options.alwaysPlay) {
+          state.playing = true;
+          state.blocked = false;
+          state.position = 1;
+          state.progress = true;
+        } else {
+          state.playing = false;
+          state.blocked = true;
         }
         return true;
       }
@@ -482,6 +523,74 @@ test('网易云首播边界：旧曲未切换、错曲、点击超时/断开/登
   assert.equal(result.clickCount, 1);
   assert.equal(t.calls.gestures, 1);
   assert.equal(t.calls.clicks, 1);
+});
+
+test('网易云首播：手机点播放队列里的歌被拦截后，只对目标曲的官方播放按钮受控点击一次', async () => {
+  const opts = { allowFirstPlayClick: true, pollMs: 1, verifyMs: 220 };
+  // 队列点播在未激活文档里被拦截：走目标曲详情页的官方“播放”按钮受控激活。
+  let t = makeSession({ initialId: 'old' });
+  let result = await createNeteaseWeb(() => t.session, opts).queuePlay(0);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.playing, true);
+  assert.equal(result.verified, true);
+  assert.equal(result.id, '125');
+  assert.equal(result.title, '目标曲');
+  assert.equal(result.officialPlayClick, true);
+  assert.equal(result.clickCount, 1);
+  assert.equal(t.calls.queuePlay, 1);
+  assert.equal(t.calls.gestures, 1);
+  assert.equal(t.calls.clicks, 1);
+
+  // 关闭受控点击时如实失败，不点击也不假成功。
+  t = makeSession({ initialId: 'old' });
+  result = await createNeteaseWeb(() => t.session, { pollMs: 1, verifyMs: 120 }).queuePlay(0);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'needs-user-gesture');
+  assert.match(result.error, /点一次播放/);
+  assert.equal(t.calls.gestures, 0);
+  assert.equal(t.calls.clicks, 0);
+
+  // 已激活文档里队列点播正常起播：不额外点击。
+  t = makeSession({ initialId: 'old', activated: true });
+  result = await createNeteaseWeb(() => t.session, opts).queuePlay(0);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.verified, true);
+  assert.equal(t.calls.gestures, 0);
+  assert.equal(t.calls.clicks, 0);
+});
+
+test('网易云首播：未激活窗口点上一首/下一首时，实际切到的目标曲自动受控激活', async () => {
+  const opts = { allowFirstPlayClick: true, pollMs: 1, verifyMs: 220 };
+  for (const action of ['next', 'prev']) {
+    const t = makeSession({ initialId: 'old' });
+    const result = await createNeteaseWeb(() => t.session, opts).act(action);
+    assert.equal(result.ok, true, action + ' ' + JSON.stringify(result));
+    assert.equal(result.playing, true, action);
+    assert.equal(result.verified, true, action);
+    assert.equal(result.id, '126', action);
+    assert.equal(result.officialPlayClick, true, action);
+    assert.equal(result.clickCount, 1, action);
+    assert.equal(t.calls.switchAct, 1, action);
+    assert.equal(t.calls.gestures, 1, action);
+    assert.equal(t.calls.clicks, 1, action);
+  }
+
+  // 已激活且切歌正常：不额外点击。
+  let t = makeSession({ initialId: 'old', activated: true });
+  let result = await createNeteaseWeb(() => t.session, opts).act('next');
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.verified, true);
+  assert.equal(result.id, '126');
+  assert.equal(t.calls.gestures, 0);
+  assert.equal(t.calls.clicks, 0);
+
+  // 关闭受控点击时如实失败，不点击。
+  t = makeSession({ initialId: 'old' });
+  result = await createNeteaseWeb(() => t.session, { pollMs: 1, verifyMs: 120 }).act('next');
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'playback-not-verified');
+  assert.equal(t.calls.gestures, 0);
+  assert.equal(t.calls.clicks, 0);
 });
 
 function apiRequest({ port, method = 'GET', pathName, headers = {}, body = null }) {

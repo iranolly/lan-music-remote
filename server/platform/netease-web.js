@@ -511,7 +511,7 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
       : fail('login-state-pending', '网易云音乐正在确认登录状态，请稍后重试', 503, state);
   }
 
-  async function verifyPlayback(expectedId, before, blocks, changed = false) {
+  async function verifyPlayback(expectedId, before, blocks, changed = false, timeout = verifyMs) {
     let previous;
     const observed = await waitFor(status, state => {
       if (state.restricted || state.preview || state.loginRequired || state.autoplayBlocked || state.code === 'needs-user-gesture') return true;
@@ -520,7 +520,7 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
       const advanced = match && previous?.id === state.id && state.position > previous.position;
       previous = match ? state : null;
       return advanced;
-    });
+    }, timeout);
     if (observed?.loginRequired) return observed;
     if (observed?.restricted) return fail('playback-restricted', '网易云音乐提示当前曲目受限', 409, observed);
     if (observed?.preview) return fail('preview-only', '网易云音乐提示当前曲目仅可试听', 409, observed);
@@ -623,7 +623,24 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
     }
     const blocks = getSession()?.info().autoplayBlocks;
     if (!await page('act', requested)) return fail('control-unavailable', '网易云音乐播放控件不可用');
-    return verifyPlayback(requested === 'play' ? before.id : '', before, blocks, requested !== 'play');
+    // 上一首/下一首在未激活的新文档里可能只换曲不出声；缩短等待后交给受控首播恢复。
+    const verifyTimeout = (requested === 'next' || requested === 'prev') && before.activated !== true
+      ? Math.min(verifyMs, 1200) : verifyMs;
+    const verified = await verifyPlayback(requested === 'play' ? before.id : '', before, blocks, requested !== 'play', verifyTimeout);
+    return recoverFirstPlay(verified);
+  }
+
+  async function recoverFirstPlay(verified) {
+    if (!allowFirstPlayClick || !verified || verified.ok) return verified;
+    if (verified.code !== 'needs-user-gesture' && verified.code !== 'playback-not-verified') return verified;
+    if (verified.loginRequired || !verified.id) return verified;
+    const current = await status();
+    if (!current?.ok || current.loginRequired || current.playing || current.activated === true ||
+        current.restricted || current.preview || current.id !== verified.id) return verified;
+    // 队列点播、上一首/下一首和播放栏按钮不走目标曲详情页的受控首播路径：
+    // 未激活的新文档里可能被 Chrome 拦截或只换曲不出声。手机发起的切换同样
+    // 只对该目标曲自己的官方“播放”按钮做一次受控点击，不让用户回电脑点或反复重试。
+    return playItem('song', current.id);
   }
 
   async function clickFirstPlay(kind, id, before, blocks, blocked) {
@@ -746,7 +763,7 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
     if (!track) return fail('queue-index-invalid', '队列位置不正确，请刷新后重试', 400);
     const blocks = getSession()?.info().autoplayBlocks;
     if (!await page('queue-play', track.id)) return fail('queue-unavailable', '网易云队列已经改变，请刷新后重试');
-    return verifyPlayback(track.id, before, blocks);
+    return recoverFirstPlay(await verifyPlayback(track.id, before, blocks));
   }
 
   function queueMutationError(result, fallback) {
