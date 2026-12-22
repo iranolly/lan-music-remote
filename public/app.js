@@ -629,6 +629,9 @@ let volumeAvailable = false;
 let volumeActual = null;
 let volumeCommitBusy = false;
 let volumeCommitPending = null;
+let volumePanelCloseTimer = null;
+const VOLUME_MAX_ATTEMPTS = 2;
+const VOLUME_RETRY_DELAY_MS = 180;
 
 function clampVolumeValue(value) {
   const n = Number(value);
@@ -711,6 +714,24 @@ function restoreActualVolume() {
   if (volumeActual !== null) setVolumeDisplay(volumeActual, { updateInput: true });
 }
 
+function positionVolumePanel() {
+  const panel = $('volumePanel');
+  const btn = $('volume');
+  if (!panel || !btn || panel.hidden) return;
+  const b = btn.getBoundingClientRect();
+  const panelWidth = panel.offsetWidth;
+  const panelHeight = panel.offsetHeight;
+  const margin = 8;
+  const anchorX = b.left + b.width / 2;
+  const maxLeft = Math.max(margin, window.innerWidth - panelWidth - margin);
+  const left = Math.min(Math.max(margin, anchorX - panelWidth / 2), maxLeft);
+  let top = b.top - panelHeight - 8;
+  if (top < margin) top = margin;
+  panel.style.left = Math.round(left) + 'px';
+  panel.style.top = Math.round(top) + 'px';
+  panel.style.setProperty('--vol-anchor-x', Math.round(anchorX - left) + 'px');
+}
+
 function setVolumePanelOpen(open, options = {}) {
   if (open && !volumeAvailable) return;
   if (volumePanelOpen === open) return;
@@ -719,13 +740,28 @@ function setVolumePanelOpen(open, options = {}) {
   const dock = $('playerDock');
   if (dock) dock.classList.toggle('volume-open', open);
   const panel = $('volumePanel');
-  if (panel) panel.hidden = !open;
   const btn = $('volume');
   if (btn) {
     btn.classList.toggle('on', open);
     btn.setAttribute('aria-expanded', String(open));
   }
   if (open) {
+    if (volumePanelCloseTimer) {
+      clearTimeout(volumePanelCloseTimer);
+      volumePanelCloseTimer = null;
+    }
+    if (panel) {
+      const wasHidden = panel.hidden;
+      panel.hidden = false;
+      if (wasHidden) {
+        panel.classList.remove('open');
+        positionVolumePanel();
+        void panel.offsetWidth;
+      } else {
+        positionVolumePanel();
+      }
+      panel.classList.add('open');
+    }
     if (!volumeAdjusting && !volumeCommitBusy && volumeActual !== null) setVolumeDisplay(volumeActual, { updateInput: true });
     const range = $('volumeRange');
     if (range && !range.disabled) {
@@ -739,6 +775,17 @@ function setVolumePanelOpen(open, options = {}) {
     volumeAdjusting = false;
     restoreActualVolume();
   }
+  if (panel) {
+    panel.classList.remove('open');
+    if (!panel.hidden) {
+      if (volumePanelCloseTimer) clearTimeout(volumePanelCloseTimer);
+      const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      volumePanelCloseTimer = setTimeout(() => {
+        volumePanelCloseTimer = null;
+        if (!volumePanelOpen && panel) panel.hidden = true;
+      }, reduceMotion ? 0 : 220);
+    }
+  }
   if (options.restoreFocus !== false && btn && !btn.disabled) {
     const focusInside = Boolean(activeBefore && (activeBefore === btn || (panel && panel.contains(activeBefore))));
     const focusLoose = !activeBefore || activeBefore === document.body || activeBefore === document.documentElement;
@@ -748,7 +795,7 @@ function setVolumePanelOpen(open, options = {}) {
   }
 }
 
-function closeVolumePanel() { setVolumePanelOpen(false); }
+function closeVolumePanel(options) { setVolumePanelOpen(false, options); }
 
 function previewVolumePercent(percent) {
   const v = clampVolumeValue(Number(percent) / 100);
@@ -768,30 +815,46 @@ async function commitVolume(rawValue) {
   if (volumeCommitBusy) return;
   volumeCommitBusy = true;
   stateEpoch += 1;
+  const canContinue = job => !volumeCommitPending && job.source === playTarget && !dualActive &&
+    volumeAvailable && volumeSource === job.source && !volumeAdjusting;
   try {
     while (volumeCommitPending) {
       const job = volumeCommitPending;
       volumeCommitPending = null;
       if (job.source !== playTarget || dualActive) break;
-      let r = null;
-      try {
-        r = await api('/api/volume', { method: 'POST', body: JSON.stringify({ platform: job.source, volume: job.value }) });
-      } catch (e) {
-        if (!(e && e.message === '需要配对')) toast('音量调节失败');
-      }
-      if (job.source !== playTarget) break;
-      if (r && r.ok) {
-        const actual = clampVolumeValue(r.volume);
-        volumeActual = actual !== null ? actual : job.value;
-        if (lastState && lastState[job.source]) lastState[job.source].volume = volumeActual;
-        if (!volumeCommitPending && !volumeAdjusting) setVolumeDisplay(volumeActual, { updateInput: true });
-      } else {
-        const msg = (r && r.error) || '音量调节失败';
-        toast(msg);
-        if (!volumeCommitPending) {
-          restoreActualVolume();
+      let succeeded = false;
+      let stopped = false;
+      for (let attempt = 1; attempt <= VOLUME_MAX_ATTEMPTS; attempt += 1) {
+        if (attempt > 1) {
+          if (!canContinue(job)) break;
+          await new Promise(resolve => setTimeout(resolve, VOLUME_RETRY_DELAY_MS));
+          if (!canContinue(job)) break;
+        }
+        let r = null;
+        try {
+          r = await api('/api/volume', { method: 'POST', body: JSON.stringify({ platform: job.source, volume: job.value }) });
+        } catch (e) {
+          if (e && e.message === '需要配对') { stopped = true; break; }
+        }
+        if (job.source !== playTarget || dualActive || volumeSource !== job.source) { stopped = true; break; }
+        if (r && r.ok) {
+          const actual = clampVolumeValue(r.volume);
+          volumeActual = actual !== null ? actual : job.value;
+          if (lastState && lastState[job.source]) lastState[job.source].volume = volumeActual;
+          if (!volumeCommitPending && !volumeAdjusting) setVolumeDisplay(volumeActual, { updateInput: true });
+          succeeded = true;
           break;
         }
+        if (r && r.code === 'invalid-volume') { stopped = true; break; }
+        // 失败不弹技术提示：自动重试一次；仍失败就把滑条退回原音量位置。
+      }
+      if (succeeded) {
+        if (!volumeCommitPending) break;
+        continue;
+      }
+      if (stopped || !volumeCommitPending) {
+        if (!volumeCommitPending && !volumeAdjusting && job.source === playTarget) restoreActualVolume();
+        if (!volumeCommitPending) break;
       }
     }
   } finally {
@@ -2828,10 +2891,10 @@ seekEl.addEventListener('change', () => {
 });
 
 const volumeRangeEl = $('volumeRange');
-function volumePercentAtX(clientX) {
+function volumePercentAtY(clientY) {
   const rect = volumeRangeEl.getBoundingClientRect();
-  if (!(rect.width > 0)) return Number(volumeRangeEl.value) || 0;
-  const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  if (!(rect.height > 0)) return Number(volumeRangeEl.value) || 0;
+  const ratio = Math.max(0, Math.min(1, (rect.bottom - clientY) / rect.height));
   return Math.round(ratio * 100);
 }
 function volumeTouchIdOf(t) {
@@ -2862,19 +2925,19 @@ volumeRangeEl.addEventListener('change', () => {
 volumeRangeEl.addEventListener('touchstart', (e) => {
   if (volumeRangeEl.disabled) return;
   const t = e.touches && e.touches[0];
-  if (!t || !Number.isFinite(Number(t.clientX))) return;
+  if (!t || !Number.isFinite(Number(t.clientY))) return;
   volumeTouchId = volumeTouchIdOf(t);
   volumeTouchActive = true;
   volumeAdjusting = true;
-  previewVolumePercent(volumePercentAtX(Number(t.clientX)));
+  previewVolumePercent(volumePercentAtY(Number(t.clientY)));
   if (e.cancelable) e.preventDefault();
 }, { passive: false });
 volumeRangeEl.addEventListener('touchmove', (e) => {
   if (!volumeTouchActive || volumeRangeEl.disabled) return;
   const list = [...(e.touches || [])];
   const t = list.find((item) => volumeTouchIdOf(item) === volumeTouchId) || list[0];
-  if (!t || !Number.isFinite(Number(t.clientX))) return;
-  previewVolumePercent(volumePercentAtX(Number(t.clientX)));
+  if (!t || !Number.isFinite(Number(t.clientY))) return;
+  previewVolumePercent(volumePercentAtY(Number(t.clientY)));
   if (e.cancelable) e.preventDefault();
 }, { passive: false });
 volumeRangeEl.addEventListener('touchend', (e) => {
@@ -2961,7 +3024,7 @@ $('toggle').onclick = () => act('toggle');
 $('pauseNe').onclick = () => { void pauseSource('ne'); };
 $('pauseQq').onclick = () => { void pauseSource('qq'); };
 $('mode').onclick = () => {
-  if (volumePanelOpen) closeVolumePanel();
+  if (volumePanelOpen) closeVolumePanel({ restoreFocus: false });
   act('mode');
 };
 $('volume').onclick = () => {
@@ -2972,13 +3035,22 @@ document.addEventListener('pointerdown', (e) => {
   if (!volumePanelOpen) return;
   const t = e.target;
   if (t && t.closest && (t.closest('#volumePanel') || t.closest('#volume'))) return;
-  closeVolumePanel();
+  closeVolumePanel({ restoreFocus: false });
 }, true);
 document.addEventListener('click', (e) => {
   if (!volumePanelOpen) return;
   const t = e.target;
   if (t && t.closest && (t.closest('#volumePanel') || t.closest('#volume'))) return;
-  closeVolumePanel();
+  closeVolumePanel({ restoreFocus: false });
+});
+document.addEventListener('focusin', (e) => {
+  if (!volumePanelOpen) return;
+  const t = e.target;
+  if (t && t.closest && (t.closest('#volumePanel') || t.closest('#volume'))) return;
+  closeVolumePanel({ restoreFocus: false });
+});
+window.addEventListener('resize', () => {
+  if (volumePanelOpen) positionVolumePanel();
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && volumePanelOpen && $('sheet').hidden) {

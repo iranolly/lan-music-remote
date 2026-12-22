@@ -84,26 +84,52 @@ test('播放坞音量：与模式键对称，点击/触屏调真实音量并读�
     assert.equal(layout.sliderValue, '60');
     assert.equal(layout.valueText, '60%');
 
-    // 点击打开滑条，卡片向上展开，播放控件仍完整可见可操作。
+    // 点击打开竖向浮窗：从音量键上方弹出，不改变播放坞高度，也不挤压播控。
     await browser.evalJs("document.getElementById('volume').click()");
     await browser.waitFor("!document.getElementById('volumePanel').hidden && document.getElementById('playerDock').classList.contains('volume-open')");
-    const openUi = await browser.evalJs(`(() => ({
-      expanded: document.getElementById('volume').getAttribute('aria-expanded'),
-      dockHeight: document.getElementById('playerDock').getBoundingClientRect().height,
-      rangeDisabled: document.getElementById('volumeRange').disabled,
-      rangeValue: document.getElementById('volumeRange').value,
-      valueText: document.getElementById('volumeValue').textContent,
-      toggleHeight: document.getElementById('toggle').getBoundingClientRect().height,
-      modeDisabled: document.getElementById('mode').disabled,
-      panelRect: (() => { const r = document.getElementById('volumePanel').getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; })(),
-      progressRect: (() => { const r = document.getElementById('toggle').getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; })()
-    }))()`);
+    await sleep(220);
+    const openUi = await browser.evalJs(`(() => {
+      const rect = id => { const r = document.getElementById(id).getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }; };
+      return {
+        expanded: document.getElementById('volume').getAttribute('aria-expanded'),
+        dock: rect('playerDock'),
+        button: rect('volume'),
+        panel: rect('volumePanel'),
+        range: rect('volumeRange'),
+        panelPosition: getComputedStyle(document.getElementById('volumePanel')).position,
+        panelStyle: (() => {
+          const cs = getComputedStyle(document.getElementById('volumePanel'));
+          return {
+            borderColor: cs.borderTopColor, boxShadow: cs.boxShadow,
+            transitionProperty: cs.transitionProperty, transitionDuration: cs.transitionDuration,
+            opacity: cs.opacity, pointerEvents: cs.pointerEvents,
+            arrowContent: getComputedStyle(document.getElementById('volumePanel'), '::after').content
+          };
+        })(),
+        rangeDisabled: document.getElementById('volumeRange').disabled,
+        rangeValue: document.getElementById('volumeRange').value,
+        valueText: document.getElementById('volumeValue').textContent,
+        toggleHeight: document.getElementById('toggle').getBoundingClientRect().height,
+        modeDisabled: document.getElementById('mode').disabled
+      };
+    })()`);
     assert.equal(openUi.expanded, 'true');
     assert.equal(openUi.rangeDisabled, false);
     assert.equal(openUi.rangeValue, '60');
     assert.equal(openUi.valueText, '60%');
-    assert.ok(openUi.dockHeight > layout.dockHeight + 30, '打开滑条时卡片向上展开，不挤压原有内容');
-    assert.ok(openUi.panelRect.bottom <= openUi.progressRect.top, '滑条位于播放键上方，不遮挡播放键');
+    assert.equal(openUi.panelPosition, 'fixed', '音量面板应为浮窗，不参与播放坞布局');
+    assert.ok(!openUi.panelStyle.boxShadow.includes('30, 215, 96') && openUi.panelStyle.borderColor !== 'rgb(30, 215, 96)', '浮窗聚焦时外圈不应出现绿色描边或光圈');
+    assert.match(openUi.panelStyle.transitionProperty, /opacity/);
+    assert.match(openUi.panelStyle.transitionProperty, /transform/);
+    assert.equal(openUi.panelStyle.opacity, '1');
+    assert.equal(openUi.panelStyle.pointerEvents, 'auto');
+    assert.equal(openUi.panelStyle.arrowContent, 'none', '音量气泡底部不显示尖角');
+    assert.ok(Math.abs(openUi.dock.height - layout.dockHeight) <= 1, '打开音量浮窗不改变播放坞高度');
+    assert.ok(openUi.range.height > openUi.range.width * 2, '音量滑条应为竖向');
+    assert.ok(openUi.panel.height > openUi.panel.width, '音量浮窗应为竖向胶囊');
+    assert.ok(Math.abs((openUi.panel.left + openUi.panel.right) / 2 - (openUi.button.left + openUi.button.right) / 2) <= 2, '浮窗对准音量图标中心');
+    assert.ok(openUi.panel.bottom >= openUi.button.top - 10 && openUi.panel.bottom <= openUi.button.top, '浮窗在音量图标上方并与图标留有连接空隙');
+    assert.ok(openUi.panel.top >= 0 && openUi.panel.left >= 0 && openUi.panel.right <= 390, '浮窗完整位于视口内');
     assert.ok(openUi.toggleHeight >= 44);
     assert.equal(openUi.modeDisabled, false);
 
@@ -114,11 +140,28 @@ test('播放坞音量：与模式键对称，点击/触屏调真实音量并读�
     const volumeCall = fixture.calls.filter(c => c.method === 'POST' && c.path === '/api/volume').at(-1);
     assert.deepEqual(volumeCall.body, { platform: 'ne', volume: 0.35 });
 
-    // 失败不假成功：提示原因并把滑条恢复为真实音量。
-    fixture.setVolumeHandler(async () => ({ fail: true, message: '模拟音量调节失败：未读回变化' }));
+    // 持续失败：自动重试一次，仍失败就把滑条退回原音量位置，不弹技术错误提示。
+    let failAttempts = 0;
+    fixture.setVolumeHandler(async () => {
+      failAttempts += 1;
+      return { fail: true, message: '网易云音乐未确认音量已改变' };
+    });
     await setRangeValue(browser, 80);
-    await browser.waitFor("document.getElementById('toast').textContent.includes('模拟音量调节失败') && document.getElementById('volumeRange').value === '35' && document.getElementById('volumeValue').textContent === '35%'");
+    await browser.waitFor("document.getElementById('volumeRange').value === '35' && document.getElementById('volumeValue').textContent === '35%' && document.getElementById('toast').hidden");
+    assert.equal(failAttempts, 2, '失败后自动重试一次再退回');
     assert.equal(fixture.model.ne.volume, 0.35, '失败后真实音量未被伪改');
+
+    // 首次失败后自动重试成功：最终停在划到的位置，不显示技术术语提示。
+    let retryAttempts = 0;
+    fixture.setVolumeHandler(async () => {
+      retryAttempts += 1;
+      return retryAttempts === 1 ? { fail: true, message: '网易云音乐未确认音量已改变' } : {};
+    });
+    await setRangeValue(browser, 72);
+    await waitUntil(() => Math.abs(fixture.model.ne.volume - 0.72) < 0.001, 4000, '自动重试后网易云音量更新为 72%');
+    await browser.waitFor("document.getElementById('volumeRange').value === '72' && document.getElementById('volumeValue').textContent === '72%' && document.getElementById('toast').hidden");
+    assert.equal(retryAttempts, 2, '自动重试后成功');
+    fixture.setVolumeHandler(null);
 
     // 成功后按后端读回值校准显示（模拟点击坐标偏差导致实际落在 62%）。
     fixture.setVolumeHandler(async () => ({ actual: 0.62, delayMs: 20 }));
@@ -127,17 +170,17 @@ test('播放坞音量：与模式键对称，点击/触屏调真实音量并读�
     await browser.waitFor("document.getElementById('volumeRange').value === '62' && document.getElementById('volumeValue').textContent === '62%' && document.getElementById('volume').getAttribute('aria-label') === '音量：62%'");
     fixture.setVolumeHandler(null);
 
-    // 触屏拖动滑条：touchstart/move/end 同样提交并读回。
+    // 触屏上下拖动竖向滑条：上端 100%，下端 0%，touchstart/move/end 同样提交并读回。
     const sliderBox = await browser.evalJs(`(() => {
       const r = document.getElementById('volumeRange').getBoundingClientRect();
       return { left: r.left, top: r.top, width: r.width, height: r.height };
     })()`);
-    const y = Math.round(sliderBox.top + sliderBox.height / 2);
-    const xAt = ratio => Math.round(sliderBox.left + sliderBox.width * ratio);
-    const point = x => ({ x, y, id: 1, radiusX: 4, radiusY: 4, force: 1 });
-    await browser.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(xAt(0.2))] });
-    await browser.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point(xAt(0.5))] });
-    await browser.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point(xAt(0.76))] });
+    const x = Math.round(sliderBox.left + sliderBox.width / 2);
+    const yAt = ratio => Math.round(sliderBox.top + sliderBox.height * (1 - ratio));
+    const point = y => ({ x, y, id: 1, radiusX: 4, radiusY: 4, force: 1 });
+    await browser.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(yAt(0.2))] });
+    await browser.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point(yAt(0.5))] });
+    await browser.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point(yAt(0.76))] });
     await browser.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     await waitUntil(() => Math.abs(fixture.model.ne.volume - 0.76) <= 0.04, 4000, '触屏拖动后网易云音量约 76%');
     const neVolumeAfterTouch = fixture.model.ne.volume;
@@ -146,15 +189,38 @@ test('播放坞音量：与模式键对称，点击/触屏调真实音量并读�
 
     // 关闭方式：再次点音量键、点击外部、按 Esc、点模式键（互斥收起）。
     await browser.evalJs("document.getElementById('volume').click()");
+    await sleep(60);
+    const closingUi = await browser.evalJs(`(() => {
+      const panel = document.getElementById('volumePanel');
+      const cs = getComputedStyle(panel);
+      return {
+        hidden: panel.hidden, open: panel.classList.contains('open'),
+        opacity: Number(cs.opacity), transform: cs.transform, pointerEvents: cs.pointerEvents
+      };
+    })()`);
+    assert.equal(closingUi.hidden, false, '收起时先播放过渡动画，不瞬间消失');
+    assert.equal(closingUi.open, false);
+    assert.equal(closingUi.pointerEvents, 'none');
+    assert.ok(closingUi.opacity < 1 || closingUi.transform !== 'none', '收起应有淡出/下滑过渡');
     await browser.waitFor("document.getElementById('volumePanel').hidden && !document.getElementById('playerDock').classList.contains('volume-open') && document.getElementById('volume').getAttribute('aria-expanded') === 'false'");
     assert.ok(Math.abs(await browser.evalJs("document.getElementById('playerDock').getBoundingClientRect().height") - layout.dockHeight) <= 1, '收起后恢复原高度');
 
-    await browser.evalJs("document.getElementById('volume').click(); document.getElementById('song').click()");
+    await browser.evalJs("document.getElementById('volume').click()");
+    await browser.waitFor("!document.getElementById('volumePanel').hidden");
+    await browser.evalJs("document.getElementById('volumeValue').click()");
+    await sleep(80);
+    assert.equal(await browser.evalJs("document.getElementById('volumePanel').hidden"), false, '点击浮窗内部不收起');
+    await browser.evalJs("document.getElementById('song').click()");
     await browser.waitFor("document.getElementById('volumePanel').hidden");
     await browser.evalJs("document.getElementById('volume').click()");
     await browser.waitFor("!document.getElementById('volumePanel').hidden");
     await browser.evalJs("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
     await browser.waitFor("document.getElementById('volumePanel').hidden");
+
+    await browser.evalJs("document.getElementById('volume').click()");
+    await browser.waitFor("!document.getElementById('volumePanel').hidden");
+    await browser.evalJs("document.getElementById('q').focus()");
+    await browser.waitFor("document.getElementById('volumePanel').hidden && document.activeElement.id === 'q'");
 
     await browser.evalJs("document.getElementById('volume').click()");
     await browser.waitFor("!document.getElementById('volumePanel').hidden");
@@ -235,14 +301,15 @@ test('音量面板键盘焦点与 568×320 矮横屏歌词+音量布局', async 
     await pressKey('Escape', 'Escape', 27);
     await browser.waitFor("document.getElementById('volumePanel').hidden && document.activeElement && document.activeElement.id === 'volume'");
 
-    // 568×320 矮横屏：同时展开歌词和音量，dock 不得盖住顶部栏或纵向溢出。
+    // 568×320 矮横屏：同时展开歌词和音量浮窗，dock 不因音量变高，也不盖住顶部栏或纵向溢出。
     await browser.setViewport(568, 320, true);
     await sleep(120);
     await browser.evalJs("document.getElementById('lyricsHandle').click()");
-    await browser.waitFor("document.getElementById('playerDock').classList.contains('lyrics-open') && !document.getElementById('lyricsPanel').hidden");
+    await browser.waitFor("document.getElementById('playerDock').classList.contains('lyrics-open') && !document.getElementById('lyricsPanel').hidden && !document.getElementById('playerDock').classList.contains('snapping') && document.getElementById('playerDock').style.height === ''");
+    const dockHeightBeforeVolume = await browser.evalJs("document.getElementById('playerDock').getBoundingClientRect().height");
     await browser.evalJs("document.getElementById('volume').click()");
     await browser.waitFor("document.getElementById('playerDock').classList.contains('volume-open') && !document.getElementById('volumePanel').hidden && !document.getElementById('playerDock').classList.contains('snapping') && document.getElementById('playerDock').style.height === ''");
-    await sleep(80);
+    await sleep(220);
     const layout = await browser.evalJs(`(() => {
       const rect = (el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height }; };
       const top = document.querySelector('.top');
@@ -252,9 +319,10 @@ test('音量面板键盘焦点与 568×320 矮横屏歌词+音量布局', async 
       const mode = document.getElementById('mode');
       const volume = document.getElementById('volume');
       const range = document.getElementById('volumeRange');
+      const panel = document.getElementById('volumePanel');
       const lyrics = document.getElementById('lyricsPanel');
       return {
-        top: rect(top), dock: rect(dock), controls: rect(controls), toggle: rect(toggle),
+        top: rect(top), dock: rect(dock), panel: rect(panel), controls: rect(controls), toggle: rect(toggle),
         mode: rect(mode), volume: rect(volume), range: rect(range), lyrics: rect(lyrics),
         innerHeight, innerWidth,
         overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth,
@@ -264,10 +332,13 @@ test('音量面板键盘焦点与 568×320 矮横屏歌词+音量布局', async 
     assert.ok(layout.dock.top >= layout.top.bottom, `dock 不应盖住顶部栏：dock.top=${layout.dock.top}, top.bottom=${layout.top.bottom}`);
     assert.ok(layout.dock.top >= 0 && layout.dock.bottom <= layout.innerHeight, 'dock 应完整位于视口内');
     assert.ok(layout.dock.bottom <= layout.innerHeight, 'dock 不应纵向溢出视口');
+    assert.ok(Math.abs(layout.dock.height - dockHeightBeforeVolume) <= 1, '打开音量浮窗不改变已经展开的歌词播放坞高度');
     assert.ok(layout.toggle.bottom <= layout.dock.bottom && layout.toggle.top >= layout.dock.top, '播放键应留在 dock 内');
     assert.ok(layout.volume.top >= layout.dock.top && layout.volume.bottom <= layout.dock.bottom, '音量键应完整可见');
     assert.ok(layout.mode.top >= layout.dock.top && layout.mode.bottom <= layout.dock.bottom, '模式键应完整可见');
-    assert.ok(layout.range.top >= layout.dock.top && layout.range.bottom <= layout.toggle.top, '音量滑条应在播放键上方且完整位于 dock 内');
+    assert.ok(layout.panel.top >= 0 && layout.panel.bottom <= layout.innerHeight && layout.panel.left >= 0 && layout.panel.right <= layout.innerWidth, '音量浮窗应完整位于视口内，不被裁切');
+    assert.ok(layout.panel.bottom <= layout.volume.top, '音量浮窗应位于音量键上方');
+    assert.ok(layout.range.top >= layout.panel.top && layout.range.bottom <= layout.panel.bottom, '竖向滑条应在浮窗内');
     assert.ok(layout.controls.bottom <= layout.dock.bottom, '播控区不应溢出 dock');
     assert.ok(layout.lyrics.top >= layout.dock.top && layout.lyrics.bottom <= layout.controls.top, '歌词区不应挤压播控');
     assert.equal(layout.overflowX, false, '矮横屏不应横向溢出');
@@ -411,20 +482,26 @@ test('歌单：无播放整张按钮，每首右侧加号只插入下一首，�
     // 窄屏打开音量滑条也不横向溢出或遮挡播放键。
     await browser.evalJs("document.getElementById('volume').click()");
     await browser.waitFor("!document.getElementById('volumePanel').hidden");
+    await sleep(240);
     const narrowUi = await browser.evalJs(`(() => {
-      const panel = document.getElementById('volumePanel').getBoundingClientRect();
+      const panelEl = document.getElementById('volumePanel');
+      const panel = panelEl.getBoundingClientRect();
       const toggle = document.getElementById('toggle').getBoundingClientRect();
       const volume = document.getElementById('volume').getBoundingClientRect();
       return {
         overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-        panelInside: panel.left >= 0 && panel.right <= innerWidth,
+        panelInside: panel.left >= 0 && panel.right <= innerWidth && panel.top >= 0 && panel.bottom <= innerHeight,
         panelAboveToggle: panel.bottom <= toggle.top,
+        panelFixed: getComputedStyle(panelEl).position === 'fixed',
+        panelVertical: panel.height > panel.width,
         volumeVisible: volume.width >= 44 && volume.height >= 44
       };
     })()`);
     assert.equal(narrowUi.overflow, false);
     assert.equal(narrowUi.panelInside, true);
     assert.equal(narrowUi.panelAboveToggle, true);
+    assert.equal(narrowUi.panelFixed, true);
+    assert.equal(narrowUi.panelVertical, true);
     assert.equal(narrowUi.volumeVisible, true);
 
     assert.deepEqual(browser.consoleErrors, []);
