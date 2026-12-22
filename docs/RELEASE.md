@@ -12,6 +12,7 @@
 约定：
 
 - Git 标签统一为 `vX.Y.Z`（电脑端版本），GitHub Release 永远是最新电脑端版本；电脑端更新检查读取 `releases/latest` 的标签。
+- 把代码或文档提交、推送到 `main` 只表示进入源码主线，不等于发布；不要因此修改 `package.json` 或安卓版本号。只有执行正式发布流程时才按本节提升版本、打标签并创建 Release。
 - `packaging/windows-files.json` 的 `entry` 必须是 `lan-music-remote-X.Y.Z`；Windows 包名为 `lan-music-remote-X.Y.Z-windows.zip`。
 - 安卓壳版本必须满足 `A.B.C <= X.Y.Z`，可以滞后于电脑端版本；`versionCode` 必须严格等于安卓壳版本按 `主×100 + 次×10 + 修订` 算出的值。
 - 纯前端 / 电脑端发布（只改 `public/`、`server/`、脚本、文档或 Windows 打包内容）**不修改** `android/AndroidManifest.xml`，也**不构建、不上传 APK**。

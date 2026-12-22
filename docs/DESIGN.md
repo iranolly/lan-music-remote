@@ -1,127 +1,100 @@
-# 设计说明（Windows / macOS）
+# 设计说明（Windows / macOS 双 Chrome 版）
 
-> 历史记录。当前双 Chrome 版的使用说明见 [README](../README.md)。
+> 更新：2026-12-22，当前源码版本 `1.4.2`。Windows 与 macOS 共用同一套 Node.js 服务、手机网页和 Windows/macOS 平台差异层。
+> 早期“原生音乐客户端 + SMTC/URL Scheme”方案已退役，本文件只描述当前双 Chrome 设计；历史证据保留在 `docs/SUPPLEMENT-2026-12-13.md`、`docs/NETEASE-FOREGROUND-2026-12-13.md`、`docs/PUBLIC-PLAYLISTS-2026-12-14.md` 与 `docs/TESTLOG.md`。
 
-> 2026-12-13 跨系统轮：服务与网页共用，播放器控制按系统拆到 `server/platform/`；
-> macOS 代码已接入但**没有真实 Mac 验证**，不算验收通过。详见 `docs/MACOS.md`。
->
-> 补充轮修订（2026-12-13 16:20）：网易云在真实存在系统媒体会话时条件支持播放控制；
-> 账号歌单改为“未验证（登录/授权条件）”。详见 `docs/SUPPLEMENT-2026-12-13.md`。
+## 1. 目标与硬约束
 
-## 目标与硬约束
+- 电脑上运行一个局域网 Node.js 服务（默认 `8787`），只监听一个局域网 IPv4 地址；手机浏览器或安卓 WebView 连接同一 Wi-Fi 后打开服务地址，用配对码换取随机令牌。
+- 两个专用 Google Chrome 窗口分别打开 `music.163.com`（网易云音乐）与 `y.qq.com`（QQ 音乐）；声音由这两个官方网页播放器发出，不下载、不转播、不做云服务。
+- 专用配置目录独立于日常 Chrome：Windows 为 `%LOCALAPPDATA%\lan-music-remote\chrome-netease` / `chrome-qq`，macOS 为 `~/Library/Application Support/lan-music-remote/chrome-netease` / `chrome-qq`。不读取、导出或上传账号密码、Cookie、登录会话、令牌或二维码。
+- 不绕过登录、会员、版权或试听限制；不强制置前窗口、无全局鼠标/键盘注入、不操作其他应用。所有页面写入都在对应官网页面内完成；只有官网明确出现“无法自动播放”提示时，才允许一次带用户手势的页面内官方按钮点击。
+- 所有播控成功都以官网页面和媒体/进度读回为依据；无法确认时返回明确错误，不把接口返回当成功。自动化模拟测试不冒充真实 Mac、真实手机或真实扬声器验收。
 
-手机端（网页 + 安卓 WebView）遥控电脑上已打开的 QQ 音乐 / 网易云音乐官方客户端。
-声音只从官方客户端发出。严格不模拟鼠标、不点客户端窗口、不抢前台、不注入普通键鼠、
-不读取或复制账号密码/会话，不绕过登录、付费、内容权限或平台验证。声音和播放都来自官方客户端。
-
-## 结构
+## 2. 总体结构
 
 ```
-手机网页 / 安卓 WebView
-        │ HTTP + 配对令牌（只在一个局域网地址）
+手机浏览器 / 安卓 WebView
+        │ HTTP + 配对令牌（单一局域网 IPv4）
         ▼
-server/index.js（配对、公开歌单、状态缓存）
+server/index.js ── 配对/令牌、静态页、搜索/歌单/分享链接、状态缓存、
+        │           /api/play、/api/queue、/api/act、/api/seek、/api/volume、
+        │           /api/lyrics、/api/reopen、/api/update、/api/health
         │
-        ├─ server/platform/win32.js ─┬─ QQ：系统媒体会话（SMTC）
-        │                            └─ 网易云：SMTC（有会话时）+ 窗口标题/音频只读回退
-        ├─ server/platform/darwin.js ─ 只读检测 + 官方 URL Scheme（open -g）
-        └─ server/platform/unsupported.js（其它系统只提供公开歌单）
+        ├─ server/chrome-service.js ── createChromeService：
+        │      · 管理两个专用 Chrome 会话与重开
+        │      · 网易云：server/platform/netease-web.js
+        │      · QQ：server/qq-web-service.js + platform/qq-web.js
+        │      · 跨音源暂停/恢复与后台监看
+        │
+        ├─ server/chrome-players.js ── 专用 Chrome 启动、配置校验、
+        │      holdQQStartupAudio（启动时压住官网自动续播）
+        ├─ server/platform/qq-web-cdp.js ── CDP 传输层、页面内受控点击门控
+        ├─ server/platform/qq-web-visible.js ── 可选的旧版可见窗口宿主包装
+        ├─ server/playlist.js / short-link.js / sanitize.js ── 公开歌单、完整曲目校验与短链解析
+        ├─ server/update-check.js ── 电脑端检查 GitHub Releases
+        └─ pc-driver/mc.exe（仅 Windows）── 系统默认输出音频探针
 ```
 
-- 网页和 App 共用一套 HTML/CSS/JS；App 只是一个 WebView 壳。
-- 服务只绑定一个局域网 IPv4；所有 `/api` 需要配对码换来的 32 位随机令牌；配对码只用于换令牌并有失败限速；静态页不需要令牌。
-- UI 只保留歌名、歌手、播放器名、时长、搜索/配对输入等短标签；不支持的能力用禁用状态和
-  短提示表达，不常驻说明文字。
-- 平台能力由 `/api/caps` 返回；网页按能力启用整单按钮，不把 Windows 的结论套到 Mac。
+- **入口**：Windows `start.cmd` / macOS `start.sh` / `start.command` 运行 `server/chrome-service.js`；`start-chrome-login.cmd` / `start-chrome-login.command` 运行 `server/chrome-login.js`，以同一专用配置打开普通可见窗口完成首次或重新登录。`public/` 为两站共用的手机页面；安卓 App 只是加载电脑端网页的 WebView 原生壳。
+- **Chrome 启动与配置**：`openChromePlayer(source, options)` 只启动本项目专用配置的 Chrome，校验配置目录未被指向其他位置；首次启动/重新登录使用普通可见窗口，已有专用配置的正常启动和“重开窗口”使用后台打开路径（macOS 实测该路径仍可能切换前台并发生遮挡，详见 `docs/MACOS.md`）。打开 QQ 专用窗口时会短暂观察并压住官网因站点交互记忆自动续播的旧曲，避免手机点播前出声。
+- **文件与打包**：`packaging/windows-files.json` 是 Windows 包清单（不含本次开发文档、测试、安卓工程或运行产物）；发版规则见 `docs/RELEASE.md`。
 
-## Windows 平台边界（本机实测）
+## 3. 状态读取与网页播控
 
-| 能力 | QQ 音乐 22.81 | 网易云 3.1.45 |
-| --- | --- | --- |
-| 当前歌曲/歌手/状态 | 是（SMTC） | 是（窗口标题 + 音频电平；有 SMTC 时优先） |
-| 已播/总时长 | 是（SMTC 时间线，只读） | 条件支持（有会话且提供时间线时；本机未验证） |
-| 播放/暂停/上一首/下一首 | 是（SMTC） | 条件支持：仅在真实检测到 `cloudmusic` SMTC 会话时；本机未验证 |
-| 拖动进度 | 否（接口返回成功但位置不变） | 否 |
-| 播放模式 | 否 | 否 |
-| 公开歌单搜索 | 官方公开歌单搜索 + 分类页前 180 补充，按 id 去重 | 官方公开搜索接口 |
-| 歌单歌曲列表 | 官方公开详情接口（438 首实测） | 官方公开详情接口（80/103 首实测） |
-| 整张歌单交给客户端播放 | 否 | 否（协议能播，但会 showWindow，已排除） |
-| 我的歌单（账号） | 未验证（已登录，但无公开读取入口） | 未验证（需会话/官方授权） |
-| 当前播放队列读写 | 否 | 否 |
+- **状态**：`GET /api/state` 并行读取两站状态并做短缓存；每站状态包含 `ok/known/playing/loginRequired/firstPlayRequired/position/duration/volume/playMode/...`。网页播放器状态以官网页面 DOM、媒体元素或官网自身状态为准，不读取或复制登录凭据。
+- **播控入口**：`/api/play`（搜索/歌单/单曲）、`/api/act`（`toggle`、`play`、`pause`、`next`、`prev`、`mode` 等）、`/api/queue`（查看、点播、加下一首、调序）、`/api/seek`、`/api/volume`。媒体类操作经 `runMediaOp` 串行执行，避免并发点击和状态互相覆盖。
+- **网易云网页适配**（`server/platform/netease-web.js`）：
+  - 在专用页面的播放器页面内读取状态、播放/暂停、进度、音量、队列与喜欢状态。
+  - 歌词跳转通过曲目详情页的官方播放按钮/进度条和真实进度读回核实；试听片段只读进度，不能跳转。
+  - 进度跳转和音量操作按页面控件实测校准，若读回未改变则返回 `seek-not-verified` / `volume-not-verified`，不假成功。
+- **QQ 网页适配**（`server/platform/qq-web.js`、`qq-web-cdp.js`、`qq-web-queue.js`）：
+  - QQ 现代播放器使用 QMA Web Audio，页面通过 `preserveDocument: true` 保持同一文档；队列切换优先使用官网自身同源 `playSongData` 存储同步（`isPlay: true` 与官网播放队列行为一致），再等待曲目身份/进度读回。
+  - 添加下一首会按当前账号权限刷新队列字段，对已在队列中的歌曲去重并移动到当前曲之后；调序只更新队列顺序与必要的当前索引，不切换正在播放的曲目。
+  - 音量通过官网页面自身的音量控件/事件调整并读回实际值；收音/播放被隐藏页面拦截不会让调节过程意外起播。
+- **歌词**：`GET /api/lyrics?platform=...&id=...` 只对当前曲目请求两站公开歌词接口；支持时间标记歌词滚动与点词跳转，试听片段只读；请求结果前再次检查当前曲目未变化。
 
-### Windows 为什么这些做不到或未验证
+## 4. 首次播放受控激活（两站统一契约）
 
-- **QQ 客户端界面**：主窗体能读出播放按钮、列表循环、搜索输入框等 108 个控件（启动参数带
-  `--force-renderer-accessibility`），但 UIA 的 Invoke 对 QQ 无效；要操作只能鼠标点击，已禁止。
-  没有公开的命令行/深链；`qqmusic://` 未注册；把官方歌单页 URL 作为参数传给 `QQMusic.exe`
-  不会打开。客户端内搜索被平台“需要用户验证”拦住（未绕过）。
-- **网易云界面**：3.1.45 主窗口 UIA 只有 6 个节点；旧版搜索框、歌单标签、播放全部按钮已不存在。
-  路径式 `orpheus://playlist/<id>`、`orpheus://song/<id>` 不响应；`--webcmd` 传已运行实例被忽略。
-- **网易云协议**：`orpheus.ntpk` 前端确认支持 `{cmd:"play",type:"playlist"|"song",...}`、
-  `pause/resume/next/previous/mode/seek/playingList`，但通过第二进程/IPC 投递时
-  `IPC_TYPE.webmessage` 会触发 `app/activeWindow {from:"webmsg"}` → `showWindow`；社区实现靠
-  窗口压制/还焦点规避，这违反本项目“不抢焦点/不操作窗口”的禁令，因此 Windows 不启用。
-- **网易云 SMTC**：3.1.45 设置里 `preload#SMTCEnable=true`，但暂停时系统没有 `cloudmusic`
-  会话；DLL 内有 `[SMTCWrapper] Failed...` 分支。播放时是否出现会话，因不能注入键鼠启动播放，
-  未验证。产品只做条件支持。
-- **拖动进度**：QQ 的 `TryChangePlaybackPositionAsync` 返回 `true`，但位置不变
-  （14.2s → 请求 90s → 2 秒后 17.5s），不把返回成功当成功。
-- **我的歌单**：主人已确认 QQ 登录；已登录条件下仍没有不读会话的公开读取入口，未验证。
-  网易云已登录，但读取账号歌单需要登录会话或操作界面；均禁用。QPlay OpenAPI 只面向合作方。
-- **QQ 公开搜索与账号歌单**：官方公开歌单搜索接口（`client_music_search_songlist`）未登录
-  可按标题搜到部分公开歌单；产品已接入该搜索，并保留分类页前 180 个作为补充、按 id 去重。实测
-  `电子派对，释放压力自由舞动`（7091034030）产品 0 条、官方搜索第 1 条；`甜度爆表 | 旋律说唱
-  狙击少女心`（7707261125）产品 1 条、官方搜索前两页 27 条里没有，但公开链接/详情正常。
-  公开搜索不等于账号同步，也不能证明所有权；公开链接只能看单张已知编号。公开搜索不保证收录全部
-  公开歌单，样例 7707261125 在官方搜索前两页缺失、由分类页补上；其余不由产品承诺。
+手机首次点播时，专用 Chrome 文档可能尚未获得用户激活，官网显示“由于您的浏览器设置，音乐无法自动播放”提示。实现只允许以下受控路径：
 
-## macOS 平台边界（未在真机实测；主人无法提供 Mac，不再请求）
+- **门控**：生产入口设置 `allowFirstPlayClick: true`（网易云）和 `allowOfficialPromptClick: true`（QQ），并开启 `requireObservedAutoplayBlock: true`；QQ 还需 `officialPromptClick` 上下文贯穿 `/api/play`、`/api/queue` 与适配器。关闭这些开关时不点击，按 `needs-user-gesture` 如实失败。
+- **点击方式**：`session.activateOfficialPrompt` 使用 CDP `Runtime.evaluate` 的 `userGesture: true` 在官网页面内点击官方按钮；QQ 只点官网提示中的“开始播放”，网易云只点当前目标歌曲/歌单页面中对应的官方播放按钮。不使用系统鼠标/键盘，不置前窗口，不点会员、登录或其他应用。
+- **网易云**：拦截或换曲后只换曲不出声、`playback-not-verified` 等情况由 `recoverFirstPlay` 转入目标曲详情页的受控激活；`clickFirstPlay` 仅在官网提示明确出现且按钮可命中时点击一次。只有确实没有点下去时才允许短暂等待后重试一次；已经点下去后只观察进度，不重复点击。激活后以播放进度推进确认；错曲、受限、登录失效、点击超时或未验证都如实失败。
+- **QQ**：官方提示出现时同样只点击一次；“开始播放”点击和验证在适配器中完成。**目标曲不是当前曲**（队列点其他曲、上一首/下一首）时，流程为：
+  1. 读取官网队列并确认目标曲存在，备份原 `playSongData`；
+  2. 将目标曲放到队列首位并写入官网存储，重载同一个专用播放器的无查询参数页面，等待页面定位到目标曲；
+  3. 页面落定后：若 Chrome 已放行并实际开始播放，直接验证进度并恢复原队列，不多点一次；若官网提示出现，用受控页面内点击点一次官方“开始播放”，验证真实进度；
+  4. 成功后恢复原歌单顺序与目标曲当前索引并再次确认继续播放；失败时停止发声，尚未取得用户激活时恢复备份队列/旧状态，再返回真实原因。
+- **覆盖入口**：`/api/play` 单曲/歌单、`/api/queue` 队列点播、`/api/act` 的播放/暂停/上一首/下一首都会进入同一套首播激活或返回真实错误；播放坞按钮不绕过。
+- **边界**：Chrome 的自动播放策略、官网提示是否出现、账号会员/版权/试听限制由浏览器和官网决定；提示不出现时不伪造点击，页面被遮挡或键盘焦点不在前台不影响页面内受控点击，但需要真实设备验收的场景仍按未验证项记录。
 
-| 能力 | QQ 音乐 Mac | 网易云 Mac |
-| --- | --- | --- |
-| 运行检测 | 是（`ps` 只读） | 是（`ps` 只读） |
-| 歌名/歌手/播放状态 | 否（无公开读取） | 否（无公开读取） |
-| 播放/暂停/上一首/下一首 | 否 | 否 |
-| 整张歌单交给客户端 | 仅打开歌单（检测到 `qqmusic` Scheme 时） | 尝试播放整单（检测到 `orpheus` Scheme 时；未实测） |
-| 公开歌单搜索/列表 | 是（共用） | 是（共用） |
-| 账号歌单/队列/进度/模式 | 否/未验证 | 否/未验证 |
+## 5. 歌单、队列与音源切换
 
-- macOS 只用官方客户端自己注册的 URL Scheme；`open -g -b` 的 `-g` 明确要求不激活到前台。
-- 网易云 payload 为 `orpheus://` + base64(`{"type":"playlist","id":...,"cmd":"play"}`)；
-  客户端前端确有 playlist/play 分支，但 Mac 是否接受未验证。
-- QQ 使用公开收集的 `qqmusic://qq.com/ui/gedan?p={"id":"..."}`；只在 `Info.plist`
-  确认注册时启用，只打开歌单，不声称自动播放。
-- 没有 AppleScript 字典；社区 AppleScript 控制都是 System Events 点菜单，禁止。
-- 新版 macOS 对第三方“正在播放”读取有限制；不依赖非公开 MediaRemote。
-- 没有 Mac 测试机，不能用 Windows 模拟测试代替 Mac 实测。
+- **公开入口**：`/api/search` 返回两站公开歌曲与歌单；`/api/share`、`server/short-link.js` 只接受官方公开分享链接并解析成平台和数字编号；`/api/playlist` 拉取公开歌单完整曲目，要求数量与官方接口一致，隐私/隐藏/缺项拒绝且只调用公开入口。`/api/mine` 读取登录后的账号歌单（QQ 走网页账号歌单，网易云按平台能力）。
+- **点歌单任意一首**：详情页每首歌有播放按钮和右侧 `+`；点击任意一首会把整张歌单作为队列替换当前播放队列，并从该首开始（QQ 同曲也替换整队，确保队列与可见歌单一致）。旧的单独“播放整张”按钮已移除。
+- **播放队列**：`GET /api/queue` 查看当前官网队列；`POST /api/queue` 支持 `play`、`add-next`、`move`。搜索和歌单详情每首歌的 `+` 插入下一首；播放队列页支持拖动和方向键上/下移动，按当前曲标记和 `▶` 高亮同步。
+- **双向切源**：手机点 QQ 前先暂停网易云，点网易云前先暂停 QQ；若目标起播失败，尝试恢复原音源并返回失败。Windows 使用 `pc-driver/mc.exe` 检查默认输出音频会话的真实静音；macOS 仅做两次页面状态读回（`confirmation: 'page-state'`, `systemAudioVerified: false`），不代表系统输出采样。`chrome-service` 后台监看还会在可见 QQ 窗口自然恢复播放时消除两站同时出声。
+- **窗口重开**：`/api/reopen` 只重开对应站的专用窗口；关闭单个窗口不会关闭服务，服务退出时只关闭本项目启动的 Chrome 会话并保留配置。
 
-## 验收清单
+## 6. 安全、隐私与平台差异
 
-### Windows（已有实测）
+- `/api/*` 除配对入口外都需要 `x-token`、查询参数 `token` 或页面会话令牌；配对码换取随机令牌，错误尝试有频率限制；监听地址默认只绑定一个局域网 IPv4，可用 `server-config.json` 或 `BIND_HOST` 指定。
+- 静态文件只提供 `public/` 中固定入口并带 `Cache-Control: no-cache`；服务不代理任意 URL，不把用户输入当请求地址；公开歌单和短链解析有白名单/格式校验。
+- 不读取/上传 Cookie、登录会话、二维码或密码；不把 `.pair-code`、`.tokens.json`、专用配置目录或测试日志写入仓库或 Windows 包。
+- Windows/macOS 差异：
+  - 浏览器启动、专用配置路径和命令入口按 `server/chrome-players.js` / `server/platform/*` 区分；
+  - Windows 有系统默认输出音频探针，macOS 只有页面状态静音确认；
+  - macOS 真机已验证历史版本的基础播放、队列、进度、模式、音量和双向切源，但后台打开路径的焦点/遮挡和最新首播受控点击仍需按 `docs/MACOS.md` 复验。
 
-- [x] 一键启动（`start.cmd`），只监听一个局域网地址，带配对码
-- [x] 所有 `/api` 需要令牌；无令牌返回 401
-- [x] 网页与 App 同一套界面；界面无说明性长文字
-- [x] QQ 当前歌曲、歌手、播放状态、已播/总时长（读回）
-- [x] QQ 播放/暂停、上一首、下一首（SMTC 读回）
-- [x] 网易云当前歌曲、歌手、播放状态（窗口标题 + 音频电平）
-- [x] 两家公开歌单搜索、歌单歌曲列表（官方公开接口）
-- [x] 官方公开分享链接打开完整曲目（仅公开；隐藏/缺项拒绝；用户编号自动列表未上线）
-- [x] 网页（Edge）主界面、搜索、歌单详情
-- [x] 安卓 APK 构建/签名、模拟器安装、配对、QQ 跨设备控制
-- [x] 平台适配重构后回归：`/api/caps`、`/api/state`、`/api/act`、`/api/play` 拒绝路径
-- [ ] 真实安卓手机安装与跨设备控制（本机无真机）
-- [ ] 网易云播放控制（无点击方案不支持）
-- [ ] QQ 拖动进度、播放模式、整单播放、账号歌单、队列
+## 7. 更新检查与发版
 
-### macOS（代码完成，待真机）
+- 电脑端启动后后台检查 GitHub Releases 最新标签，与 `package.json` 版本比较；`GET /api/update` 给手机页返回缓存结果，发现新版本时网页顶部提示，不中断播放。
+- 安卓 App 在启动/回到前台/网络恢复时检查最近 Releases 中的带 APK 版本，只有 APK 版本高于已安装 `versionName` 才提示；纯前端/电脑端发布不触发 App 更新提示。APK 更新需用户确认并完成系统安装确认。
+- 版本号、热更新边界、签名 APK 与 Release 资源命名以 `docs/RELEASE.md` 为准；只提交代码到 `main` 不等于发布，正式发版才提升版本、打 tag 并上传资源。
 
-- [x] 平台适配层与共用网页/服务（单元测试通过）
-- [x] 只读检测运行状态、Info.plist Scheme
-- [x] 无 Scheme/无客户端/非法 ID 时不发 `open`
-- [x] `open -g` 参数与 base64 payload 的单元测试
-- [ ] 真实 Mac 上启动 `start.sh`、配对、`/api/health` 返回 `os:darwin`
-- [ ] 真实 Mac 上确认 `open -g` 不改变前台应用
-- [ ] 真实 Mac 上确认网易云 playlist/play 是否出声
-- [ ] 真实 Mac 上确认 QQ 歌单是否打开
-- [ ] 真实 Mac 上确认无歌名/状态时界面显示 `—` 且按钮禁用
+## 8. 验证与未验证边界
+
+- 当前自动化测试覆盖：适配器与 CDP 传输、Chrome 服务、两站播控/首播激活/失败降级、队列添加/去重/调序、歌单整队替换、公开分享链接与完整曲目、歌词、音量控件与读回、更新检查、打包清单。
+- 已有 Windows 隔离真实 Chrome 实测记录（复制专用配置，不触碰在使用窗口）：两站队列点歌、歌单整单/按索引点歌、播放/暂停、上一首/下一首、受控首播成功与失败路径、队列顺序/索引恢复；QQ 在清除站点交互记忆时可复现官网提示并被单次点击激活。
+- 明确未验证/受条件限制：真实 Mac 上最新首播受控点击与 QQ 队列/重开焦点表现需真机复验；真实安卓手机（仅有模拟器记录）和真实扬声器切换无重叠需人工确认；平台会员/版权/试听限制由官网决定，产品不绕过。
