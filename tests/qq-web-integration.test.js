@@ -1433,3 +1433,56 @@ test('QQ 网页集成：播放整张省略 index 仍从歌单第 1 首（index 0
     await h.close();
   }
 });
+
+test('QQ 网页集成（Chrome 授权点击）：队列点播首播不被手机网关提前拦下，交给适配器受控激活', async () => {
+  const h = await startHarness({
+    adapterOptions: {
+      visible: true,
+      userActivated: false,
+      currentMid: WARPATH,
+      queueMids: [WARPATH, SHANGSHANGQIAN],
+      officialPromptClick: true
+    },
+    env: { QQ_WEB_ENABLED: '1', QQ_WEB_MODE: 'visible', QQ_WEB_PROFILE_DIR: 'C:\\safe\\qq-visible-profile' },
+    serverOptions: { qqWebOfficialPromptClick: true }
+  });
+  try {
+    let queuePlayCalls = 0;
+    h.adapter.queuePlay = async (index) => {
+      queuePlayCalls++;
+      return {
+        ok: true,
+        action: 'queue-play',
+        selected: true,
+        selectedMid: SHANGSHANGQIAN,
+        queueIndex: Number(index),
+        mid: SHANGSHANGQIAN,
+        title: '上上签',
+        artist: '幸儿ECHASL',
+        album: '上上签',
+        playing: true,
+        status: 'Playing',
+        verified: true,
+        position: 1.5,
+        duration: 246,
+        userActivated: true,
+        officialPromptClick: true,
+        queueRestored: true
+      };
+    };
+    const played = await h.api('/api/queue', {
+      method: 'POST',
+      body: { platform: 'qq', action: 'play', index: 1 }
+    });
+    assert.equal(played.status, 200, played.text);
+    assert.equal(played.json.ok, true, played.text);
+    assert.equal(played.json.action, 'queue-play');
+    assert.equal(played.json.selected, true);
+    assert.equal(played.json.verified, true);
+    assert.equal(played.json.mid, SHANGSHANGQIAN);
+    assert.equal(played.json.officialPromptClick, true);
+    assert.equal(queuePlayCalls, 1, '官方受控点击开启时队列点播应由适配器执行而不是被手机网关提前拒绝');
+  } finally {
+    await h.close();
+  }
+});

@@ -835,7 +835,7 @@ function createServer(options = {}) {
           ...(base.notes || {}),
           qqWeb: ready
             ? (visible
-              ? 'QQ 音乐专用有界面播放器已连接：登录由同一个专用浏览器配置保存，后续启动自动复用；未登录时手机页和电脑入口都会给出登录引导。首次播放若被浏览器拦截，请在电脑专用窗口手动点一次播放；之后手机可暂停、续播、切歌、拖进度、切模式和点队列。'
+              ? 'QQ 音乐专用有界面播放器已连接：登录由同一个专用浏览器配置保存，后续启动自动复用；未登录时手机页和电脑入口都会给出登录引导。首次播放若被浏览器拦截，官网出现明确提示时会受控点击官方“开始播放”一次；仍未开始再按提示在电脑专用窗口手动点一次。之后手机可暂停、续播、切歌、拖进度、切模式和点队列。'
               : 'QQ 音乐官网后台控制已启用：登录由专用浏览器配置保存；歌单选曲按官方歌曲标识交给电脑专用浏览器，状态与进度以实际读回为准，未确认播放不报成功。')
             : (visible
               ? 'QQ 音乐官网控制已开启，但电脑上的专用有界面播放器尚未运行：请重开 QQ 音乐专用 Chrome 窗口。'
@@ -1043,8 +1043,9 @@ function createServer(options = {}) {
           if (!Number.isInteger(index) || index < 0) {
             return json(res, { ok: false, code: 'queue-index-invalid', error: '队列位置不正确' }, 400);
           }
+          const officialPromptClick = typeof qqWeb.officialPromptClickEnabled === 'function' && qqWeb.officialPromptClickEnabled() === true;
           const gate = typeof qqWeb.selectionGate === 'function'
-            ? await qqWeb.selectionGate()
+            ? await qqWeb.selectionGate({ officialPromptClick })
             : (typeof qqWeb.controlGate === 'function' ? await qqWeb.controlGate() : await qqWeb.preflight());
           if (!gate.ok) {
             const firstPlay = gate.code === 'needs-user-gesture';

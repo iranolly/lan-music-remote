@@ -314,6 +314,10 @@ function createFakeWorld(overrides = {}) {
           this.activationBackup = { state: JSON.parse(JSON.stringify(this.state)) };
           return { ok: true, hadQueue: Boolean(this.state.hasStoredQueue !== false) };
         }
+        if (expression.includes('/* op:clear-activation-queue */')) {
+          this.clearBackupCalls = (this.clearBackupCalls || 0) + 1;
+          return { ok: true };
+        }
         if (expression.includes('/* op:restore-activation-queue */')) {
           this.restoreCalls++;
           if (!this.activationBackup) return { ok: false, code: 'no-backup' };
@@ -1542,14 +1546,15 @@ async function officialPromptAdapterWorld(overrides = {}) {
       queueCurrentMid: WARPATH,
       queueCount: 2,
       ...(overrides.pageState || {})
-    }
+    },
+    ...(overrides.storedQueue ? { storedQueue: overrides.storedQueue } : {})
   });
   const adapter = createQQWebAdapter(fastOptions({
     enabled: true,
     preserveDocument: true,
     requireObservedAutoplayBlock: true,
     bootstrapEmptyQueue: true,
-    allowOfficialPromptClick: true,
+    allowOfficialPromptClick: overrides.allowOfficialPromptClick !== false,
     sessionFactory: world.factory
   }));
   await adapter.start();
@@ -2119,5 +2124,187 @@ test('QQ 适配器：当前曲为目标且已激活/播放中点歌单仍整队�
       await adapter.close();
       cleanup(opts.profileDir);
     }
+  }
+});
+
+test('QQ Chrome 首次提示点击：队列点播其他曲目时置首重载、点击一次并恢复原队列与当前曲', async () => {
+  const { adapter, session } = await officialPromptAdapterWorld({
+    storedQueue: { queue: officialQueue(), index: 0 }
+  });
+  try {
+    const played = await adapter.queuePlay(1);
+    assert.equal(played.ok, true, JSON.stringify(played));
+    assert.equal(played.selected, true);
+    assert.equal(played.selectedMid, NEXT_TRACK);
+    assert.equal(played.action, 'queue-play');
+    assert.equal(played.queueIndex, 1);
+    assert.equal(played.mid, NEXT_TRACK);
+    assert.equal(played.title, '上上签');
+    assert.equal(played.playing, true);
+    assert.equal(played.verified, true);
+    assert.equal(played.userActivated, true);
+    assert.equal(played.officialPromptClick, true);
+    assert.equal(played.queueRestored, true);
+    assert.equal(session.documentLoads, 1, '目标曲非当前曲时应先置首并重载同一个官网播放器');
+    assert.equal(session.backupCalls, 1);
+    assert.equal(session.activationCalls.length, 1, '一次队列点播只允许点击官方“开始播放”一次');
+    assert.equal(session.activationCalls[0].userActivatedBefore, false);
+    assert.equal(session.queueSyncs.length, 2);
+    assert.equal(session.queueSyncs[0].queue[0].mid, NEXT_TRACK, '激活前应把目标曲放在队列首位');
+    assert.equal(session.queueSyncs[0].target, NEXT_TRACK);
+    assert.deepEqual(session.queueSyncs[1].queue.map((song) => song.mid), [WARPATH, NEXT_TRACK], '激活后应恢复原队列顺序');
+    assert.equal(session.queueSyncs[1].target, NEXT_TRACK);
+    assert.equal(session.state.mid, NEXT_TRACK);
+    assert.equal(session.state.playing, true);
+    assert.deepEqual(session.state.queue, [WARPATH, NEXT_TRACK]);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('QQ Chrome 首次提示点击：队列点当前曲只点击一次提示，不重载也不多改队列', async () => {
+  const { adapter, session } = await officialPromptAdapterWorld({
+    storedQueue: { queue: officialQueue(), index: 0 }
+  });
+  try {
+    const played = await adapter.queuePlay(0);
+    assert.equal(played.ok, true, JSON.stringify(played));
+    assert.equal(played.selected, true);
+    assert.equal(played.queueIndex, 0);
+    assert.equal(played.mid, WARPATH);
+    assert.equal(played.playing, true);
+    assert.equal(played.verified, true);
+    assert.equal(played.officialPromptClick, true);
+    assert.equal(played.queueRestored, true);
+    assert.equal(session.documentLoads, 0, '目标已是当前曲时不应重载页面');
+    assert.equal(session.activationCalls.length, 1);
+    assert.equal(session.queueSyncs.length, 1);
+    assert.deepEqual(session.queueSyncs[0].queue.map((song) => song.mid), [WARPATH, NEXT_TRACK]);
+    assert.equal(session.queueSyncs[0].target, WARPATH);
+    assert.equal(session.state.mid, WARPATH);
+    assert.equal(session.state.playing, true);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('QQ Chrome 首次提示点击：未激活窗口点下一首/上一首时切到相邻曲并只点击一次提示', async () => {
+  const scenarios = [
+    { action: 'next', start: WARPATH, storedIndex: 0, expectMid: NEXT_TRACK, expectIndex: 1 },
+    { action: 'prev', start: NEXT_TRACK, storedIndex: 1, expectMid: WARPATH, expectIndex: 0 }
+  ];
+  for (const scenario of scenarios) {
+    const label = `${scenario.action} -> ${scenario.expectMid}`;
+    const { adapter, session } = await officialPromptAdapterWorld({
+      storedQueue: { queue: officialQueue(), index: scenario.storedIndex }
+    });
+    try {
+      if (scenario.start === NEXT_TRACK) {
+        session.setTrack(NEXT_TRACK);
+        session.state.queue = [WARPATH, NEXT_TRACK];
+        session.state.queueFirstMid = WARPATH;
+        session.state.queueCurrentMid = NEXT_TRACK;
+        session.state.queueCount = 2;
+        session.state.docInitialIndex = 1;
+        session.state.flags = { autoplayBlocked: true };
+        session.state.userActivated = false;
+        session.state.playing = false;
+      }
+      await adapter.status();
+      const played = await adapter.act(scenario.action);
+      assert.equal(played.ok, true, `${label}: ${JSON.stringify(played)}`);
+      assert.equal(played.action, scenario.action, label);
+      assert.equal(played.switched, true, label);
+      assert.equal(played.mid, scenario.expectMid, label);
+      assert.equal(played.queueIndex, scenario.expectIndex, label);
+      assert.equal(played.playing, true, label);
+      assert.equal(played.verified, true, label);
+      assert.equal(played.officialPromptClick, true, label);
+      assert.equal(played.queueRestored, true, label);
+      assert.equal(session.documentLoads, 1, `${label}: 应先置首相邻目标曲并重载官网播放器`);
+      assert.equal(session.activationCalls.length, 1, `${label}: 只允许点击官方提示一次`);
+      assert.equal(session.activationCalls[0].userActivatedBefore, false, label);
+      assert.equal(session.queueSyncs.length, 2, label);
+      assert.equal(session.queueSyncs[0].queue[0].mid, scenario.expectMid, `${label}: 激活前目标曲应在队列首位`);
+      assert.deepEqual(session.queueSyncs[1].queue.map((song) => song.mid), [WARPATH, NEXT_TRACK], `${label}: 激活后应恢复原队列顺序`);
+      assert.equal(session.queueSyncs[1].target, scenario.expectMid, label);
+      assert.deepEqual(session.state.queue, [WARPATH, NEXT_TRACK], label);
+      assert.equal(session.state.mid, scenario.expectMid, label);
+    } finally {
+      await adapter.close();
+    }
+  }
+});
+
+test('QQ Chrome 首次提示点击：播放坞播放/暂停与播放入口未激活时只点击一次，激活后不重复点击', async () => {
+  const mediaTracks = {
+    [WARPATH]: { ...FAKE_TRACKS[WARPATH], hasMedia: true },
+    [NEXT_TRACK]: { ...FAKE_TRACKS[NEXT_TRACK], hasMedia: true }
+  };
+  let { adapter, session } = await officialPromptAdapterWorld({ tracks: mediaTracks });
+  try {
+    await adapter.status();
+    const played = await adapter.act('toggle');
+    assert.equal(played.ok, true, JSON.stringify(played));
+    assert.equal(played.action, 'toggle');
+    assert.equal(played.toggleDirection, 'play');
+    assert.equal(played.playing, true);
+    assert.equal(played.verified, true);
+    assert.equal(played.userActivated, true);
+    assert.equal(played.officialPromptClick, true);
+    assert.equal(session.activationCalls.length, 1);
+    assert.equal(session.activationCalls[0].userActivatedBefore, false);
+    assert.equal(session.documentLoads, 0, '当前曲首次提示点击不重载页面');
+    assert.equal(session.queueSyncs.length, 0, '当前曲首次提示点击不改写队列');
+    const paused = await adapter.act('toggle');
+    assert.equal(paused.ok, true, JSON.stringify(paused));
+    assert.equal(paused.playing, false);
+    assert.equal(paused.toggleDirection, 'pause');
+    assert.equal(session.activationCalls.length, 1, '暂停不应再次点击官方提示');
+    const resumed = await adapter.act('toggle');
+    assert.equal(resumed.ok, true, JSON.stringify(resumed));
+    assert.equal(resumed.playing, true);
+    assert.equal(resumed.verified, true);
+    assert.equal(resumed.toggleDirection, 'play');
+    assert.notEqual(resumed.officialPromptClick, true, '已激活页面不再调用官方提示点击');
+    assert.equal(session.activationCalls.length, 1);
+  } finally {
+    await adapter.close();
+  }
+  ({ adapter, session } = await officialPromptAdapterWorld());
+  try {
+    await adapter.status();
+    const played = await adapter.act('play');
+    assert.equal(played.ok, true, JSON.stringify(played));
+    assert.equal(played.action, 'play');
+    assert.equal(played.playing, true);
+    assert.equal(played.verified, true);
+    assert.equal(played.userActivated, true);
+    assert.equal(played.officialPromptClick, true);
+    assert.equal(played.mid, WARPATH);
+    assert.equal(session.activationCalls.length, 1);
+    assert.equal(session.documentLoads, 0);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('QQ Chrome 首次提示点击：关闭受控点击时仍如实返回需手动激活，不点击也不改队列', async () => {
+  const { adapter, session } = await officialPromptAdapterWorld({ allowOfficialPromptClick: false });
+  try {
+    await adapter.status();
+    const toggled = await adapter.act('toggle');
+    assert.equal(toggled.ok, false, JSON.stringify(toggled));
+    assert.equal(toggled.code, 'needs-user-gesture');
+    assert.equal(toggled.playing, false);
+    assert.equal(session.activationCalls.length, 0);
+    assert.equal(session.queueSyncs.length, 0);
+    const next = await adapter.act('next');
+    assert.equal(next.ok, false, JSON.stringify(next));
+    assert.equal(next.code, 'needs-user-gesture');
+    assert.equal(session.activationCalls.length, 0);
+    assert.equal(session.queueSyncs.length, 0);
+  } finally {
+    await adapter.close();
   }
 });

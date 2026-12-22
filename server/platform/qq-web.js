@@ -2932,6 +2932,7 @@ function createQQWebAdapter(options = {}) {
               verifiedState = normalizeState(afterRestore);
             }
           }
+          await clearActivationBackupLocked();
           return {
             ...verifiedState,
             ok: true,
@@ -2961,6 +2962,315 @@ function createQQWebAdapter(options = {}) {
       (latestState && latestState.error) || '点击官方开始播放后未观察到连续进度',
       latestSnap || beforeSnap
     );
+  }
+
+  function canAutoClickOfficialPrompt() {
+    return Boolean(
+      enabled && allowOfficialPromptClick && session && session.isAlive() &&
+      typeof session.activateOfficialPrompt === 'function'
+    );
+  }
+
+  async function clearActivationBackupLocked() {
+    if (!session || !session.isAlive()) return;
+    try {
+      await session.evaluate(
+        guardExpression(origin, '/* op:clear-activation-queue */',
+          '(() => { try { sessionStorage.removeItem("__lmrQQActivationQueueBackup"); return { ok: true }; } catch { return { ok: false }; } })()'),
+        { awaitPromise: false, timeout: evaluateTimeoutMs }
+      );
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+    }
+  }
+
+  async function readStoredQueueLocked() {
+    if (!session || !session.isAlive()) return null;
+    try {
+      const stored = await session.evaluate(storedQueueExpression(origin), {
+        awaitPromise: false,
+        timeout: evaluateTimeoutMs
+      });
+      if (stored && stored.ok === true && Array.isArray(stored.queue) && stored.queue.length) {
+        const queue = stored.queue.filter(song => song && isValidMid(String(song.mid || song.songmid || '').trim()));
+        if (queue.length) return { queue, index: Number.isInteger(stored.index) ? stored.index : 0 };
+      }
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+    }
+    return null;
+  }
+
+  function stepTargetFromStoredQueue(beforeSnap, queueInfo, direction) {
+    if (!queueInfo || !Array.isArray(queueInfo.queue) || queueInfo.queue.length < 2) return null;
+    const queue = queueInfo.queue;
+    let currentIndex = queue.findIndex(song =>
+      String(song && (song.mid || song.songmid) || '').trim() === beforeSnap.mid);
+    if (currentIndex < 0 && Number.isInteger(queueInfo.index) && queue[queueInfo.index]) {
+      const storedMid = String(queue[queueInfo.index].mid || queue[queueInfo.index].songmid || '').trim();
+      if (storedMid === beforeSnap.mid) currentIndex = queueInfo.index;
+    }
+    if (currentIndex < 0) return null;
+    const index = direction === 'next'
+      ? (currentIndex + 1) % queue.length
+      : (currentIndex - 1 + queue.length) % queue.length;
+    const mid = String(queue[index] && (queue[index].mid || queue[index].songmid) || '').trim();
+    return isValidMid(mid) ? { index, mid } : null;
+  }
+
+  async function restoreActivationQueueAfterSuccessLocked(originalQueue, expectedMid) {
+    if (!Array.isArray(originalQueue) || !originalQueue.length) return { restored: null, snapshot: null };
+    let queue = originalQueue;
+    try {
+      const refreshed = await refreshQueueForAccount(queue);
+      if (refreshed.ok) queue = refreshed.queue;
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+    }
+    let response = null;
+    try {
+      response = await session.evaluate(selectQueueExpression(origin, queue, expectedMid), {
+        awaitPromise: false,
+        timeout: evaluateTimeoutMs
+      });
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+    }
+    await sleep(Math.max(1, pollMs));
+    let afterSnap = null;
+    try {
+      afterSnap = await readCurrentSnapshot();
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+    }
+    return { restored: Boolean(response && response.ok !== false), snapshot: afterSnap };
+  }
+
+  // 首次播放自动激活：官网出现官方“开始播放”提示时，只受控点击该提示按钮一次。
+  // 目标曲不是当前曲或提示指向目标不一致时，先把目标置首并重载同一个官网播放器
+  // （沿用 select 已验证的做法），点击激活后恢复原队列顺序并保持目标曲为当前曲。
+  async function activateFirstPlayTargetLocked(targetMid, options = {}) {
+    const action = options.action || 'play';
+    const mid = String(targetMid || '');
+    if (!isValidMid(mid)) {
+      return baseState({ ok: false, action, code: 'no-track', error: '尚未选择 QQ 音乐歌曲' });
+    }
+    if (!canAutoClickOfficialPrompt()) {
+      return baseState({ ok: false, action, code: 'needs-user-gesture', error: '首次播放被浏览器拦截，未执行自动点击' });
+    }
+    let beforeSnap;
+    try {
+      beforeSnap = await readSnapshotResilientLocked();
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+      return baseState({
+        ok: false, action, running: Boolean(session && session.isAlive()),
+        code: error.code || 'page-not-ready', error: error.message || '官网播放器尚未加载完成'
+      });
+    }
+    if (!beforeSnap || beforeSnap.__wrongPage) {
+      return baseState({ ok: false, action, code: 'wrong-page', error: '官网页面跳转到了播放器以外' });
+    }
+    const beforeState = normalizeState(beforeSnap, { action });
+    if (beforeState.loginRequired || beforeSnap.flags.restricted || beforeSnap.flags.playbackError) {
+      return { ...beforeState, ok: false, action };
+    }
+    let stored = Array.isArray(options.queue) && options.queue.length
+      ? { queue: options.queue, index: Number.isInteger(options.queueIndex) ? options.queueIndex : 0 }
+      : await readStoredQueueLocked();
+
+    // 当前页已经是目标曲且官网提示的队列目标也指向它：不重载、不改队列，只点击那一次。
+    if (beforeSnap.mid === mid && beforeSnap.userActivated !== true) {
+      let prompt = null;
+      try {
+        prompt = await probeOfficialPromptLocked();
+      } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed') throw error;
+        prompt = null;
+      }
+      const promptTarget = prompt && prompt.ok === true ? String(prompt.queueCurrentMid || prompt.queueFirstMid || '') : '';
+      if (prompt && prompt.ok === true && promptTarget === mid) {
+        lastMid = mid;
+        lastUrl = basePlayerUrl();
+        const direct = await actionOfficialPromptClickLocked(beforeSnap, {
+          expectedMid: mid,
+          ...(options.restoreQueue === true && stored && stored.queue.some(song => String(song.mid || song.songmid || '').trim() === mid)
+            ? { originalQueue: stored.queue } : {})
+        });
+        if (direct.ok) await clearActivationBackupLocked();
+        return direct;
+      }
+    }
+
+    if (!stored) {
+      return { ...beforeState, ok: false, action, code: 'queue-unavailable', error: '无法读取 QQ 播放队列，未执行首播点击' };
+    }
+    let activationQueue = stored.queue;
+    const targetSong = activationQueue.find(song => String(song && (song.mid || song.songmid) || '').trim() === mid);
+    if (!targetSong) {
+      return { ...beforeState, ok: false, action, code: 'song-not-in-queue', error: '目标歌曲不在当前官网队列中' };
+    }
+    try {
+      const refreshed = await refreshQueueForAccount(activationQueue);
+      if (refreshed.ok) activationQueue = refreshed.queue;
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+    }
+    let backup = null;
+    try {
+      backup = await session.evaluate(backupActivationQueueExpression(origin), {
+        awaitPromise: false,
+        timeout: evaluateTimeoutMs
+      });
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+    }
+    if (!backup || backup.ok !== true) {
+      return { ...beforeState, ok: false, action, code: 'storage-unavailable', error: '官网页面无法保存当前播放队列，未改动播放器' };
+    }
+    const targetFirst = [
+      activationQueue.find(song => String(song && (song.mid || song.songmid) || '').trim() === mid),
+      ...activationQueue.filter(song => String(song && (song.mid || song.songmid) || '').trim() !== mid)
+    ];
+    let written = null;
+    try {
+      written = await session.evaluate(selectQueueExpression(origin, targetFirst, mid), {
+        awaitPromise: false,
+        timeout: evaluateTimeoutMs
+      });
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+    }
+    if (!written || written.ok === false) {
+      try { await restoreActivationBackupLocked(); } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed') throw error;
+      }
+      return {
+        ...beforeState, ok: false, action,
+        code: (written && written.code) || 'storage-write-failed',
+        error: '官网页面没有接受队列切换，未执行首播点击'
+      };
+    }
+    let loaded = null;
+    try {
+      await session.navigate(basePlayerUrl());
+      const deadline = now() + sameDocumentSwitchTimeoutMs;
+      while (now() < deadline) {
+        await sleep(Math.max(1, pollMs));
+        let snap = null;
+        try {
+          snap = await readSnapshotRaw();
+        } catch (error) {
+          if (isTransportError(error) || error.code === 'page-closed') throw error;
+          continue;
+        }
+        if (!snap || snap.__wrongPage) continue;
+        if (snap.pageReady && snap.mid === mid) { loaded = snap; break; }
+      }
+    } catch (error) {
+      try { await restoreActivationBackupLocked(); } catch (restoreError) {
+        if (isTransportError(restoreError) || restoreError.code === 'page-closed') throw restoreError;
+      }
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+      return { ...beforeState, ok: false, action, code: error.code || 'navigation-failed', error: error.message || '官网播放器重新载入失败' };
+    }
+    if (!loaded) {
+      try { await restoreActivationBackupLocked(); } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed') throw error;
+      }
+      return { ...beforeState, ok: false, action, code: 'track-not-changed', error: '官网播放器重新载入后没有定位到指定歌曲' };
+    }
+    lastMid = mid;
+    lastUrl = basePlayerUrl();
+    const originalQueue = options.restoreQueue !== false ? stored.queue : null;
+    const finishAutoPlayed = async (verified) => {
+      let queueRestored = null;
+      let finalSnap = verified.state || null;
+      if (originalQueue && originalQueue.length) {
+        const restoredResult = await restoreActivationQueueAfterSuccessLocked(originalQueue, mid);
+        queueRestored = restoredResult.restored;
+        if (restoredResult.snapshot) {
+          finalSnap = normalizeState(restoredResult.snapshot, { action });
+          if (restoredResult.snapshot.mid !== mid || !snapPlaybackActive(restoredResult.snapshot)) {
+            return {
+              ...finalSnap, ok: false, action, code: 'playback-stopped',
+              error: '恢复播放队列后未能确认目标歌曲继续播放，已取消',
+              officialPromptClick: false, queueRestored
+            };
+          }
+        }
+      }
+      await clearActivationBackupLocked();
+      lastErrorCode = null;
+      return {
+        ...(finalSnap || verified.state),
+        ok: true, action, verified: true, already: false, officialPromptClick: false,
+        ...(queueRestored === null ? {} : { queueRestored })
+      };
+    };
+    // 重载后等页面落定：要么已自动开始播放（浏览器放行），要么官网提示出现等待那一次受控点击。
+    // 不立即判定“提示缺失”，否则浏览器记住站点交互后自动续播会被误报失败。
+    let autoPlaySnap = null;
+    let promptSnap = null;
+    let promptSeen = false;
+    const settleDeadline = now() + Math.max(800, Math.min(5000, trackSwitchTimeoutMs || 5000));
+    while (now() < settleDeadline) {
+      let snap = null;
+      try {
+        snap = await readSnapshotRaw();
+      } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed') throw error;
+        snap = null;
+      }
+      if (snap && snap.pageReady && !snap.__wrongPage && snap.mid === mid) {
+        const state = normalizeState(snap, { action });
+        if (state.playing) { autoPlaySnap = snap; break; }
+        if (snap.flags.loginRequired || snap.flags.restricted || snap.flags.playbackError) break;
+        let prompt = null;
+        try {
+          prompt = await probeOfficialPromptLocked();
+        } catch (error) {
+          if (isTransportError(error) || error.code === 'page-closed') throw error;
+          prompt = null;
+        }
+        if (prompt && prompt.ok === true) {
+          const promptTarget = String(prompt.queueCurrentMid || prompt.queueFirstMid || '');
+          if (promptTarget === mid) { promptSnap = snap; promptSeen = true; break; }
+        }
+      }
+      await sleep(Math.max(1, pollMs));
+    }
+    if (autoPlaySnap) {
+      const verified = await waitForProgressLocked();
+      if (verified.ok) return await finishAutoPlayed(verified);
+      const fresh = await safeReadSnapshotDirect();
+      if (fresh) promptSnap = fresh;
+    }
+    if (promptSeen && promptSnap) {
+      const clickedResult = await actionOfficialPromptClickLocked(promptSnap, {
+        expectedMid: mid,
+        ...(originalQueue ? { originalQueue } : {})
+      });
+      if (clickedResult.ok) {
+        await clearActivationBackupLocked();
+        lastMid = mid;
+        lastUrl = basePlayerUrl();
+        lastErrorCode = null;
+      }
+      return clickedResult;
+    }
+    const currentSnap = promptSnap || await safeReadSnapshotDirect() || loaded;
+    const clickedResult = await actionOfficialPromptClickLocked(currentSnap, {
+      expectedMid: mid,
+      ...(originalQueue ? { originalQueue } : {})
+    });
+    if (clickedResult.ok) {
+      await clearActivationBackupLocked();
+      lastMid = mid;
+      lastUrl = basePlayerUrl();
+      lastErrorCode = null;
+    }
+    return clickedResult;
   }
 
   async function actionPlayLocked(context = {}) {
@@ -3057,16 +3367,31 @@ function createQQWebAdapter(options = {}) {
     if (beforeSnap.media.length > 1) {
       return { ...beforeState, ok: false, action: actionName, code: 'ambiguous-media', error: '页面中存在多个媒体播放器，无法安全控制' };
     }
-    if (beforeSnap.flags.autoplayBlocked && beforeSnap.userActivated !== true && !beforeState.playing) {
-      return {
-        ...beforeState,
-        ok: false,
-        action: actionName,
-        code: 'needs-user-gesture',
-        error: '浏览器要求先在官网页面手动点一次播放'
-      };
-    }
-    if (preserveDocument && beforeSnap.userActivated === false && !beforeState.playing && firstPlayBlocked(beforeSnap)) {
+    if (!beforeState.playing && (beforeSnap.flags.autoplayBlocked && beforeSnap.userActivated !== true ||
+        (preserveDocument && beforeSnap.userActivated === false && firstPlayBlocked(beforeSnap)))) {
+      if (canAutoClickOfficialPrompt()) {
+        const queueInfo = await readStoredQueueLocked();
+        const target = stepTargetFromStoredQueue(beforeSnap, queueInfo, direction);
+        if (target) {
+          const played = await activateFirstPlayTargetLocked(target.mid, {
+            action: actionName,
+            queue: queueInfo.queue,
+            queueIndex: queueInfo.index,
+            restoreQueue: true
+          });
+          if (played.ok) {
+            return {
+              ...played,
+              ok: true,
+              action: actionName,
+              verified: true,
+              switched: true,
+              queueIndex: target.index
+            };
+          }
+          return { ...played, action: actionName };
+        }
+      }
       return {
         ...beforeState,
         ok: false,
@@ -3649,6 +3974,40 @@ function createQQWebAdapter(options = {}) {
   }
 
   async function queuePlayLocked(index) {
+    const targetIndex = Number(index);
+    // 首次播放被 Chrome 拦截时：官网出现官方“开始播放”提示后只受控点击一次，
+    // 目标不在当前曲时先按官网队列把目标置首重载，激活后恢复原队列顺序并保持目标为当前曲。
+    if (canAutoClickOfficialPrompt() && Number.isInteger(targetIndex) && targetIndex >= 0) {
+      let beforeSnap = null;
+      try {
+        beforeSnap = await readPreserveBaseSnapshotLocked();
+      } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed' || error.code === 'wrong-page') throw error;
+        beforeSnap = null;
+      }
+      if (beforeSnap) {
+        const beforeState = normalizeState(beforeSnap, { action: 'queue-play' });
+        if (!beforeState.loginRequired && !beforeSnap.flags.restricted && !beforeSnap.flags.playbackError &&
+            !beforeState.playing && beforeSnap.userActivated !== true &&
+            (firstPlayBlocked(beforeSnap) || beforeSnap.userActivated === false)) {
+          const queueInfo = await readStoredQueueLocked();
+          const targetSong = queueInfo && queueInfo.queue[targetIndex];
+          const targetMid = targetSong ? String(targetSong.mid || targetSong.songmid || '').trim() : '';
+          if (queueInfo && isValidMid(targetMid)) {
+            const played = await activateFirstPlayTargetLocked(targetMid, {
+              action: 'queue-play',
+              queue: queueInfo.queue,
+              queueIndex: queueInfo.index,
+              restoreQueue: true
+            });
+            if (played.ok) {
+              return { ...played, ok: true, action: 'queue-play', queueIndex: targetIndex, selected: true, selectedMid: targetMid };
+            }
+            return { ...played, action: 'queue-play', queueIndex: targetIndex, selected: false, selectedMid: targetMid };
+          }
+        }
+      }
+    }
     const selected = await selectQueueIndexLocked(index);
     if (!selected.ok || !selected.selected) {
       return { ...selected, action: 'queue-play', selected: Boolean(selected.selected) };
@@ -4024,15 +4383,51 @@ function createQQWebAdapter(options = {}) {
         };
       }
       if (actionName === 'pause') return await actionPauseLocked();
-      if (actionName === 'play') return await actionPlayLocked(context || {});
+      if (actionName === 'play') {
+        // /api/play 的选曲首播自带 officialPromptClick 上下文，沿用原流程；
+        // 播放坞“播放”等直接调用在这里补上同一套受控官方提示点击。
+        if (!(context && context.officialPromptClick === true) && canAutoClickOfficialPrompt()) {
+          let snap = null;
+          try {
+            snap = await readSnapshotResilientLocked();
+          } catch (error) {
+            if (isTransportError(error) || error.code === 'page-closed') throw error;
+            snap = null;
+          }
+          if (snap) {
+            const state = normalizeState(snap, { action: actionName });
+            if (!state.loginRequired && !snap.flags.restricted && !snap.flags.playbackError &&
+                !state.playing && snap.userActivated !== true &&
+                (firstPlayBlocked(snap) || snap.userActivated === false)) {
+              const targetMid = isValidMid(snap.mid) ? snap.mid : lastMid;
+              if (isValidMid(targetMid)) {
+                return await activateFirstPlayTargetLocked(targetMid, { action: actionName });
+              }
+            }
+          }
+        }
+        return await actionPlayLocked(context || {});
+      }
       if (actionName === 'next' || actionName === 'prev') return await actionStepLocked(actionName);
       const snap = await readSnapshotResilientLocked();
       const state = normalizeState(snap);
       if (state.loginRequired || snap.flags.restricted || snap.flags.playbackError) {
         return { ...state, ok: false, action: 'toggle' };
       }
-      const result = state.playing ? await actionPauseLocked() : await actionPlayLocked();
-      return { ...result, action: 'toggle', toggleDirection: state.playing ? 'pause' : 'play' };
+      if (state.playing) {
+        const result = await actionPauseLocked();
+        return { ...result, action: 'toggle', toggleDirection: 'pause' };
+      }
+      if (canAutoClickOfficialPrompt() && snap.userActivated !== true &&
+          (firstPlayBlocked(snap) || snap.userActivated === false)) {
+        const targetMid = isValidMid(snap.mid) ? snap.mid : lastMid;
+        if (isValidMid(targetMid)) {
+          const result = await activateFirstPlayTargetLocked(targetMid, { action: 'toggle' });
+          return { ...result, action: 'toggle', toggleDirection: 'play' };
+        }
+      }
+      const result = await actionPlayLocked();
+      return { ...result, action: 'toggle', toggleDirection: 'play' };
     } catch (error) {
       if (isTransportError(error) || error.code === 'page-closed') {
         await dropSessionLocked();
