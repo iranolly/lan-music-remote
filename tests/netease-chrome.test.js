@@ -228,6 +228,7 @@ function makeSession(options = {}) {
     preview: false
   };
   let dead = false;
+  let ignoredPlayItemClick = false;
   const queueTracks = options.queue || [
     { id: '125', name: '目标曲', artist: '歌手', duration: 200 },
     { id: '126', name: '下一首', artist: '歌手', duration: 180 }
@@ -257,6 +258,10 @@ function makeSession(options = {}) {
       if (operation === 'browse') return true;
       if (operation === 'play-item') {
         calls.playItem++;
+        if (options.ignoreFirstPlayItemClick && !ignoredPlayItemClick && state.blocked) {
+          ignoredPlayItemClick = true;
+          return true;
+        }
         state.attempts++;
         if (options.keepOldTrackAfterPlayItem) {
           state.blocked = true;
@@ -399,13 +404,26 @@ test('网易云首播：常规路径阻塞时只通过页面内手势点击目�
   assert.equal(t.calls.clicks, 0);
   assert.equal(result.officialPlayClick, undefined);
 
-  // 目标按钮未通过页面校验：不点击、不假成功。
+  // 目标按钮未通过页面校验：不点击、不假成功；未点击失败只重试一次校验，不重复点击。
   t = makeSession({ clickFail: true });
   result = await createNeteaseWeb(() => t.session, opts).playItem('song', '125');
   assert.equal(result.ok, false);
   assert.equal(result.code, 'needs-user-gesture');
-  assert.equal(t.calls.gestures, 1);
+  assert.equal(t.calls.gestures, 2);
   assert.equal(t.calls.clicks, 0);
+  assert.equal(result.officialPlayClick, false);
+  assert.match(result.error, /未能自动点击官网播放按钮/);
+  assert.doesNotMatch(result.error, /再回手机重试/);
+
+  // 页面之前已被拦截过：详情页第一次点击若还没被页面处理器接管，不能被当成已响应而提前放弃。
+  t = makeSession({ initialId: 'old', initialBlocked: true, ignoreFirstPlayItemClick: true });
+  result = await createNeteaseWeb(() => t.session, opts).playItem('song', '125');
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.playing, true);
+  assert.equal(result.officialPlayClick, true);
+  assert.ok(t.calls.playItem >= 2, 'should retry the target play button when the first click was not handled');
+  assert.equal(t.calls.gestures, 1);
+  assert.equal(t.calls.clicks, 1);
 });
 
 test('网易云首播：重启后当前曲停在未激活状态时，手机按播放也会自动激活当前曲', async () => {
@@ -450,6 +468,8 @@ test('网易云首播边界：旧曲未切换、错曲、点击超时/断开/登
   assert.equal(result.id, 'old');
   assert.equal(t.calls.gestures, 0);
   assert.equal(t.calls.clicks, 0);
+  assert.match(result.error, /还没切到所选歌曲/);
+  assert.doesNotMatch(result.error, /再回手机重试/);
 
   // 点击后实际播成别的曲目：立即暂停并如实失败，不重试。
   t = makeSession({ afterClickWrongTrack: true });

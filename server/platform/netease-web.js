@@ -630,50 +630,146 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
     return recoverFirstPlay(verified);
   }
 
+  async function confirmProgress(current) {
+    const first = Number(current.position) || 0;
+    const advanced = await waitFor(status, state =>
+      state.ok && state.playing && (!current.id || state.id === current.id) && state.position > first,
+      Math.min(verifyMs, 1500));
+    return advanced ? { ...advanced, verified: true, selected: true } : null;
+  }
+
   async function recoverFirstPlay(verified) {
     if (!allowFirstPlayClick || !verified || verified.ok) return verified;
     if (verified.code !== 'needs-user-gesture' && verified.code !== 'playback-not-verified') return verified;
-    if (verified.loginRequired || !verified.id) return verified;
+    if (verified.loginRequired) return verified;
+    if (!verified.id) {
+      return verified.code === 'needs-user-gesture'
+        ? fail('needs-user-gesture', '未能确认当前曲目，无法自动激活首播；请重试或确认电脑网易云音乐窗口', 409, verified)
+        : verified;
+    }
     const current = await status();
-    if (!current?.ok || current.loginRequired || current.playing || current.activated === true ||
-        current.restricted || current.preview || current.id !== verified.id) return verified;
+    if (!current?.ok) {
+      if (current?.loginRequired) return fail('login-required', current.error || '请在电脑专用 Chrome 的网易云音乐窗口扫码登录', 409, current);
+      return fail('player-not-running', (current && current.error) || '电脑上的网易云专用窗口已断开，请重开窗口后重试', 503, current || verified);
+    }
+    if (current.loginRequired) return fail('login-required', current.error || '请在电脑专用 Chrome 的网易云音乐窗口扫码登录', 409, current);
+    if (current.restricted) return fail('playback-restricted', '网易云音乐提示当前曲目受限', 409, current);
+    if (current.preview) return fail('preview-only', '网易云音乐提示当前曲目仅可试听', 409, current);
+    if (current.playing) {
+      const confirmed = await confirmProgress(current);
+      if (confirmed) return confirmed;
+      return fail('playback-not-verified', '官网显示正在播放但未能确认进度，请稍后重试', 409, current);
+    }
+    if (current.id !== verified.id) {
+      return fail('track-changed', '电脑网易云曲目已经变化，未执行首播激活，请重试', 409, current);
+    }
+    if (current.activated === true) {
+      return fail('playback-not-verified', '官网已获得用户激活但仍未开始播放，请在手机重试或确认电脑窗口', 409, current);
+    }
     // 队列点播、上一首/下一首和播放栏按钮不走目标曲详情页的受控首播路径：
     // 未激活的新文档里可能被 Chrome 拦截或只换曲不出声。手机发起的切换同样
     // 只对该目标曲自己的官方“播放”按钮做一次受控点击，不让用户回电脑点或反复重试。
     return playItem('song', current.id);
   }
 
+  function firstPlayClickReason(code) {
+    switch (code) {
+      case 'frame-missing': return '没有找到官网歌曲页';
+      case 'frame-not-ready': return '官网歌曲页还没就绪';
+      case 'wrong-origin':
+      case 'wrong-frame-origin': return '官网页面地址异常';
+      case 'button-missing': return '官网没有找到这首歌的播放按钮';
+      case 'button-not-play': return '官网播放按钮当前显示为暂停状态';
+      case 'button-obscured': return '官网播放按钮当前被遮挡';
+      case 'button-offscreen': return '官网播放按钮当前不在可见区域';
+      default: return '官网播放按钮未能点击';
+    }
+  }
+
   async function clickFirstPlay(kind, id, before, blocks, blocked) {
-    if (!allowFirstPlayClick || !blocked || blocked.code !== 'needs-user-gesture' || blocked.loginRequired || blocked.activated === true) {
+    if (!allowFirstPlayClick || !blocked || blocked.code !== 'needs-user-gesture' || blocked.loginRequired) {
       return blocked;
     }
+    if (blocked.activated === true) {
+      return fail('playback-not-verified', '官网已获得用户激活但仍未开始播放，请在手机重试或确认电脑窗口', 409, blocked);
+    }
     const session = getSession();
-    if (!session || !session.isAlive() || typeof session.activateOfficialPrompt !== 'function') return blocked;
+    if (!session || !session.isAlive()) {
+      return fail('player-not-running', '电脑上的网易云专用窗口已断开，请重开窗口后重试', 503, blocked);
+    }
+    if (typeof session.activateOfficialPrompt !== 'function') {
+      return fail('needs-user-gesture', '当前浏览器会话不支持自动首播点击，请在电脑网易云音乐窗口点一次播放', 409, blocked);
+    }
     const current = await status();
     if (!current.ok) return current.loginRequired ? fail('login-required', current.error || '请在电脑专用 Chrome 的网易云音乐窗口扫码登录', 409, current) : current;
-    if (current.playing || current.activated === true || current.restricted || current.preview) return blocked;
-    if (kind === 'song' && current.id !== id) return blocked;
-    const clickMeta = { officialPlayClick: true, clickCount: 1 };
-    let clicked;
-    try {
-      clicked = await session.activateOfficialPrompt(
-        `(${pageOperation.toString()})(${JSON.stringify('play-button-click')}, ${JSON.stringify({ kind, id })})`,
-        { awaitPromise: false, timeout: 5000 }
-      );
-    } catch (error) {
-      const code = error && error.code;
-      if (code === 'input-click-disabled') return blocked;
-      if (code === 'browser-disconnected' || code === 'page-closed') {
-        return fail('browser-disconnected', '电脑上的网易云专用窗口已断开，请重开窗口后重试', 503, {
-          ...current, ...clickMeta, officialPlayClick: false, clickCount: 0
+    if (current.loginRequired) return fail('login-required', current.error || '请在电脑专用 Chrome 的网易云音乐窗口扫码登录', 409, current);
+    if (current.restricted) return fail('playback-restricted', '网易云音乐提示当前曲目受限', 409, current);
+    if (current.preview) return fail('preview-only', '网易云音乐提示当前曲目仅可试听', 409, current);
+    if (current.playing) {
+      const confirmed = await confirmProgress(current);
+      if (confirmed) return { ...confirmed, officialPlayClick: true, clickCount: 1 };
+      return fail('playback-not-verified', '官网显示正在播放但未能确认进度，请稍后重试', 409, current);
+    }
+    if (current.activated === true) {
+      return fail('playback-not-verified', '官网已获得用户激活但仍未开始播放，请在手机重试或确认电脑窗口', 409, { ...current, ...blocked });
+    }
+    let targetState = current;
+    if (kind === 'song' && current.id !== id) {
+      const settled = await waitFor(status, state =>
+        !state.ok || state.id === id || state.playing || state.activated === true,
+      Math.min(verifyMs, 1200));
+      if (settled && settled.ok && settled.playing) {
+        const confirmed = await confirmProgress(settled);
+        if (confirmed) return { ...confirmed, officialPlayClick: true, clickCount: 1 };
+      }
+      if (!settled || !settled.ok || (settled.id !== id && !settled.playing && settled.activated !== true)) {
+        return fail('needs-user-gesture', '电脑网易云还没切到所选歌曲，未执行首播点击；请确认电脑窗口页面后重试', 409, {
+          ...(settled && settled.ok ? settled : current), playing: false, playIntent: false, transport: false, status: 'Blocked',
+          officialPlayClick: false, clickCount: 0
         });
       }
-      return fail('needs-user-gesture', '自动点击官网播放按钮超时或失败，请在电脑网易云音乐窗口点一次播放', 409, {
-        ...current, playing: false, playIntent: false, transport: false, status: 'Blocked',
+      targetState = settled;
+    }
+    if (targetState.activated === true && !targetState.playing) {
+      return fail('playback-not-verified', '官网已获得用户激活但仍未开始播放，请在手机重试或确认电脑窗口', 409, targetState);
+    }
+    const clickMeta = { officialPlayClick: true, clickCount: 1 };
+    let clicked = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        clicked = await session.activateOfficialPrompt(
+          `(${pageOperation.toString()})(${JSON.stringify('play-button-click')}, ${JSON.stringify({ kind, id })})`,
+          { awaitPromise: false, timeout: 5000 }
+        );
+      } catch (error) {
+        const code = error && error.code;
+        if (code === 'input-click-disabled') {
+          return fail('needs-user-gesture', '当前浏览器会话不允许执行首播点击，请在电脑网易云音乐窗口点一次播放', 409, {
+            ...targetState, ...clickMeta, officialPlayClick: false, clickCount: 0
+          });
+        }
+        if (code === 'browser-disconnected' || code === 'page-closed') {
+          return fail('browser-disconnected', '电脑上的网易云专用窗口已断开，请重开窗口后重试', 503, {
+            ...targetState, ...clickMeta, officialPlayClick: false, clickCount: 0
+          });
+        }
+        return fail('needs-user-gesture', '自动点击官网播放按钮超时或失败，请在电脑网易云音乐窗口点一次播放', 409, {
+          ...targetState, playing: false, playIntent: false, transport: false, status: 'Blocked',
+          ...clickMeta, officialPlayClick: false, clickCount: 0
+        });
+      }
+      // 只有真正点下去（ok:true && clicked:1）才算一次点击；官网按钮尚未就绪等
+      // 未点击结果允许短暂等待后重试一次，不会造成重复点击。
+      if (clicked && clicked.ok === true && clicked.clicked === 1) break;
+      if (attempt === 0) await delay(250);
+    }
+    if (!clicked || clicked.ok !== true || clicked.clicked !== 1) {
+      const reason = !clicked ? '官网页面未响应' : firstPlayClickReason(clicked.code);
+      return fail('needs-user-gesture', `未能自动点击官网播放按钮（${reason}），未开始播放；请确认电脑网易云音乐窗口后重试`, 409, {
+        ...targetState, playing: false, playIntent: false, transport: false, status: 'Blocked',
         ...clickMeta, officialPlayClick: false, clickCount: 0
       });
     }
-    if (!clicked || clicked.ok !== true || clicked.clicked !== 1) return blocked;
     const expectedId = kind === 'song' ? id : '';
     const deadline = Date.now() + verifyMs;
     let previous = null;
@@ -727,6 +823,8 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
     if (!gate.ok) return gate;
     if (!await page('browse', `${kind}?id=${id}`)) return fail('page-not-ready', '网易云音乐内容页不可用');
     const blocks = getSession()?.info().autoplayBlocks;
+    const attemptsBefore = before.autoplayAttempts ?? 0;
+    const blockedBefore = before.code === 'needs-user-gesture' || before.autoplayBlocked === true;
     let clicked = false;
     for (let attempt = 0; attempt < 4; attempt++) {
       const ready = await waitFor(async () => Boolean(await page('play-item', { kind, id })), Boolean, attempt === 0 ? 7000 : 1200);
@@ -734,11 +832,13 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
       clicked = true;
       await delay(220);
       // The detail page can render its play button before its click handler is ready.
-      // Treat a click as effective only once the playbar/observer reacts; otherwise retry the same button.
+      // Treat a click as effective only once the playbar/observer shows a NEW reaction;
+      // a page that was already blocked before this click must not look like a reaction.
       const reacted = await waitFor(status, state =>
-        state.code === 'needs-user-gesture' || state.autoplayBlocked || state.playing ||
+        state.playing ||
         (state.id === id && before.id !== id) ||
-        (state.autoplayAttempts ?? 0) > (before.autoplayAttempts ?? 0), 1000);
+        (state.autoplayAttempts ?? 0) > attemptsBefore ||
+        (!blockedBefore && (state.code === 'needs-user-gesture' || state.autoplayBlocked)), 1000);
       if (reacted) break;
       await delay(300);
     }
