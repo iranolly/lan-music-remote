@@ -78,6 +78,8 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
     private static final int COLOR_BG = 0xFF111214;
@@ -102,8 +104,11 @@ public class MainActivity extends Activity {
     private static final String NOTICE_NETWORK = "network";
     private static final String NOTICE_ERROR = "error";
 
-    private static final String UPDATE_API_URL = "https://api.github.com/repos/iranolly/lan-music-remote/releases/latest";
+    private static final String UPDATE_API_URL = "https://api.github.com/repos/iranolly/lan-music-remote/releases?per_page=30";
+    private static final String UPDATE_RELEASES_URL = "https://github.com/iranolly/lan-music-remote/releases";
     private static final String UPDATE_APK_FILE = "update.apk";
+    private static final long UPDATE_CHECK_COOLDOWN_MS = 10 * 60 * 1000L;
+    private static final long UPDATE_RETRY_COOLDOWN_MS = 60 * 1000L;
     private static final int UPDATE_IDLE = 0;
     private static final int UPDATE_DOWNLOADING = 1;
     private static final int UPDATE_ERROR = 2;
@@ -171,6 +176,9 @@ public class MainActivity extends Activity {
     private UpdateInfo updateInfo;
     private boolean updateDismissed;
     private boolean updateDownloading;
+    private boolean updateCheckRunning;
+    private boolean updateCheckFailed;
+    private long lastUpdateCheckAt;
     private boolean waitingInstallPermission;
     private int updateState = UPDATE_IDLE;
     private int updateProgress;
@@ -219,6 +227,16 @@ public class MainActivity extends Activity {
         String sha256 = "";
     }
 
+    private static class UpdateCheckOutcome {
+        final boolean ok;
+        final UpdateInfo info;
+
+        UpdateCheckOutcome(boolean ok, UpdateInfo info) {
+            this.ok = ok;
+            this.info = info;
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -233,7 +251,7 @@ public class MainActivity extends Activity {
         loadConns();
         registerNetCallback();
         initialRoute();
-        startUpdateCheck();
+        maybeStartUpdateCheck();
     }
 
     private void styleWindow() {
@@ -251,6 +269,7 @@ public class MainActivity extends Activity {
             @Override
             public void run() {
                 resumeUpdateAfterPermission();
+                maybeStartUpdateCheck();
                 scheduleNetworkCheck(120);
             }
         }, 120);
@@ -1004,6 +1023,8 @@ public class MainActivity extends Activity {
             return;
         }
         lastKnownNetKey = now.key;
+        if (updateCheckFailed) lastUpdateCheckAt = 0;
+        maybeStartUpdateCheck();
         if (screen == Screen.WEB || screen == Screen.LOADING) {
             String base = activeBase;
             if (base != null && sessionNetKey != null && !TextUtils.equals(sessionNetKey, now.key)) {
@@ -1217,19 +1238,32 @@ public class MainActivity extends Activity {
         renderUpdateBanner();
     }
 
+    private void maybeStartUpdateCheck() {
+        if (destroyed || updateCheckRunning || updateDownloading || updateInfo != null) return;
+        long now = SystemClock.uptimeMillis();
+        long cooldown = updateCheckFailed ? UPDATE_RETRY_COOLDOWN_MS : UPDATE_CHECK_COOLDOWN_MS;
+        if (lastUpdateCheckAt > 0 && now - lastUpdateCheckAt < cooldown) return;
+        startUpdateCheck();
+    }
+
     private void startUpdateCheck() {
         final String current = currentVersionName();
         if (current.length() == 0) return;
+        updateCheckRunning = true;
+        lastUpdateCheckAt = SystemClock.uptimeMillis();
         netExec.submit(new Runnable() {
             @Override
             public void run() {
-                final UpdateInfo info = fetchUpdateInfo(current);
-                if (info == null) return;
+                final UpdateCheckOutcome outcome = fetchUpdateInfo(current);
                 mainHandler.post(new Runnable() {
                     @Override
                     public void run() {
-                        if (destroyed || updateInfo != null) return;
-                        updateInfo = info;
+                        updateCheckRunning = false;
+                        if (destroyed) return;
+                        lastUpdateCheckAt = SystemClock.uptimeMillis();
+                        updateCheckFailed = outcome == null || !outcome.ok;
+                        if (outcome == null || outcome.info == null || updateInfo != null) return;
+                        updateInfo = outcome.info;
                         updateDismissed = false;
                         updateState = UPDATE_IDLE;
                         updateError = "";
@@ -1249,7 +1283,14 @@ public class MainActivity extends Activity {
         }
     }
 
-    private UpdateInfo fetchUpdateInfo(String currentVersion) {
+    private UpdateCheckOutcome fetchUpdateInfo(String currentVersion) {
+        UpdateCheckOutcome api = fetchUpdateFromApi(currentVersion);
+        if (api.ok) return api;
+        return fetchUpdateFromWeb(currentVersion);
+    }
+
+    private UpdateCheckOutcome fetchUpdateFromApi(String currentVersion) {
+        if (parseVersion(currentVersion) == null) return new UpdateCheckOutcome(false, null);
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(UPDATE_API_URL).openConnection();
@@ -1260,33 +1301,116 @@ public class MainActivity extends Activity {
             conn.setRequestProperty("User-Agent", "LanMusicRemote-Android/" + currentVersion);
             conn.setRequestProperty("Accept", "application/vnd.github+json");
             int code = conn.getResponseCode();
-            if (code != 200) return null;
+            if (code != 200) return new UpdateCheckOutcome(false, null);
             String body = readTextLimited(conn.getInputStream(), 512 * 1024);
-            JSONObject release = new JSONObject(body);
-            String latest = stripVersionPrefix(release.optString("tag_name", ""));
-            if (parseVersion(latest) == null || parseVersion(currentVersion) == null) return null;
-            if (compareVersions(latest, currentVersion) <= 0) return null;
-            JSONArray assets = release.optJSONArray("assets");
-            String expected = "lan-music-remote-" + latest + "-android.apk";
-            JSONObject asset = null;
-            if (assets != null) {
-                for (int i = 0; i < assets.length(); i++) {
-                    JSONObject item = assets.optJSONObject(i);
-                    if (item != null && expected.equals(item.optString("name", ""))) {
-                        asset = item;
-                        break;
+            JSONArray releases = new JSONArray(body);
+            UpdateInfo best = null;
+            for (int r = 0; r < releases.length(); r++) {
+                JSONObject release = releases.optJSONObject(r);
+                if (release == null || release.optBoolean("draft", false)
+                        || release.optBoolean("prerelease", false)) continue;
+                String tag = release.optString("tag_name", "").trim();
+                String latest = stripVersionPrefix(tag);
+                if (parseVersion(latest) == null) continue;
+                if (compareVersions(latest, currentVersion) <= 0) continue;
+                if (best != null && compareVersions(latest, best.latestVersion) <= 0) continue;
+                JSONArray assets = release.optJSONArray("assets");
+                String expected = "lan-music-remote-" + latest + "-android.apk";
+                JSONObject asset = null;
+                if (assets != null) {
+                    for (int i = 0; i < assets.length(); i++) {
+                        JSONObject item = assets.optJSONObject(i);
+                        if (item != null && expected.equals(item.optString("name", ""))) {
+                            asset = item;
+                            break;
+                        }
                     }
                 }
+                if (asset == null) continue;
+                String apkUrl = asset.optString("browser_download_url", "");
+                if (!apkUrl.startsWith("https://")) continue;
+                UpdateInfo info = new UpdateInfo();
+                info.latestVersion = latest;
+                info.apkUrl = apkUrl;
+                info.size = asset.optLong("size", 0);
+                info.sha256 = parseSha256(asset.optString("digest", ""));
+                best = info;
             }
-            if (asset == null) return null;
-            String apkUrl = asset.optString("browser_download_url", "");
-            if (!apkUrl.startsWith("https://")) return null;
-            UpdateInfo info = new UpdateInfo();
-            info.latestVersion = latest;
-            info.apkUrl = apkUrl;
-            info.size = asset.optLong("size", 0);
-            info.sha256 = parseSha256(asset.optString("digest", ""));
-            return info;
+            return new UpdateCheckOutcome(true, best);
+        } catch (Exception e) {
+            return new UpdateCheckOutcome(false, null);
+        } finally {
+            if (conn != null) try { conn.disconnect(); } catch (Exception ignored) { }
+        }
+    }
+
+    private UpdateCheckOutcome fetchUpdateFromWeb(String currentVersion) {
+        if (parseVersion(currentVersion) == null) return new UpdateCheckOutcome(false, null);
+        HttpURLConnection conn = null;
+        try {
+            URL feedUrl = new URL(UPDATE_RELEASES_URL + ".atom");
+            conn = (HttpURLConnection) feedUrl.openConnection();
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(5000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestMethod("GET");
+            conn.setRequestProperty("User-Agent", "LanMusicRemote-Android/" + currentVersion);
+            conn.setRequestProperty("Accept", "application/atom+xml,application/xml,text/xml");
+            int code = conn.getResponseCode();
+            if (code != 200) return new UpdateCheckOutcome(false, null);
+            String body = readTextLimited(conn.getInputStream(), 512 * 1024);
+            List<String[]> candidates = new ArrayList<>();
+            Matcher entries = Pattern.compile("<entry>(.*?)</entry>", Pattern.DOTALL).matcher(body);
+            while (entries.find()) {
+                String entry = entries.group(1);
+                Matcher tagMatcher = Pattern.compile("/releases/tag/([A-Za-z0-9._-]+)").matcher(entry);
+                if (!tagMatcher.find()) continue;
+                String tag = tagMatcher.group(1);
+                String version = stripVersionPrefix(tag);
+                if (parseVersion(version) == null) continue;
+                if (compareVersions(version, currentVersion) <= 0) continue;
+                candidates.add(new String[]{tag, version});
+            }
+            Collections.sort(candidates, new Comparator<String[]>() {
+                @Override
+                public int compare(String[] a, String[] b) {
+                    return -compareVersions(a[1], b[1]);
+                }
+            });
+            for (int i = 0; i < candidates.size(); i++) {
+                String tag = candidates.get(i)[0];
+                String version = candidates.get(i)[1];
+                String apkUrl = UPDATE_RELEASES_URL + "/download/" + tag
+                        + "/lan-music-remote-" + version + "-android.apk";
+                Boolean hasApk = releaseApkExists(apkUrl, currentVersion);
+                if (hasApk == null) return new UpdateCheckOutcome(false, null);
+                if (!hasApk) continue;
+                UpdateInfo info = new UpdateInfo();
+                info.latestVersion = version;
+                info.apkUrl = apkUrl;
+                return new UpdateCheckOutcome(true, info);
+            }
+            return new UpdateCheckOutcome(true, null);
+        } catch (Exception e) {
+            return new UpdateCheckOutcome(false, null);
+        } finally {
+            if (conn != null) try { conn.disconnect(); } catch (Exception ignored) { }
+        }
+    }
+
+    private Boolean releaseApkExists(String apkUrl, String currentVersion) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(apkUrl).openConnection();
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(4000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestMethod("HEAD");
+            conn.setRequestProperty("User-Agent", "LanMusicRemote-Android/" + currentVersion);
+            int code = conn.getResponseCode();
+            if (code >= 200 && code < 300) return Boolean.TRUE;
+            if (code == 404 || code == 410) return Boolean.FALSE;
+            return null;
         } catch (Exception e) {
             return null;
         } finally {

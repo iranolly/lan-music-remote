@@ -43,21 +43,22 @@ cd lan-music-remote
 
 ### 安卓 App（可选）
 
-- 安装包由 `android/build.sh` 构建（需要 Android SDK build-tools 34、platform 34、JDK 21，以及环境变量 `ANDROID_HOME`、`JAVA_HOME`、`STORE_PASS`）；本机交付包放在 `release/`。
+- 安装包由 `android/build.sh` 构建（需要 Android SDK build-tools 34、platform 34、JDK 21，以及环境变量 `ANDROID_HOME`、`JAVA_HOME`、`KEYSTORE`、`STORE_PASS`；必须使用原签名密钥，不会自动生成）；本机交付包放在 `release/`。版本与发布规则见 `docs/RELEASE.md`。
 - 首次打开填写电脑启动窗口显示的地址；连接成功后进入“历史连接”，可点“连接”快速重连、“填入”改用该地址或“移除”。
 - App 会记住每份连接的配对码，令牌失效时自动用记住的配对码完成配对；电脑端配对码更换后旧设备令牌失效，App 会提示“配对码已变化”并要求输入新配对码。
 - 检测到手机网络环境变化（切换 Wi-Fi、移动网络或断网）会回到首页并预填原地址，确认后再连接。连接时先检查电脑服务，连不上、地址错误或服务异常都会显示简短提示，不再出现黑屏。
-- 每次启动会在后台检查新版本；有更新时页面顶部显示版本号和“更新”按钮，点到系统安装确认页完成安装后，历史连接和配对码会保留。
+- 每次启动和回到前台都会在后台检查新版本（10 分钟内不重复；检查失败或网络恢复后会重试）；有更新时页面顶部显示版本号和“更新”按钮，点到系统安装确认页完成安装后，历史连接和配对码会保留。
 
 换网络后地址可能变化：可在项目根目录创建 `server-config.json`，例如 `{ "host": "<电脑局域网 IPv4>" }`，或设置环境变量 `BIND_HOST` 指定监听地址。实际地址与配对码以启动窗口显示为准；配对码保存在本机 `.pair-code`，不会提交到仓库。
 
 ## 自动检查更新
 
-电脑端和安卓 App 都以本仓库 GitHub Releases 的最新正式版为更新源：`GET https://api.github.com/repos/iranolly/lan-music-remote/releases/latest`。只读取公开版本信息，不带设备标识、账号、配对码或播放数据；查不到或网络失败时静默跳过，不影响连接和播放。
+电脑端和安卓 App 都以本仓库 GitHub Releases 为更新源，只读取公开版本信息，不带设备标识、账号、配对码或播放数据；查不到或网络失败时静默跳过，不影响连接和播放。
 
-- **电脑端**：启动时后台检查一次，有新版本时终端打印新版本和 Windows 下载链接；macOS 源码版提示在项目目录运行 `git pull`。手机网页每次打开或回到前台时会请求 `/api/update`（电脑端缓存 10 分钟），有更新时在顶部显示“电脑端有新版本 x.y.z，请在电脑上升级”，可关闭并记住该版本。手机网页跟随电脑端，不需要单独更新。
+- **电脑端**：启动时后台检查一次，以 GitHub 最新 Release 标签和 `package.json` 版本比较，有新版本时终端打印新版本和 Windows 下载链接；macOS 源码版提示在项目目录运行 `git pull`。手机网页每次打开或回到前台时会请求 `/api/update`（电脑端缓存 10 分钟），有更新时在顶部显示“电脑端有新版本 x.y.z，请在电脑上升级”，可关闭并记住该版本。手机网页跟随电脑端，不需要单独更新。
 - **Windows 更新方法**：不会自动覆盖正在运行的目录。先退出旧版本，下载并解压新 zip，把旧目录的 `server-config.json`、`.pair-code`、`.tokens.json` 复制到新目录，再运行新目录的 `start.cmd`；不复制也能启动，但配对码会变化，手机需要重新输入。
-- **安卓 App**：每次启动后台检查一次；有新版本时页面顶部显示版本号和“更新”按钮，可点“×”暂时关闭。点“更新”后，若系统还没有允许本 App 安装未知应用，会先跳到对应设置页，授权返回后自动继续下载；APK 先校验大小和 GitHub 发布信息里的 SHA-256，再打开系统安装确认页。系统确认无法省略，更新完成后历史连接和配对码保留。
+- **安卓 App**：启动、回到前台和网络恢复时检查更新（成功 10 分钟冷却，失败后重试）。安卓端在最近的 Release 中查找实际带 `lan-music-remote-<版本>-android.apk` 的版本：API 可用时查 `releases?per_page=30`，API 不可用或被限流时读 `releases.atom` 并逐个 `HEAD` 确认 APK 存在；只有 APK 版本高于当前安装版本才提示，纯前端/电脑端版本没有 APK，不会提示更新 App。有新版本时页面顶部显示版本号和“更新”按钮，可点“×”暂时关闭；点“更新”后按提示授权、下载、校验大小和 SHA-256（有发布信息时），再打开系统安装确认页。系统确认无法省略，更新完成后历史连接和配对码保留。
+- **前端热更新**：安卓 App 内的播放界面由电脑端 `public/` 直接提供（WebView 禁用缓存，静态文件 `Cache-Control: no-cache`），修改前端后只需更新电脑端，不需要重装 APK；手机页面回到前台发现电脑端版本号变化会自动刷新。连接首页、更新检查和安装流程属于原生壳，改动这些才需要发布新 APK。
 - **首次启用**：已有旧版本还没有检查更新的代码，需要先手动安装一个带更新功能的新版本；从那个版本开始，电脑端才会自动提示新版本，安卓端可直接在 App 内点“更新”。
 - **换镜像**：电脑端可用环境变量 `LMR_UPDATE_API_BASE`、`LMR_UPDATE_REPO` 替换更新源；安卓端改 `android/java/com/lanmusic/remote/MainActivity.java` 里的 `UPDATE_API_URL` 后重新构建。
 
@@ -71,12 +72,7 @@ npm run check:windows-package -- <解压目录>
 
 自动化测试覆盖双 Chrome 适配、公开歌单、手机页面、更新检查与打包清单，不代表真实 Mac 或真实扬声器验收。Windows 打包脚本会在缺少 `pc-driver/mc.exe` 时先调用 `pc-driver/build.cmd`；检查只核对文件清单和常见私密/测试产物。
 
-版本号和发布资源名是更新检查的约定，`npm test` 会校验 `package.json` 的 `version`、`android/AndroidManifest.xml` 的 `versionName` / `versionCode`（主×100 + 次×10 + 修订）与 `packaging/windows-files.json` 的 `entry` 一致。发版时按顺序做：
-
-1. 发布新版本或修复已发布版本时先提升版本号，并同步上面三处；不得复用已发布过的版本号。
-2. 打包前运行 `npm run preflight:release`（需联网）：检查本地 `release/` 是否已有同版本产物，以及 GitHub 是否已有同版本 tag 或 Release；任一项已存在或无法确认远端状态时停止，先换新版本号。通过时输出 `RELEASE_VERSION_OK X.Y.Z`。
-3. 跑 `npm test`，打包 Windows zip 和安卓 APK，上传 `lan-music-remote-X.Y.Z-windows.zip`、`lan-music-remote-X.Y.Z-android.apk` 和 `SHA256SUMS-X.Y.Z.txt`，打 tag `vX.Y.Z` 并创建 GitHub Release。
-4. 安卓安装包继续使用同一签名密钥（`android/keystore.jks` 不入库）；换了密钥系统会拒绝覆盖安装，已装用户无法自动更新。
+版本号和发布资源名按 `docs/RELEASE.md` 的《版本管理与发布规范》执行。核心规则：电脑端/网页版本（`package.json` / Release 标签）每次发布都提升；安卓壳版本（`AndroidManifest.xml`）只在原生壳改动时提升，纯前端发布不动安卓版本、不构建也不上传 APK；包含 APK 的发布必须让安卓 `versionName` 与当次电脑端版本一致、`versionCode` 按 `主×100 + 次×10 + 修订` 计算，并使用原签名密钥。详细检查和发版顺序见 `docs/RELEASE.md`。
 
 ## 安全与隐私边界
 
@@ -84,7 +80,7 @@ npm run check:windows-package -- <解压目录>
 - 不读取、不上传账号、密码、Cookie、登录会话；不读取或导出二维码/令牌；不修改音乐软件或系统安全设置。
 - 不强制置前窗口、无全局鼠标或键盘注入、不绕过登录/付费/版权/平台验证；仅在官网明确首播提示时按受控规则单次点击官方按钮。
 - 退出或关闭终端只关闭本项目启动的专用 Chrome 会话，不结束其他 Chrome 或系统进程，保留专用配置。
-- 更新检查只访问 GitHub 公开的 Releases 接口；安卓 App 仅在用户点“更新”后下载 APK，并校验 SHA-256、由系统确认同签名覆盖安装。
+- 更新检查只访问 GitHub 公开的 Releases 接口/发布页/Atom；安卓 App 仅在用户点“更新”后下载 APK，并校验同签名安装。
 - 本仓库不包含 `.pair-code`、`.tokens.json`、`server-config.json`、登录配置目录、签名密钥、安装包或安卓构建产物。
 
 ## 目录
@@ -96,6 +92,7 @@ npm run check:windows-package -- <解压目录>
 - `public/`：手机网页
 - `pc-driver/`：Windows 本地只读窗口/音频探针源码（`mc.exe` 不提交）
 - `docs/MACOS.md`：macOS 支持说明与真机验收清单
+- `docs/RELEASE.md`：版本管理、热更新边界与发版规范
 - `tests/`、`packaging/`、`tools/`：自动化测试、Windows 打包清单与检查脚本
 
 ## 文档

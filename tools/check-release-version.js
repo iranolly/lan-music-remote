@@ -20,23 +20,44 @@ function findLocalArtifacts(version, releaseDir) {
   return versionArtifacts(version).filter(name => fs.existsSync(path.join(releaseDir, name)));
 }
 
+function parseVersion(value) {
+  const parts = String(value || '').split('.').map(Number);
+  if (!/^\d+\.\d+\.\d+$/.test(String(value || '')) || !parts.every(Number.isInteger)) return null;
+  return parts;
+}
+
+function compareVersions(a, b) {
+  const pa = parseVersion(a);
+  const pb = parseVersion(b);
+  if (!pa || !pb) return null;
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+  }
+  return 0;
+}
+
 function readProjectVersion(root) {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   const version = String(pkg.version || '');
-  const parts = version.split('.').map(Number);
-  if (!/^\d+\.\d+\.\d+$/.test(version) || !parts.every(Number.isInteger)) {
+  const parts = parseVersion(version);
+  if (!parts) {
     throw new Error(`package.json 版本号格式无效：${version || '(空)'}`);
   }
   const android = fs.readFileSync(path.join(root, 'android/AndroidManifest.xml'), 'utf8');
   const versionName = /android:versionName="([^"]+)"/.exec(android);
   const versionCode = /android:versionCode="(\d+)"/.exec(android);
   if (!versionName || !versionCode) throw new Error('AndroidManifest.xml 缺少 versionName 或 versionCode');
-  if (versionName[1] !== version) {
-    throw new Error(`Android versionName=${versionName[1]} 与 package.json=${version} 不一致`);
+  const androidVersion = versionName[1];
+  const androidParts = parseVersion(androidVersion);
+  if (!androidParts) {
+    throw new Error(`Android versionName=${androidVersion} 格式无效`);
   }
-  const expectedCode = parts[0] * 100 + parts[1] * 10 + parts[2];
+  const expectedCode = androidParts[0] * 100 + androidParts[1] * 10 + androidParts[2];
   if (Number(versionCode[1]) !== expectedCode) {
-    throw new Error(`Android versionCode=${versionCode[1]} 与版本号应有的 ${expectedCode} 不一致`);
+    throw new Error(`Android versionCode=${versionCode[1]} 与安卓版本 ${androidVersion} 应有的 ${expectedCode} 不一致`);
+  }
+  if (compareVersions(androidVersion, version) > 0) {
+    throw new Error(`Android versionName=${androidVersion} 不能高于 package.json=${version}`);
   }
   const packaging = JSON.parse(fs.readFileSync(path.join(root, 'packaging/windows-files.json'), 'utf8'));
   const expectedEntry = `lan-music-remote-${version}`;

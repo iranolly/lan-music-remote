@@ -4,6 +4,7 @@
     "README.md",
     "allow-firewall.cmd",
     "docs/MACOS.md",
+    "docs/RELEASE.md",
     "package.json",
     "pc-driver/Audio.cs",
     "pc-driver/Driver.cs",

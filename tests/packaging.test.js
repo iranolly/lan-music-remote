@@ -30,19 +30,28 @@ test('Windows 打包清单包含分享链接与双 Chrome运行文件', () => {
   assert.equal(new Set(manifest.files).size, manifest.files.length);
 });
 
-test('自动更新依赖的版本号与 Windows 打包入口、安卓清单保持一致', () => {
+test('自动更新依赖的版本号与安卓清单、Windows 打包入口符合版本管理规范', () => {
   const root = path.resolve(__dirname, '..');
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   const android = fs.readFileSync(path.join(root, 'android/AndroidManifest.xml'), 'utf8');
   const versionName = /android:versionName="([^"]+)"/.exec(android);
   const versionCode = /android:versionCode="(\d+)"/.exec(android);
   assert.ok(versionName && versionCode, 'AndroidManifest 需要 versionName 与 versionCode');
-  assert.equal(versionName[1], pkg.version, 'Android versionName 必须等于 package.json version');
-  const parts = pkg.version.split('.').map(Number);
-  assert.equal(parts.length, 3, '版本号使用 主.次.修订 三段格式');
-  assert.ok(parts.every(Number.isInteger), '版本号各段必须是数字');
-  assert.equal(Number(versionCode[1]), parts[0] * 100 + parts[1] * 10 + parts[2], 'versionCode 按 主*100+次*10+修订 递增');
-  assert.equal(manifest.entry, `lan-music-remote-${pkg.version}`, 'Windows 打包入口目录名带当前版本号');
+  const parse = value => {
+    const parts = String(value).split('.').map(Number);
+    return /^\d+\.\d+\.\d+$/.test(String(value)) && parts.every(Number.isInteger) ? parts : null;
+  };
+  const pk = parse(pkg.version);
+  const av = parse(versionName[1]);
+  assert.ok(pk, '电脑端版本号使用 主.次.修订 三段格式');
+  assert.ok(av, '安卓壳版本号使用 主.次.修订 三段格式');
+  assert.equal(Number(versionCode[1]), av[0] * 100 + av[1] * 10 + av[2], 'versionCode 按安卓版本的主*100+次*10+修订 递增');
+  const cmp = (a, b) => {
+    for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i] ? 1 : -1;
+    return 0;
+  };
+  assert.ok(cmp(av, pk) <= 0, '安卓壳版本可以滞后于电脑端版本，但不能高于电脑端版本');
+  assert.equal(manifest.entry, `lan-music-remote-${pkg.version}`, 'Windows 打包入口目录名带电脑端版本号');
 });
 
 test('Windows .cmd 脚本必须为 UTF-8 无 BOM 且 CRLF 换行', () => {

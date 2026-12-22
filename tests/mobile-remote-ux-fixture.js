@@ -115,6 +115,8 @@ function createFixture() {
   let volumeHandler = null;
   let capsOverride = null;
   let updateHandler = null;
+  let healthVersion = '1.3.1';
+  let healthFail = false;
   const state = { handler: null, delayMs: 0, networkFail: false };
 
   function caps() {
@@ -255,6 +257,10 @@ function createFixture() {
           ? await updateHandler()
           : { ok: false, code: 'update-disabled', error: '未启用更新检查' };
         return json(res, response);
+      }
+      if (p === '/api/health') {
+        if (healthFail) return json(res, { ok: false, error: 'health failed' }, 500);
+        return json(res, { ok: true, version: healthVersion, host: '127.0.0.1', os: 'test', platform: 'test' });
       }
       if (p === '/api/state') {
         if (state.networkFail) {
@@ -465,6 +471,8 @@ function createFixture() {
     state,
     setCaps(fn) { capsOverride = fn; },
     setUpdateHandler(fn) { updateHandler = fn; },
+    setVersion(v) { healthVersion = String(v); },
+    setHealthFail(v) { healthFail = Boolean(v); },
     setStateHandler(fn) { state.handler = fn; },
     setStateDelay(ms) { state.delayMs = ms; },
     setSearchHandler(fn) { searchHandler = fn; },

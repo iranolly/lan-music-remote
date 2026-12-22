@@ -189,6 +189,7 @@ async function pair() {
     dualActive = false;
     renderLoadingDock();
     hidePair();
+    void checkServerVersion();
     void checkServerUpdate();
     await loadCaps();
     syncBrowseTabUI();
@@ -201,6 +202,21 @@ async function pair() {
 }
 
 let serverUpdateVersion = '';
+let serverPageVersion = '';
+async function checkServerVersion() {
+  if (!store.token) return;
+  try {
+    const r = await api('/api/health');
+    const version = r && r.ok !== false && r.version ? String(r.version) : '';
+    if (!version) return;
+    if (serverPageVersion && version !== serverPageVersion) {
+      location.reload();
+      return;
+    }
+    serverPageVersion = version;
+  } catch (_) {}
+}
+
 async function checkServerUpdate() {
   if (!store.token) return;
   try {
@@ -3037,6 +3053,7 @@ document.addEventListener('visibilitychange', () => {
     clearTimeout(timer);
     timer = null;
   } else if (store.token) {
+    void checkServerVersion();
     void checkServerUpdate();
     loadCaps().finally(() => {
       tick(true).finally(() => { schedulePoll(); });
@@ -3077,6 +3094,7 @@ async function place() {
   if (t || p) history.replaceState(null, '', u.pathname + (u.search ? '?' + u.searchParams.toString() : ''));
   if (!store.token) { showPair(); return; }
   hidePair();
+  void checkServerVersion();
   void checkServerUpdate();
   await loadCaps();
   setPlatform(platform);

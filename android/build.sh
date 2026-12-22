@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 免 Gradle 构建：aapt2 + javac + d8 + zipalign + apksigner
 # 需要 Android SDK（build-tools 34、platform 34）和 JDK 21。
-# 用环境变量指定 SDK/ANDROID_HOME、JAVA_HOME；签名库口令用 STORE_PASS、KEY_PASS。
+# 用环境变量指定 SDK/ANDROID_HOME、JAVA_HOME；签名库路径 KEYSTORE（默认 keystore.jks），
+# 签名库口令 STORE_PASS、KEY_PASS。必须使用已有签名库，不会自动生成新密钥。
 # 构建产物（APK、keystore.jks）不提交到仓库。
 set -e
 SDK="${SDK:-${ANDROID_HOME:-}}"
@@ -17,6 +18,11 @@ fi
 ANDROID_JAR="$SDK/platforms/android-34/android.jar"
 : "${STORE_PASS:?请设置 STORE_PASS（签名库口令）}"
 KEY_PASS="${KEY_PASS:-$STORE_PASS}"
+KEYSTORE="${KEYSTORE:-keystore.jks}"
+if [ ! -f "$KEYSTORE" ]; then
+  echo "找不到签名库：$KEYSTORE（请用 KEYSTORE 指定原签名密钥，不会自动生成）" >&2
+  exit 1
+fi
 W() { cygpath -w "$1"; }
 OUT="build"
 rm -rf "$OUT"; mkdir -p "$OUT/res" "$OUT/classes" "$OUT/dex"
@@ -33,9 +39,6 @@ z.write(r"$OUT/dex/classes.dex", "classes.dex")
 z.close()
 PY
 "$BT/zipalign.exe" -f 4 "$(W "$OUT/app-with-dex.apk")" "$(W "$OUT/app-aligned.apk")"
-if [ ! -f keystore.jks ]; then
-  "$JAVA_HOME/bin/keytool.exe" -genkeypair -keystore "$(W keystore.jks)" -storepass "$STORE_PASS" -keypass "$KEY_PASS" -alias lanmusic -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=LAN Music Remote, OU=Home, O=Home, L=Local, S=Local, C=CN" >/dev/null 2>&1
-fi
-"$BT/apksigner.bat" sign --ks "$(W keystore.jks)" --ks-pass "pass:$STORE_PASS" --key-pass "pass:$KEY_PASS" --out "$(W LanMusicRemote.apk)" "$(W "$OUT/app-aligned.apk")"
+"$BT/apksigner.bat" sign --ks "$(W "$KEYSTORE")" --ks-pass "pass:$STORE_PASS" --key-pass "pass:$KEY_PASS" --out "$(W LanMusicRemote.apk)" "$(W "$OUT/app-aligned.apk")"
 "$BT/apksigner.bat" verify --print-certs "$(W LanMusicRemote.apk)" | head -4
 ls -la LanMusicRemote.apk
