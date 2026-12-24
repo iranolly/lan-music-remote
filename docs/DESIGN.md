@@ -1,6 +1,6 @@
 # 设计说明（Windows / macOS 双 Chrome 版）
 
-> 更新：2026-12-22，当前源码版本 `1.4.3`。Windows 与 macOS 共用同一套 Node.js 服务、手机网页和 Windows/macOS 平台差异层。
+> 更新：2026-12-24，当前源码版本 `1.4.4`。Windows 与 macOS 共用同一套 Node.js 服务、手机网页和 Windows/macOS 平台差异层。
 > 早期“原生音乐客户端 + SMTC/URL Scheme”方案已退役，本文件只描述当前双 Chrome 设计；历史证据保留在 `docs/SUPPLEMENT-2026-12-13.md`、`docs/NETEASE-FOREGROUND-2026-12-13.md`、`docs/PUBLIC-PLAYLISTS-2026-12-14.md` 与 `docs/TESTLOG.md`。
 
 ## 1. 目标与硬约束
