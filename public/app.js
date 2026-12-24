@@ -70,9 +70,10 @@ let seekCommitSeq = 0;
 let currentDuration = 0;
 let activeView = '';
 let mineRequest = null;
-// 个人歌单按平台留在页面内存里：切换回来先直接显示，过期后再在后台悄悄更新。
-const MINE_CACHE_MS = 60 * 1000;
+// 个人歌单缓存只用于切换时立即显示；每次进入、切换、回到前台和停留查看时都在后台重新同步。
+const MINE_REFRESH_MS = 5000;
 const mineCache = { ne: null, qq: null };
+let lastMineRefreshAt = 0;
 let playRequestBusy = false;
 let currentDetailAccount = false;
 let guideSignature = '';
@@ -1755,6 +1756,7 @@ async function tick(force) {
     stateInFlight = Math.max(0, stateInFlight - 1);
     stateBusy = stateInFlight > 0;
     pendingForceTick = false;
+    maybeRefreshMine();
   }
 }
 
@@ -2211,45 +2213,53 @@ function showMineData(entry) {
   bindCardClicks(results, { account: entry.account });
 }
 
-async function loadMine() {
+async function loadMine(options = {}) {
   const results = $('results');
   const detail = $('detail');
-  results.setAttribute('aria-busy', 'false');
-  if (activeView === 'mine') {
-    if (!detail.hidden) {
-      detail.hidden = true;
-      detail.innerHTML = '';
-      results.hidden = false;
-      currentDetailAccount = false;
-    } else {
-      setToolbarActive('');
-      results.innerHTML = '';
+  const refresh = Boolean(options && options.refresh);
+  if (refresh) {
+    // 后台同步只更新“我的歌单”数据，不抢视图、不清空正在看的列表或歌单详情。
+    if (!store.token || activeView !== 'mine' || document.hidden) return;
+    if (platform === 'qq' && !platformCaps().webPlayer) return;
+    if (mineRequest) return;
+  } else {
+    results.setAttribute('aria-busy', 'false');
+    if (activeView === 'mine') {
+      if (!detail.hidden) {
+        detail.hidden = true;
+        detail.innerHTML = '';
+        results.hidden = false;
+        currentDetailAccount = false;
+        maybeRefreshMine(true);
+      } else {
+        setToolbarActive('');
+        results.innerHTML = '';
+      }
+      return;
     }
-    return;
+    if (platform === 'qq' && !platformCaps().webPlayer) {
+      toast('QQ 个人歌单需要在电脑专用 QQ 音乐窗口登录后使用');
+      return;
+    }
+    cancelPendingSearch();
+    clearResultsBusy();
+    queueData = null;
+    detail.hidden = true;
+    results.hidden = false;
+    currentDetailAccount = false;
+    setToolbarActive('mine');
   }
-  if (platform === 'qq' && !platformCaps().webPlayer) {
-    toast('QQ 个人歌单需要在电脑专用 QQ 音乐窗口登录后使用');
-    return;
-  }
-  cancelPendingSearch();
-  clearResultsBusy();
-  queueData = null;
-  detail.hidden = true;
-  results.hidden = false;
-  currentDetailAccount = false;
-  setToolbarActive('mine');
   const isQQ = platform === 'qq';
   const cacheKey = isQQ ? 'qq' : 'ne';
   const requestPlatform = platform;
   const cached = mineCache[cacheKey];
-  if (cached) {
-    showMineData(cached);
-    if (Date.now() - cached.at < MINE_CACHE_MS) return;
-  } else {
-    results.innerHTML = '<div class="empty-hint" role="status">正在读取歌单…</div>';
+  if (!refresh) {
+    if (cached) showMineData(cached);
+    else results.innerHTML = '<div class="empty-hint" role="status">正在读取歌单…</div>';
   }
   const request = new AbortController();
   mineRequest = request;
+  lastMineRefreshAt = Date.now();
   try {
     const r = await api('/api/mine?platform=' + cacheKey, { signal: request.signal });
     if (request.signal.aborted) return;
@@ -2262,7 +2272,7 @@ async function loadMine() {
             results.innerHTML = `<div class="empty-hint" role="status">${esc(msg)}</div>`;
           }
           await tick(true);
-        } else if (!cached) {
+        } else if (!cached && !refresh) {
           if (platform === requestPlatform && activeView === 'mine' && detail.hidden) {
             results.innerHTML = `<div class="empty-hint" role="status">${esc(msg)}</div>`;
           }
@@ -2270,7 +2280,7 @@ async function loadMine() {
         }
         return;
       }
-      if (!cached) {
+      if (!cached && !refresh) {
         setToolbarActive('');
         results.innerHTML = '';
         toast(r?.error || '读取歌单失败');
@@ -2291,14 +2301,24 @@ async function loadMine() {
   } catch (e) {
     if (request.signal.aborted) return;
     if (cached) return;
-    if (!isQQ) setToolbarActive('');
-    if (platform === requestPlatform && activeView === 'mine' && detail.hidden) {
-      results.innerHTML = e && e.message !== '需要配对' ? '<div class="empty-hint" role="status">读取歌单失败</div>' : '';
+    if (!refresh) {
+      if (!isQQ) setToolbarActive('');
+      if (platform === requestPlatform && activeView === 'mine' && detail.hidden) {
+        results.innerHTML = e && e.message !== '需要配对' ? '<div class="empty-hint" role="status">读取歌单失败</div>' : '';
+      }
+      if (e && e.message !== '需要配对') toast('读取歌单失败');
     }
-    if (e && e.message !== '需要配对') toast('读取歌单失败');
   } finally {
     if (mineRequest === request) mineRequest = null;
   }
+}
+
+function maybeRefreshMine(force = false) {
+  if (!store.token || document.hidden || activeView !== 'mine') return;
+  if (platform === 'qq' && !platformCaps().webPlayer) return;
+  if (!autoMineAllowed(platform) || mineRequest) return;
+  if (!force && Date.now() - lastMineRefreshAt < MINE_REFRESH_MS) return;
+  void loadMine({ refresh: true });
 }
 
 function queueCurrentIndexForState(s, data) {
@@ -3128,7 +3148,10 @@ document.addEventListener('visibilitychange', () => {
     void checkServerVersion();
     void checkServerUpdate();
     loadCaps().finally(() => {
-      tick(true).finally(() => { schedulePoll(); });
+      tick(true).finally(() => {
+        maybeRefreshMine(true);
+        schedulePoll();
+      });
     });
   }
 });

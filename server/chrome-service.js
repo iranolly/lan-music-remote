@@ -93,27 +93,29 @@ function createChromeService(options = {}) {
     },
     playTrack: id => ne.playItem('song', id),
     playPlaylist: async (source, id, { index, account } = {}) => {
-      if (index === undefined) return { ...await ne.playItem('playlist', id), mode: 'play', source: 'netease-web' };
-      let playlist;
-      if (account) {
-        const result = await ne.playlist(id);
-        if (!result.ok) return result;
-        playlist = result.playlist;
-      } else {
-        playlist = await playlistNetease(id, { fetchJson: options.fetchJson });
+      let targetIndex = 0;
+      if (index !== undefined) {
+        let playlist;
+        if (account) {
+          const result = await ne.playlist(id);
+          if (!result.ok) return result;
+          playlist = result.playlist;
+        } else {
+          playlist = await playlistNetease(id, { fetchJson: options.fetchJson });
+        }
+        const song = playlist.songs[index];
+        if (!song) return { ok: false, status: 400, code: 'invalid-index', error: '歌曲序号超出歌单范围' };
+        targetIndex = index;
       }
-      const song = playlist.songs[index];
-      if (!song) return { ok: false, status: 400, code: 'invalid-index', error: '歌曲序号超出歌单范围' };
-      // 点歌单里的任意一首都要用整张歌单替换当前官网队列，并从点击的这首开始。
-      // 官网“播放全部”先完成整队替换，再由队列点播切到目标曲；全部走现有官方按钮/队列操作并读回核实。
-      const replaced = await ne.playItem('playlist', id);
+      // 网易云官网歌单页按分页只加载部分曲目（登录后约 20 首），官方“播放”按钮只会把当前页放进队列。
+      // 先通过页面自身的播放器队列接口把整张歌单替换进官网队列，再用官网队列切到所点歌曲并读回核实。
+      const replaced = await ne.replaceQueue(id);
       if (!replaced || !replaced.ok) return { ...(replaced || {}), mode: 'play', source: 'netease-web' };
-      if (index === 0) {
-        return { ...replaced, mode: 'play', source: 'netease-web', index: 0, queueReplaced: true };
-      }
-      const jumped = await ne.queuePlay(index);
-      if (!jumped || !jumped.ok) return { ...(jumped || {}), mode: 'play', source: 'netease-web', index };
-      return { ...jumped, mode: 'play', source: 'netease-web', index, queueReplaced: true };
+      const meta = { mode: 'play', source: 'netease-web', queueReplaced: true };
+      if (index !== undefined) meta.index = targetIndex;
+      const jumped = await ne.queuePlay(targetIndex);
+      if (!jumped || !jumped.ok) return { ...(jumped || {}), ...meta };
+      return { ...jumped, ...meta };
     },
     waitForSourceSilent,
     caps: async () => ({

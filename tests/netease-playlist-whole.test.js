@@ -22,9 +22,11 @@ const SONGS = {
   '2003': '新歌单第三首（模拟）',
   '2004': '新歌单第四首（模拟）'
 };
+for (let i = 1; i <= 25; i++) SONGS[String(3000 + i)] = `长歌单第${i}首（模拟）`;
 const PLAYLISTS = {
   '9001': { id: '9001', name: '旧歌单（模拟）', ids: ['1001', '1002', '1003'] },
-  '9002': { id: '9002', name: '新歌单（模拟）', ids: ['2001', '2002', '2003', '2004'] }
+  '9002': { id: '9002', name: '新歌单（模拟）', ids: ['2001', '2002', '2003', '2004'] },
+  '9003': { id: '9003', name: '长歌单（模拟）', ids: Array.from({ length: 25 }, (_, i) => String(3001 + i)) }
 };
 const OLD_QUEUE = ['1001', '1002', '1003'];
 const NEW_QUEUE = ['2001', '2002', '2003', '2004'];
@@ -61,11 +63,12 @@ function fakeFetchJson(url) {
   if (u.includes('/api/search/get/web')) {
     const parsed = new URL(u);
     if (parsed.searchParams.get('type') === '1') return { code: 200, result: { songs: [] } };
+    const picked = /长歌单/.test(parsed.searchParams.get('s') || '') ? PLAYLISTS['9003'] : PLAYLISTS['9002'];
     return {
       code: 200,
       result: {
         playlists: [{
-          id: Number(PLAYLISTS['9002'].id), name: PLAYLISTS['9002'].name, trackCount: 4,
+          id: Number(picked.id), name: picked.name, trackCount: picked.ids.length,
           playCount: 1234, creator: { nickname: '模拟创建者' }, coverImgUrl: ''
         }]
       }
@@ -125,7 +128,8 @@ function makeFakeNeteaseSession(options = {}) {
         if (kind === 'playlist') {
           const pl = PLAYLISTS[id];
           if (!pl) return false;
-          st.queue = [...pl.ids];
+          // 模拟官网歌单页：官方“播放全部”只把当前分页（约 20 首）放进队列。
+          st.queue = pl.ids.slice(0, 20);
           st.currentIndex = 0;
           st.playing = true;
           st.position = 0;
@@ -140,6 +144,16 @@ function makeFakeNeteaseSession(options = {}) {
           return true;
         }
         return false;
+      }
+      if (op === 'queue-replace') {
+        const pl = PLAYLISTS[input];
+        if (!pl) return { ok: false, code: 'playlist-unavailable' };
+        if (st.playingItemDelayMs) await sleep(st.playingItemDelayMs);
+        st.queue = [...pl.ids];
+        st.currentIndex = 0;
+        st.playing = true;
+        st.position = 0;
+        return { ok: true, total: pl.ids.length };
       }
       if (op === 'queue') {
         return {
@@ -271,8 +285,8 @@ async function searchAndOpenPlaylist(browser, name) {
   await browser.waitFor("!document.getElementById('detail').hidden && document.querySelectorAll('#detail .songlist li').length >= 1");
 }
 
-function playItemOpsSince(fake, start) {
-  return fake.st.ops.slice(start).filter(o => o.op === 'play-item').map(o => o.handled);
+function replaceQueueOpsSince(fake, start) {
+  return fake.st.ops.slice(start).filter(o => o.op === 'queue-replace').map(o => o.input);
 }
 
 function queuePlayOpsSince(fake, start) {
@@ -310,7 +324,7 @@ test('网易云歌单点歌：点击任意一首用整张歌单替换旧队列�
     await browser.waitFor("window.__playBodies.length >= 1 && document.getElementById('song').textContent === '新歌单第三首（模拟）'", 8000);
     const body = (await browser.evalJs('window.__playBodies')).at(-1);
     assert.deepEqual(body, { platform: 'ne', id: '9002', index: 2 }, '点第 3 首必须携带 index:2');
-    assert.deepEqual(playItemOpsSince(h.fake, opsBefore), [{ kind: 'playlist', id: '9002' }], '官网先以歌单播放全部替换整队');
+    assert.deepEqual(replaceQueueOpsSince(h.fake, opsBefore), ['9002'], '先通过官网播放器队列替换整张歌单');
     assert.deepEqual(queuePlayOpsSince(h.fake, opsBefore), ['2003'], '再通过官网队列点播切到点击的歌曲');
 
     const queue = (await h.api('/api/queue?platform=ne')).json;
@@ -340,7 +354,7 @@ test('网易云歌单点歌：点击任意一首用整张歌单替换旧队列�
     assert.equal(afterNext.currentIndex, 3);
     assert.deepEqual(afterNext.list.map(x => x.id), NEW_QUEUE);
 
-    // 点第 1 首 B1：同样整队替换，从第 1 首开始，无需再切队列。
+    // 点第 1 首 B1：同样整队替换，并从第 1 首开始播放。
     h.fake.resetOldQueue();
     h.fake.st.playingItemDelayMs = 0;
     await searchAndOpenPlaylist(browser, '新歌单');
@@ -350,13 +364,43 @@ test('网易云歌单点歌：点击任意一首用整张歌单替换旧队列�
     await browser.waitFor(`window.__playBodies.length > ${bodiesBeforeB1} && document.getElementById('song').textContent === '新歌单第一首（模拟）'`, 8000);
     const b1Body = (await browser.evalJs('window.__playBodies')).at(-1);
     assert.deepEqual(b1Body, { platform: 'ne', id: '9002', index: 0 }, '点第 1 首保留 index:0');
-    assert.deepEqual(playItemOpsSince(h.fake, opsBeforeB1), [{ kind: 'playlist', id: '9002' }], '点第 1 首也用整张歌单替换队列');
-    assert.deepEqual(queuePlayOpsSince(h.fake, opsBeforeB1), [], '第 1 首已由整队播放开始，无需额外切队列');
+    assert.deepEqual(replaceQueueOpsSince(h.fake, opsBeforeB1), ['9002'], '点第 1 首也用整张歌单替换队列');
+    assert.deepEqual(queuePlayOpsSince(h.fake, opsBeforeB1), ['2001'], '再由官网队列从第 1 首开始播放');
     const queueB1 = (await h.api('/api/queue?platform=ne')).json;
     assert.equal(queueB1.total, 4);
     assert.equal(queueB1.currentIndex, 0);
     assert.deepEqual(queueB1.list.map(x => x.id), NEW_QUEUE);
 
+    assert.deepEqual(browser.consoleErrors, []);
+    assert.deepEqual(browser.pageErrors, []);
+  } finally {
+    if (browser) await browser.close();
+    await h.close();
+  }
+});
+
+test('网易云歌单点歌：长歌单分页时点第 25 首仍用整张歌单替换队列并播放目标曲', async (t) => {
+  if (!findEdgeBinary()) { t.skip('Microsoft Edge not found on this host'); return; }
+  const h = await startIsolatedHarness();
+  let browser = null;
+  try {
+    browser = await launchEdgeCdp(`http://127.0.0.1:${h.port}/`, { touch: true });
+    await pairBrowser(browser, SONGS['1001']);
+    await capturePlayBodies(browser);
+    await searchAndOpenPlaylist(browser, '长歌单');
+    assert.equal(await browser.evalJs("document.querySelectorAll('#detail .songlist li').length"), 25);
+    const opsBefore = h.fake.st.ops.length;
+    await browser.evalJs("document.querySelector('#detail .track-btn[data-index=\"24\"]').click()");
+    await browser.waitFor("window.__playBodies.length >= 1 && document.getElementById('song').textContent === '长歌单第25首（模拟）'", 8000);
+    const body = (await browser.evalJs('window.__playBodies')).at(-1);
+    assert.deepEqual(body, { platform: 'ne', id: '9003', index: 24 });
+    assert.deepEqual(replaceQueueOpsSince(h.fake, opsBefore), ['9003']);
+    assert.deepEqual(queuePlayOpsSince(h.fake, opsBefore), ['3025']);
+    const queue = (await h.api('/api/queue?platform=ne')).json;
+    assert.equal(queue.ok, true);
+    assert.equal(queue.total, 25);
+    assert.equal(queue.currentIndex, 24);
+    assert.deepEqual(queue.list.map(x => x.id), PLAYLISTS['9003'].ids);
     assert.deepEqual(browser.consoleErrors, []);
     assert.deepEqual(browser.pageErrors, []);
   } finally {

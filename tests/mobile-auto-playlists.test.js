@@ -5,8 +5,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createFixture, PAIR_CODE } = require('./mobile-remote-ux-fixture');
 const { findEdgeBinary, launchEdgeCdp } = require('./edge-cdp-helper');
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-test('个人歌单自动加载与缓存：首次打开显示网易云歌单，切回 QQ/网易云直接显示已读歌单不等待', { timeout: 30000 }, async (t) => {
+test('个人歌单自动加载与缓存：首次打开显示网易云歌单，切回 QQ/网易云先立即显示缓存再后台刷新', { timeout: 30000 }, async (t) => {
   if (!findEdgeBinary()) { t.skip('Microsoft Edge not found on this host'); return; }
   const fixture = await createFixture().start();
   let browser = null;
@@ -69,7 +70,7 @@ test('个人歌单自动加载与缓存：首次打开显示网易云歌单，�
     assert.match(mineCalls.at(-1).query || '', /platform=qq/);
     assert.equal(await browser.evalJs('window.__mineFetches.length'), 1);
 
-    // 切回网易云：直接显示已缓存的网易云歌单，不重新请求、不等待。
+    // 切回网易云：先立即显示已缓存的网易云歌单，同时在后台重新读取最新列表。
     let startAt = Date.now();
     await browser.evalJs("document.querySelector('.tab[data-platform=\"ne\"]').click()");
     await browser.waitFor("document.querySelector('.tab.on')?.dataset.platform === 'ne' && document.getElementById('results').textContent.includes('网易云虚构歌单（模拟）')");
@@ -78,9 +79,10 @@ test('个人歌单自动加载与缓存：首次打开显示网易云歌单，�
     ui = await mineState();
     assert.equal(ui.cards, 1);
     assert.equal(ui.mineOn, true);
-    assert.equal(await browser.evalJs('window.__mineFetches.length'), 1, '缓存有效时切回网易云不应重新请求');
+    assert.equal(await browser.evalJs('window.__mineFetches.length'), 2, '切回网易云时应后台重新请求最新歌单');
+    await sleep(650);
 
-    // 再切回 QQ：直接显示缓存的 QQ 歌单，不等待首次读取 QQ 的 500ms 延迟。
+    // 再切回 QQ：同样先立即显示缓存，再后台刷新。
     startAt = Date.now();
     await browser.evalJs("document.querySelector('.tab[data-platform=\"qq\"]').click()");
     await browser.waitFor("document.querySelector('.tab.on')?.dataset.platform === 'qq' && document.getElementById('results').textContent.includes('QQ 虚构歌单（模拟）')");
@@ -90,16 +92,94 @@ test('个人歌单自动加载与缓存：首次打开显示网易云歌单，�
     assert.match(ui.text, /QQ 虚构歌单（模拟）/);
     assert.equal(ui.cards, 1);
     assert.equal(ui.mineOn, true);
-    assert.equal(await browser.evalJs('window.__mineFetches.length'), 1, '缓存有效时切回 QQ 不应重新请求');
+    assert.equal(await browser.evalJs('window.__mineFetches.length'), 3, '切回 QQ 时应后台重新请求最新歌单');
+    await sleep(650);
 
-    // 回到网易云后，歌单按钮仍可收起并立即重新打开缓存歌单。
+    // 回到网易云后，歌单按钮仍可收起并重新打开缓存歌单，同时后台刷新。
     await browser.evalJs("document.querySelector('.tab[data-platform=\"ne\"]').click()");
     await browser.waitFor("document.querySelector('.tab.on')?.dataset.platform === 'ne' && document.getElementById('results').textContent.includes('网易云虚构歌单（模拟）')");
+    assert.equal(await browser.evalJs('window.__mineFetches.length'), 4);
+    await sleep(650);
     await browser.evalJs("document.getElementById('mine').click()");
     await browser.waitFor("document.getElementById('results').innerHTML === '' && !document.getElementById('mine').classList.contains('on')");
     await browser.evalJs("document.getElementById('mine').click()");
     await browser.waitFor("document.getElementById('results').textContent.includes('网易云虚构歌单（模拟）') && document.getElementById('mine').classList.contains('on')");
-    assert.equal(await browser.evalJs('window.__mineFetches.length'), 1);
+    assert.equal(await browser.evalJs('window.__mineFetches.length'), 5, '重新打开我的歌单应重新同步最新歌单');
+    assert.deepEqual(browser.consoleErrors, []);
+    assert.deepEqual(browser.pageErrors, []);
+  } finally {
+    if (browser) await browser.close();
+    await fixture.close();
+  }
+});
+
+test('个人歌单自动同步：新建歌单和收藏歌单后，切回/停留/回到前台都会自动刷新显示', { timeout: 30000 }, async (t) => {
+  if (!findEdgeBinary()) { t.skip('Microsoft Edge not found on this host'); return; }
+  const fixture = await createFixture().start();
+  let browser = null;
+  try {
+    browser = await launchEdgeCdp(fixture.url, { touch: true });
+    await browser.waitFor("!document.getElementById('pair').hidden");
+    await browser.evalJs(`(() => {
+      document.getElementById('code').value = '${PAIR_CODE}';
+      document.getElementById('pairBtn').click();
+    })()`);
+    await browser.waitFor("document.getElementById('pair').hidden && document.getElementById('results').textContent.includes('网易云虚构歌单（模拟）')");
+
+    // 账号侧新创建了一张歌单、收藏了一张歌单。
+    let version = 1;
+    fixture.setMineHandler(async (platformName) => {
+      if (platformName !== 'ne') return null;
+      const base = [{ id: 'pl-ne-1', name: '网易云虚构歌单（模拟）', count: 3 }];
+      if (version === 1) return { ok: true, created: base, subscribed: [], likedPlaylistId: '' };
+      if (version === 2) {
+        return {
+          ok: true,
+          created: [...base, { id: 'pl-ne-2', name: '刚创建的歌单（模拟）', count: 2 }],
+          subscribed: [{ id: 'pl-ne-sub-1', name: '刚收藏的歌单（模拟）', count: 5 }],
+          likedPlaylistId: ''
+        };
+      }
+      return {
+        ok: true,
+        created: [...base, { id: 'pl-ne-2', name: '刚创建的歌单（模拟）', count: 2 }, { id: 'pl-ne-3', name: '定时同步歌单（模拟）', count: 1 }],
+        subscribed: [{ id: 'pl-ne-sub-1', name: '刚收藏的歌单（模拟）', count: 5 }],
+        likedPlaylistId: ''
+      };
+    });
+
+    // 切到 QQ 再切回网易云会自动重新同步（不依赖整页刷新）。
+    await browser.evalJs("document.querySelector('.tab[data-platform=\"qq\"]').click()");
+    await browser.waitFor("document.querySelector('.tab.on')?.dataset.platform === 'qq'");
+    version = 2;
+    await browser.evalJs("document.querySelector('.tab[data-platform=\"ne\"]').click()");
+    await browser.waitFor("document.querySelector('.tab.on')?.dataset.platform === 'ne' && document.getElementById('results').textContent.includes('刚创建的歌单（模拟）') && document.getElementById('results').textContent.includes('刚收藏的歌单（模拟）')");
+    const synced = await browser.evalJs(`(() => ({
+      text: document.getElementById('results').textContent,
+      created: document.querySelectorAll('#results .card').length
+    }))()`);
+    assert.match(synced.text, /创建歌单 · 2/);
+    assert.match(synced.text, /收藏歌单 · 1/);
+    assert.equal(synced.created, 3);
+
+    // 停留在“我的歌单”不操作，后台定时同步也会自动出现新歌单。
+    version = 3;
+    await browser.waitFor("document.getElementById('results').textContent.includes('定时同步歌单（模拟）')", 8000);
+    assert.match(await browser.evalJs("document.getElementById('results').textContent"), /创建歌单 · 3/);
+
+    // 从后台回到前台时立即再同步一次（模拟手机切回 App）。
+    version = 4;
+    fixture.setMineHandler(async (platformName) => {
+      if (platformName !== 'ne') return null;
+      return {
+        ok: true,
+        created: [{ id: 'pl-ne-4', name: '回前台同步歌单（模拟）', count: 4 }],
+        subscribed: [{ id: 'pl-ne-sub-2', name: '回前台收藏歌单（模拟）', count: 6 }],
+        likedPlaylistId: ''
+      };
+    });
+    await browser.evalJs("document.dispatchEvent(new Event('visibilitychange'))");
+    await browser.waitFor("document.getElementById('results').textContent.includes('回前台同步歌单（模拟）') && document.getElementById('results').textContent.includes('回前台收藏歌单（模拟）')", 3000);
     assert.deepEqual(browser.consoleErrors, []);
     assert.deepEqual(browser.pageErrors, []);
   } finally {

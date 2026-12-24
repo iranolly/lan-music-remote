@@ -115,6 +115,7 @@ function createFixture() {
   let volumeHandler = null;
   let capsOverride = null;
   let updateHandler = null;
+  let mineHandler = null;
   let healthVersion = '1.3.1';
   let healthFail = false;
   const state = { handler: null, delayMs: 0, networkFail: false };
@@ -394,6 +395,10 @@ function createFixture() {
       }
       if (p === '/api/mine' && req.method === 'GET') {
         const platform = url.searchParams.get('platform') === 'qq' ? 'qq' : 'ne';
+        if (mineHandler) {
+          const custom = await mineHandler(platform, url);
+          if (custom) return json(res, custom);
+        }
         const pl = model.playlists[platform];
         return json(res, { ok: true, created: [{ id: pl.id, name: pl.name, count: pl.songs.length, creator: pl.creator }], subscribed: [], likedPlaylistId: '' });
       }
@@ -471,6 +476,7 @@ function createFixture() {
     state,
     setCaps(fn) { capsOverride = fn; },
     setUpdateHandler(fn) { updateHandler = fn; },
+    setMineHandler(fn) { mineHandler = fn; },
     setVersion(v) { healthVersion = String(v); },
     setHealthFail(v) { healthFail = Boolean(v); },
     setStateHandler(fn) { state.handler = fn; },

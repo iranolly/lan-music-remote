@@ -22,33 +22,16 @@ const COVER_PNG = Buffer.from(
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-function mineItem({ id, name, count, src = null, dataSrc = null, img = true, group = '创建的歌单' }) {
-  const link = {
-    getAttribute: selector => selector === 'href' ? `/my/playlist?id=${id}` : null,
-    dataset: {},
-    textContent: name
+function mineApiSandbox(pages, options = {}) {
+  const calls = [];
+  const stale = {
+    dataset: { matcher: 'playlist-999' },
+    querySelector: selector => selector === '.name' ? { textContent: '旧侧栏歌单' } : null,
+    closest: () => ({ querySelector: () => ({ textContent: '创建的歌单' }) })
   };
-  const imgEl = img
-    ? { getAttribute: attr => attr === 'src' ? src : attr === 'data-src' ? dataSrc : null }
-    : null;
-  return {
-    dataset: {},
-    querySelector: selector => ({
-      'a[href*="playlist?id="], a[data-id]': link,
-      '.name': { textContent: name },
-      '.s-fc4': { textContent: `${count}首` },
-      'img': imgEl
-    })[selector] || null,
-    closest: selector => selector === '.n-minelst'
-      ? { querySelector: () => ({ textContent: group }) }
-      : null
-  };
-}
-
-function minePageSandbox(items) {
   const content = {
-    querySelectorAll: selector => selector === '.n-minelst li' ? items : [],
-    querySelector: selector => selector === '.n-minelst' ? {} : selector === '.n-minelst li' ? items[0] || null : null
+    querySelectorAll: selector => selector === '.n-minelst li' ? [stale] : [],
+    querySelector: selector => selector === '.n-minelst' ? {} : null
   };
   const frame = { contentDocument: content };
   const bar = { querySelector: () => null, querySelectorAll: () => [] };
@@ -57,53 +40,76 @@ function minePageSandbox(items) {
     querySelectorAll: () => [],
     visibilityState: 'visible'
   };
-  return {
-    document,
-    window: {},
+  const window = options.userId === undefined ? { GUser: { userId: 10001 } } : { GUser: { userId: options.userId } };
+  const sandbox = {
+    document, window,
     location: { origin: 'https://music.163.com' },
     HTMLMediaElement: class {},
     navigator: { userActivation: { hasBeenActive: false } },
     URLSearchParams,
     AbortSignal: { timeout: () => undefined },
-    fetch: () => Promise.resolve({ json: () => ({}) })
-  };
-}
-
-test('网易云“我的歌单”从官方列表项提取 src/data-src 封面并复用既有 URL 规范化', async () => {
-  const items = [
-    mineItem({ id: '101', name: '普通封面', count: 12, src: 'http://p1.music.126.net/a==/1.jpg?param=50y50' }),
-    mineItem({ id: '102', name: '延迟加载封面', count: 3, dataSrc: '//p2.music.126.net/b==/2.jpg?param=50y50' }),
-    mineItem({
-      id: '103', name: '收藏延迟封面', count: 5, group: '收藏的歌单',
-      src: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=', dataSrc: 'https://p3.music.126.net/c==/3.jpg?param=50y50'
-    }),
-    mineItem({ id: '104', name: '无封面', count: 1, img: false }),
-    mineItem({ id: '105', name: '本地文件地址', count: 2, src: 'file:///C:/Users/alice/cover.jpg' }),
-    mineItem({ id: '106', name: '带令牌地址', count: 4, src: 'https://p1.music.126.net/x.jpg?token=123' })
-  ];
-  const sandbox = minePageSandbox(items);
-  const session = {
-    isAlive: () => true,
-    evaluate: expression => {
-      if (expression.endsWith('("status", undefined)')) return { known: true, loggedIn: true };
-      if (expression.endsWith('("mine", undefined)')) return vm.runInNewContext(expression, sandbox);
-      throw new Error('unexpected page operation');
+    fetch: async url => {
+      const text = String(url);
+      calls.push(text);
+      if (text.startsWith('/api/nuser/account/get')) {
+        return { json: async () => ({ code: 200, account: { id: 10001 }, profile: { userId: 10001 } }) };
+      }
+      if (text.startsWith('/api/user/playlist')) {
+        const parsed = new URL('http://placeholder' + text);
+        const offset = Number(parsed.searchParams.get('offset') || 0);
+        return { json: async () => pages[offset] || { code: 200, playlist: [], more: false } };
+      }
+      throw new Error('unexpected fetch: ' + text);
     }
   };
+  return { sandbox, calls };
+}
 
-  const result = await createNeteaseWeb(() => session, { pollMs: 1, verifyMs: 50 }).mine();
-  assert.equal(result.ok, true);
-  assert.equal(result.created.length, 5);
-  assert.equal(result.subscribed.length, 1);
-  const byId = Object.fromEntries([...result.created, ...result.subscribed].map(item => [item.id, item]));
-  assert.equal(byId['101'].cover, 'http://p1.music.126.net/a==/1.jpg?param=50y50');
-  assert.equal(byId['102'].cover, 'https://p2.music.126.net/b==/2.jpg?param=50y50');
-  assert.equal(byId['103'].cover, 'https://p3.music.126.net/c==/3.jpg?param=50y50');
-  assert.equal(byId['104'].cover, '');
-  assert.equal(byId['105'].cover, '');
-  assert.equal(byId['106'].cover, '');
-  assert.equal(byId['101'].account, true);
-  assert.equal(byId['103'].account, true);
+test('网易云“我的歌单”每次从官网账号接口读取最新完整列表并复用既有 URL 规范化', async () => {
+  const pages = {
+    0: {
+      code: 200, more: true, playlist: [
+        { id: 101, name: '普通封面', trackCount: 12, subscribed: false, coverImgUrl: 'http://p1.music.126.net/a==/1.jpg?param=50y50' },
+        { id: 102, name: '协议相对封面', trackCount: 3, subscribed: false, coverImgUrl: '//p2.music.126.net/b==/2.jpg?param=50y50' },
+        { id: 103, name: '本地文件地址', trackCount: 2, subscribed: false, coverImgUrl: 'file:///C:/Users/alice/cover.jpg' },
+        { id: 106, name: '带令牌地址', trackCount: 4, subscribed: false, coverImgUrl: 'https://p1.music.126.net/x.jpg?token=123' }
+      ]
+    },
+    4: {
+      code: 200, more: false, playlist: [
+        { id: 104, name: '收藏无封面', trackCount: 5, subscribed: true, coverImgUrl: '' },
+        { id: 105, name: '收藏普通封面', trackCount: 6, subscribed: true, coverImgUrl: 'https://p3.music.126.net/c==/3.jpg?param=50y50' }
+      ]
+    }
+  };
+  for (const userId of [10001, 0]) {
+    const { sandbox, calls } = mineApiSandbox(pages, { userId });
+    const session = {
+      isAlive: () => true,
+      evaluate: expression => {
+        if (expression.endsWith('("status", undefined)')) return { known: true, loggedIn: true };
+        if (expression.endsWith('("mine", undefined)')) return vm.runInNewContext(expression, sandbox);
+        throw new Error('unexpected page operation');
+      }
+    };
+    const result = await createNeteaseWeb(() => session, { pollMs: 1, verifyMs: 50 }).mine();
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.created.length, 4);
+    assert.equal(result.subscribed.length, 2);
+    assert.equal(result.created.some(item => item.id === '999'), false, '不能使用可能过期的页面侧栏 DOM');
+    assert.equal(calls.filter(url => url.startsWith('/api/user/playlist')).length, 2, '应分页读取完整列表');
+    const byId = Object.fromEntries([...result.created, ...result.subscribed].map(item => [item.id, item]));
+    assert.equal(byId['101'].cover, 'http://p1.music.126.net/a==/1.jpg?param=50y50');
+    assert.equal(byId['102'].cover, 'https://p2.music.126.net/b==/2.jpg?param=50y50');
+    assert.equal(byId['103'].cover, '');
+    assert.equal(byId['104'].cover, '');
+    assert.equal(byId['105'].cover, 'https://p3.music.126.net/c==/3.jpg?param=50y50');
+    assert.equal(byId['106'].cover, '');
+    assert.equal(byId['101'].account, true);
+    assert.equal(byId['104'].account, true);
+    assert.equal(byId['104'].name, '收藏无封面');
+    if (userId === 0) assert.ok(calls.some(url => url.startsWith('/api/nuser/account/get')), '缺少页面账号对象时应通过官网账号接口获取用户编号');
+  }
 });
 
 test('网易云“我的歌单”封面在隔离浏览器中真实解码，无图或加载失败保留稳定占位', async (t) => {

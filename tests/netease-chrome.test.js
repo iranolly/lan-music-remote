@@ -126,6 +126,59 @@ test('网易云页面内首播点击不依赖窗口可见，只点击对应目�
   }
 });
 
+test('网易云整队替换：歌单接口只返回当前页时补齐全部曲目并按顺序替换官网队列', async () => {
+  const trackIds = Array.from({ length: 25 }, (_, i) => String(3001 + i));
+  const firstPage = trackIds.slice(0, 10).map(id => ({
+    id: Number(id), name: `曲${id}`, ar: [{ id: 1, name: '歌手' }], al: { id: 2, name: '专辑' }, dt: 180000
+  }));
+  const fetched = [];
+  let added = null;
+  const fetch = async url => {
+    fetched.push(url);
+    if (url.startsWith('/api/v6/playlist/detail')) {
+      return { json: async () => ({ code: 200, playlist: {
+        id: 9003, name: '长歌单', trackCount: 25,
+        trackIds: trackIds.map(id => ({ id: Number(id) })), tracks: firstPage
+      }, privileges: firstPage.map(song => ({ id: song.id, fee: 8 })) }) };
+    }
+    if (url.startsWith('/api/v3/song/detail')) {
+      const ids = JSON.parse(decodeURIComponent(url.split('c=')[1])).map(x => String(x.id));
+      return { json: async () => ({ code: 200,
+        songs: ids.map(id => ({ id: Number(id), name: `曲${id}`, ar: [{ id: 1, name: '歌手' }], al: { id: 2, name: '专辑' }, dt: 180000 })),
+        privileges: ids.map(id => ({ id: Number(id), fee: 8 }))
+      }) };
+    }
+    throw new Error('unexpected fetch: ' + url);
+  };
+  const queueStore = { bGB6u: () => added || [] };
+  const player = { addTo: (tracks, reset, play) => { added = tracks; player.calls = { reset, play }; } };
+  const bar = { querySelector: () => null, querySelectorAll: () => [] };
+  const document = { querySelector: sel => sel === '.m-playbar' ? bar : null, querySelectorAll: () => [] };
+  const window = { nm: { w: { sD4o: { fI8S: () => queueStore } } }, player };
+  window.top = window;
+  const context = {
+    document, window, fetch,
+    location: { origin: 'https://music.163.com' },
+    HTMLMediaElement: class { play() {} },
+    navigator: { userActivation: { hasBeenActive: false } },
+    AbortSignal: { timeout: () => undefined }
+  };
+  const result = await vm.runInNewContext('(' + pageOperation.toString() + ')("queue-replace", "9003")', context);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.total, 25);
+  assert.equal(fetched.length, 2, '当前页 10 首之外只补拉缺少的 15 首');
+  const batch = JSON.parse(decodeURIComponent(fetched[1].split('c=')[1]));
+  assert.deepEqual(Array.from(batch, x => String(x.id)), trackIds.slice(10));
+  assert.equal(player.calls.reset, true);
+  assert.equal(player.calls.play, false, '只替换队列，起播交给官网队列点播');
+  assert.deepEqual(Array.from(added, track => String(track.id)), trackIds);
+  assert.equal(added[0].privilege.fee, 8, '当前页曲目也带上官网权限字段');
+  assert.equal(added[24].privilege.fee, 8, '补拉曲目带上官网权限字段');
+  assert.deepEqual(JSON.parse(JSON.stringify(added[24].artists)), [{ id: 1, name: '歌手' }]);
+  assert.equal(added[24].album.name, '专辑');
+  assert.equal(added[24].duration, 180000);
+});
+
 test('网易云歌词跳转按官网整数坐标命中目标秒，进度未动时拒绝确认', async () => {
   const context = probeEnv();
   const raw = { known: true, loggedIn: true, id: '125', playing: false, position: 24, duration: 326 };

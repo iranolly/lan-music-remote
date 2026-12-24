@@ -56,6 +56,45 @@ function pageOperation(operation, input) {
   const text = el => String(el?.textContent || '').trim().slice(0, 200);
   const idOf = el => el?.getAttribute('href')?.match(/\/song\?id=(\d+)/)?.[1] || '';
   const time = value => value.split(':').reduce((total, part) => total * 60 + Number(part), 0) || 0;
+  // 官网歌单详情接口现在只返回当前页曲目（登录后常见 20 首），其余曲目只有 trackIds。
+  // 这里按官方接口补齐全部曲目元数据，供歌单详情和整队替换共用；不读取任何账号凭据。
+  async function loadFullPlaylist(rawId) {
+    try {
+      const response = await fetch('/api/v6/playlist/detail?id=' + encodeURIComponent(rawId) + '&n=1000', {
+        credentials: 'same-origin', signal: AbortSignal.timeout(8000)
+      });
+      const result = await response.json();
+      const list = result?.playlist;
+      if (result?.code !== 200 || String(list?.id) !== String(rawId) || !Array.isArray(list?.trackIds) ||
+          !Number.isInteger(list.trackCount) || list.trackIds.length !== list.trackCount) return null;
+      const ids = list.trackIds.map(song => String(song && typeof song === 'object' ? song.id : song));
+      if (ids.length > 10000 || ids.some(id => !/^[1-9]\d{0,15}$/.test(id))) return null;
+      const songs = new Map();
+      const pagePrivileges = new Map((result.privileges || []).map(item => [String(item.id), item]));
+      for (const song of (list.tracks || [])) {
+        if (!song || song.id == null) continue;
+        if (!song.privilege && pagePrivileges.has(String(song.id))) song.privilege = pagePrivileges.get(String(song.id));
+        songs.set(String(song.id), song);
+      }
+      const missing = ids.filter(id => !songs.get(id)?.name);
+      for (let i = 0; i < missing.length; i += 100) {
+        const batch = missing.slice(i, i + 100);
+        const detailResponse = await fetch('/api/v3/song/detail?c=' + encodeURIComponent(JSON.stringify(batch.map(id => ({ id })))), {
+          credentials: 'same-origin', signal: AbortSignal.timeout(8000)
+        });
+        const detail = await detailResponse.json();
+        if (detail?.code !== 200 || !Array.isArray(detail.songs)) return null;
+        const privileges = new Map((detail.privileges || []).map(item => [String(item.id), item]));
+        for (const song of detail.songs) {
+          if (!song || song.id == null || typeof song.name !== 'string' || !song.name) continue;
+          if (privileges.has(String(song.id))) song.privilege = privileges.get(String(song.id));
+          songs.set(String(song.id), song);
+        }
+      }
+      if (ids.some(id => !songs.get(id)?.name)) return null;
+      return { list, ids, songs };
+    } catch { return null; }
+  }
   const volumeBar = bar.querySelector('.m-vol .vbg');
   const volumeFill = volumeBar?.querySelector('.curr');
   const activeTrack = bar.querySelector('.words a[href*="/song?id="]');
@@ -269,57 +308,115 @@ function pageOperation(operation, input) {
   }
 
   if (operation === 'mine') {
-    try {
-      const content = frame.contentDocument;
-      const created = [];
-      const subscribed = [];
-      const seen = new Set();
-      const coverOf = el => {
-        const img = el.querySelector('img');
-        if (!img) return '';
-        for (const attr of ['src', 'data-src']) {
-          const raw = img.getAttribute(attr);
-          if (typeof raw !== 'string') continue;
-          const value = raw.trim();
-          if (value && !/^data:/i.test(value)) return value;
+    // 个人歌单每次直接从官网账号接口读取，不依赖可能过期的页面侧栏 DOM；
+    // 新建/收藏/取消收藏歌单后重新打开或回到页面即可同步。
+    return (async () => {
+      try {
+        let uid = Number(window.GUser && window.GUser.userId) || 0;
+        if (!Number.isSafeInteger(uid) || uid <= 0) {
+          const accountResponse = await fetch('/api/nuser/account/get', {
+            credentials: 'same-origin', signal: AbortSignal.timeout(8000)
+          });
+          const account = await accountResponse.json();
+          uid = Number(account?.account?.id || account?.profile?.userId) || 0;
         }
-        return '';
-      };
-      for (const item of content.querySelectorAll('.n-minelst li')) {
-        const link = item.querySelector('a[href*="playlist?id="], a[data-id]');
-        const id = link?.getAttribute('href')?.match(/playlist\?id=(\d+)/)?.[1] ||
-          item.dataset.resId || item.dataset.id || link?.dataset.id || item.dataset.matcher?.match(/^playlist-(\d+)$/)?.[1];
-        const name = text(item.querySelector('.name')) || text(link);
-        if (!/^\d+$/.test(id || '') || !name || seen.has(id)) continue;
-        seen.add(id);
-        const group = item.closest('.n-minelst')?.querySelector('h2, h3, .f-ff1');
-        const count = Number(text(item.querySelector('.s-fc4')).match(/\d+/)?.[0] || 0);
-        (/收藏/.test(text(group)) ? subscribed : created).push({ id, name, count, cover: coverOf(item), account: true });
-      }
-      const hasItems = Boolean(content.querySelector('.n-minelst li'));
-      return content.querySelector('.n-minelst') && (!hasItems || seen.size) ? { created, subscribed } : null;
-    } catch { return null; }
+        if (!Number.isSafeInteger(uid) || uid <= 0) return null;
+        const raw = [];
+        let offset = 0;
+        let more = true;
+        for (let page = 0; page < 100 && more; page++) {
+          const response = await fetch('/api/user/playlist?uid=' + encodeURIComponent(String(uid)) +
+            '&limit=100&offset=' + offset + '&includeVideo=true', {
+            credentials: 'same-origin', signal: AbortSignal.timeout(8000)
+          });
+          const data = await response.json();
+          if (data?.code !== 200 || !Array.isArray(data.playlist)) return null;
+          raw.push(...data.playlist);
+          offset += data.playlist.length;
+          more = Boolean(data.more) && data.playlist.length > 0;
+        }
+        if (more) return null;
+        const created = [];
+        const subscribed = [];
+        const seen = new Set();
+        for (const item of raw) {
+          const id = String(item && item.id || '');
+          const name = typeof item?.name === 'string' ? item.name.trim() : '';
+          if (!/^\d+$/.test(id) || !name || seen.has(id)) continue;
+          seen.add(id);
+          const cover = typeof item.coverImgUrl === 'string' ? item.coverImgUrl
+            : (typeof item.picUrl === 'string' ? item.picUrl : '');
+          (item.subscribed === true ? subscribed : created).push({
+            id, name: name.slice(0, 200), count: Number(item.trackCount) || 0, cover, account: true
+          });
+        }
+        return { created, subscribed };
+      } catch { return null; }
+    })();
   }
 
   if (operation === 'playlist') {
-    return fetch('/api/v6/playlist/detail?id=' + encodeURIComponent(input) + '&n=1000', {
-      signal: AbortSignal.timeout(6000)
-    }).then(response => response.json()).then(result => {
-      const list = result?.playlist;
-      if (result?.code !== 200 || String(list?.id) !== input || !Array.isArray(list?.trackIds) ||
-          !Number.isInteger(list.trackCount) || list.trackIds.length !== list.trackCount) return null;
-      const songs = new Map((list.tracks || []).map(song => [String(song.id), song]));
-      const ids = list.trackIds.map(song => String(song.id));
-      if (ids.some(id => !/^\d+$/.test(id)) || ids.length > 10000) return null;
-      return { id: input, name: String(list.name || '').slice(0, 200), count: list.trackCount,
+    return loadFullPlaylist(input).then(data => {
+      if (!data) return null;
+      const { list, ids, songs } = data;
+      return { id: String(list.id), name: String(list.name || '').slice(0, 200), count: list.trackCount,
         songs: ids.map(id => {
           const song = songs.get(id);
-          return song ? {
-            id, name: song.name, artist: (song.ar || []).map(artist => artist.name).join(' / '),
-            album: song.al?.name || '', dur: Math.round((song.dt || 0) / 1000)
-          } : { id };
+          return {
+            id, name: song.name, artist: (song.ar || song.artists || []).map(artist => artist.name).join(' / '),
+            album: (song.al || song.album || {}).name || '', dur: Math.round((song.dt || song.duration || 0) / 1000)
+          };
         }) };
-    }).catch(() => null);
+    });
+  }
+
+  if (operation === 'queue-replace') {
+    return (async () => {
+      const data = await loadFullPlaylist(input);
+      if (!data) return { ok: false, code: 'playlist-unavailable' };
+      const queueClass = window.nm && window.nm.w && window.nm.w.sD4o;
+      const queueStore = queueClass && typeof queueClass.fI8S === 'function' ? queueClass.fI8S() : null;
+      const player = (window.top && window.top.player) || window.player;
+      if (!queueStore || typeof queueStore.bGB6u !== 'function' || !player || typeof player.addTo !== 'function') {
+        return { ok: false, code: 'queue-unavailable' };
+      }
+      const tracks = [];
+      for (const id of data.ids) {
+        const song = data.songs.get(id);
+        if (!song || !song.name) return { ok: false, code: 'playlist-unavailable' };
+        const album = song.al || song.album || {};
+        const artists = (song.ar || song.artists || []).map(artist => ({ id: artist.id, name: artist.name }));
+        const duration = Number(song.dt || song.duration || 0) || 0;
+        tracks.push({
+          album: { id: album.id, name: album.name || '', picUrl: album.picUrl || album.pic || '', tns: album.tns || [] },
+          alias: song.alia || song.alias || [],
+          artists,
+          commentThreadId: 'R_SO_4_' + id,
+          copyrightId: song.cp || 0,
+          duration,
+          id: song.id,
+          mvid: song.mv || song.mvid || 0,
+          name: song.name,
+          position: song.no || 0,
+          status: song.st || 0,
+          pstatus: song.pst || 0,
+          fee: song.fee || 0,
+          version: song.v || 0,
+          songType: song.t || 0,
+          score: song.pop || 0,
+          ftype: song.ftype,
+          transNames: song.tns,
+          privilege: song.privilege,
+          title: String(song.name).replace(/"/g, '&quot;'),
+          source: { title: '歌单', link: '/playlist?id=' + input + '&_hash=songlist-' + id, fid: 13, fdata: input }
+        });
+      }
+      try { player.addTo(tracks, true, false); } catch { return { ok: false, code: 'queue-unavailable' }; }
+      const queue = queueStore.bGB6u();
+      const matched = Array.isArray(queue) && queue.length === tracks.length &&
+        queue.every((item, index) => item && String(item.id) === String(tracks[index].id));
+      return matched ? { ok: true, total: tracks.length } : { ok: false, code: 'queue-unavailable' };
+    })();
   }
 
   if (operation === 'favorite-add') {
@@ -467,7 +564,7 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
     if (!session?.isAlive()) return null;
     return session.evaluate(
       `(${pageOperation.toString()})(${JSON.stringify(operation)}, ${JSON.stringify(input)})`,
-      { awaitPromise: operation === 'playlist' || operation === 'queue-add-next' }
+      { awaitPromise: operation === 'playlist' || operation === 'mine' || operation === 'queue-add-next' || operation === 'queue-replace' }
     );
   }
 
@@ -854,6 +951,22 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
     return result ? { ok: true, ...result } : fail('queue-unavailable', '网易云播放队列不可用');
   }
 
+  async function replaceQueue(rawId) {
+    const id = normalizeId(rawId);
+    if (!id) return fail('invalid-id', '网易云歌单编号不正确', 400);
+    const state = await status();
+    if (!state.ok) return state;
+    const result = await page('queue-replace', id);
+    if (!result || result.ok !== true) {
+      const code = (result && result.code) || 'queue-unavailable';
+      const error = code === 'playlist-unavailable' ? '无法从网易云官网确认完整歌单'
+        : code === 'queue-unavailable' ? '网易云播放队列不可用，请确认电脑网易云音乐窗口已登录'
+        : '未能把整张歌单放进网易云播放队列';
+      return fail(code, error, 409, state);
+    }
+    return { ...state, ok: true, queueReplaced: true, total: Number(result.total) };
+  }
+
   async function queuePlay(index) {
     const before = await status();
     const gate = playbackGate(before);
@@ -938,10 +1051,7 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
     const state = await waitFor(status, result => !result.running || result.loggedIn !== null);
     if (!state) return fail('login-state-pending', '网易云音乐正在确认登录状态，请稍后重试', 503);
     if (!state.ok) return state;
-    const existing = await page('mine');
-    if (existing) return { ok: true, ...normalizeMineLists(existing) };
-    await page('browse', 'my/');
-    const lists = await waitFor(() => page('mine'), Boolean);
+    const lists = await page('mine');
     return lists ? { ok: true, ...normalizeMineLists(lists) } : fail('account-playlists-unavailable', '网易云官网没有返回个人歌单，请确认登录状态');
   }
 
@@ -989,6 +1099,7 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
 
   return {
     status, act, setVolume, seek, queue, queuePlay, queueAddNext, queueMove, playbackGate,
+    replaceQueue: id => browse(() => replaceQueue(id)),
     playItem: (kind, id, options) => browse(() => playItem(kind, id, options)),
     mine: () => browse(mine),
     playlist: id => browse(() => playlist(id))
