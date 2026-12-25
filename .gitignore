@@ -4,6 +4,7 @@
 server-config.json
 server.pid
 nul
+logs/
 
 # 依赖与测试产物
 node_modules/

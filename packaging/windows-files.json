@@ -16,6 +16,7 @@
     "public/share-link.js",
     "public/style.css",
     "server/index.js",
+    "server/playback-log.js",
     "server/chrome-login.js",
     "server/chrome-players.js",
     "server/chrome-service.js",

@@ -13,6 +13,7 @@ const { buildQQPlayerQueue, normalizeSong } = require('./platform/qq-web-queue')
 const { PlaylistError, playlistNetease, playlistQQ } = require('./playlist');
 const { ShortLinkError, resolveShortLink } = require('./short-link');
 const { findSensitiveLeak, sanitizeText } = require('./sanitize');
+const { createPlaybackLog, summarizeRequest, summarizeResponse, summarizeState, diffState } = require('./playback-log');
 
 const PKG_ROOT = path.resolve(__dirname, '..');
 const VERSION = require(path.join(PKG_ROOT, 'package.json')).version;
@@ -25,6 +26,9 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.json': 'application/json; charset=utf-8'
 };
+const PLAYBACK_LOG_ROUTES = new Set([
+  'POST /api/play', 'POST /api/act', 'POST /api/queue', 'POST /api/seek', 'POST /api/volume', 'POST /api/reopen'
+]);
 
 function lanIPv4(configFile = path.join(PKG_ROOT, 'server-config.json')) {
   try {
@@ -123,6 +127,13 @@ function createServer(options = {}) {
   const defaultStateTtlMs = Number(options.defaultStateTtlMs ?? 3000);
   const fetchJson = options.fetchJson || defaultFetchJson;
   const fetchFn = options.fetch || fetch;
+  const playbackLogOff = options.playbackLog === false ||
+    ['off', '0', 'false'].includes(String(process.env.LMR_PLAYBACK_LOG || '').trim().toLowerCase());
+  const playbackLog = playbackLogOff
+    ? null
+    : (options.playbackLog && typeof options.playbackLog.write === 'function'
+      ? options.playbackLog
+      : createPlaybackLog({ file: options.playbackLogFile || path.join(root, 'logs', 'playback.log') }));
 
   // ---------- 配对码 ----------
   const codeFile = path.join(root, '.pair-code');
@@ -522,6 +533,18 @@ function createServer(options = {}) {
       }
     }
     const body = JSON.stringify(obj);
+    const logCtx = res && res._lmrLogCtx;
+    if (playbackLog && logCtx) {
+      const reqBody = (res._lmrLogReq && res._lmrLogReq._lmrBody) || {};
+      playbackLog.write('request', {
+        route: logCtx.route,
+        method: logCtx.method,
+        ms: Date.now() - logCtx.startedAt,
+        req: summarizeRequest(logCtx.route, reqBody),
+        status: code,
+        res: summarizeResponse(obj)
+      });
+    }
     res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(body);
   }
@@ -534,11 +557,14 @@ function createServer(options = {}) {
         if (b.length > 1e6) req.destroy();
       });
       req.on('end', () => {
+        let parsed;
         try {
-          resolve(JSON.parse(b || '{}'));
+          parsed = JSON.parse(b || '{}');
         } catch {
-          resolve({});
+          parsed = {};
         }
+        req._lmrBody = parsed;
+        resolve(parsed);
       });
     });
   }
@@ -632,6 +658,26 @@ function createServer(options = {}) {
     return false;
   }
 
+  const lastLoggedState = { qq: null, ne: null };
+  function logSourceStates(pair) {
+    if (!playbackLog || !pair) return;
+    for (const source of ['qq', 'ne']) {
+      const raw = pair[source];
+      if (!raw || typeof raw !== 'object') continue;
+      const next = summarizeState(raw);
+      const prev = lastLoggedState[source];
+      if (!prev) {
+        lastLoggedState[source] = next;
+        playbackLog.write('state', { source, initial: true, state: next });
+        continue;
+      }
+      const changed = diffState(prev, next);
+      if (!Object.keys(changed).length) continue;
+      lastLoggedState[source] = next;
+      playbackLog.write('state', { source, changed, state: next });
+    }
+  }
+
   async function fullState(force) {
     const ttl = currentStateTtlMs();
     if (!force && stateCache.data && Date.now() - stateCache.t < ttl) {
@@ -646,6 +692,7 @@ function createServer(options = {}) {
         }
         const data = { qq: pair.qq, ne: pair.ne, at: Date.now() };
         stateCache = { t: Date.now(), data };
+        logSourceStates(pair);
         lastSourcePlaying = {
           qq: Boolean(data.qq && data.qq.playing === true),
           ne: Boolean(data.ne && data.ne.playing === true)
@@ -661,6 +708,10 @@ function createServer(options = {}) {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || 'local'}`);
     const p = url.pathname;
+    if (PLAYBACK_LOG_ROUTES.has(`${req.method} ${p}`)) {
+      res._lmrLogReq = req;
+      res._lmrLogCtx = { route: p, method: req.method, startedAt: Date.now() };
+    }
 
     // 静态文件
     if (
@@ -1487,6 +1538,12 @@ function createServer(options = {}) {
         startSourceWatch();
         const addr = server.address();
         const actualPort = addr && typeof addr === 'object' ? addr.port : port;
+        playbackLog?.write('server-start', {
+          version: VERSION,
+          os: PLATFORM && PLATFORM.id,
+          port: actualPort,
+          pid: process.pid
+        });
         resolve({ host: bindHost, port: actualPort, pairCode: PAIR_CODE, server });
       });
     });

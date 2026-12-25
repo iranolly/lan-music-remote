@@ -10,6 +10,7 @@ test('Windows 打包清单包含分享链接与双 Chrome运行文件', () => {
   assert.ok(manifest.files.includes('public/share-link.js'));
   assert.ok(manifest.files.includes('server/chrome-service.js'));
   assert.ok(manifest.files.includes('server/chrome-players.js'));
+  assert.ok(manifest.files.includes('server/playback-log.js'));
   assert.ok(manifest.files.includes('server/platform/netease-web.js'));
   assert.ok(manifest.files.includes('start-chrome-login.cmd'));
   assert.ok(manifest.files.includes('server/playlist.js'));

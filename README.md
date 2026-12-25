@@ -55,6 +55,10 @@ cd lan-music-remote
 
 换网络后地址可能变化：可在项目根目录创建 `server-config.json`，例如 `{ "host": "<电脑局域网 IPv4>" }`，或设置环境变量 `BIND_HOST` 指定监听地址。实际地址与配对码以启动窗口显示为准；配对码保存在本机 `.pair-code`，不会提交到仓库。
 
+## 播放日志
+
+电脑端会在项目目录（Windows 解压版为 `start.cmd` 所在目录）的 `logs/playback.log` 记录播放诊断信息：每次点歌、队列、播放/暂停、上一首/下一首、进度、音量、重开窗口请求的摘要与返回结果（成功与否、错误码、首播受控点击与读回验证标记），以及两站播放状态的切换（起播、暂停、错误码、首播激活状态）。只记录白名单字段和曲名/歌手，不记录配对码、令牌、请求头、Cookie 或账号凭据；日志只保存在本机。单个文件超过 2 MB 自动轮换，最多保留 `playback.log`、`playback.log.1`、`playback.log.2` 三个文件；设置环境变量 `LMR_PLAYBACK_LOG=off` 可关闭。Windows 可用 `Get-Content logs\playback.log -Tail 50` 查看，`Get-Content logs\playback.log -Wait -Tail 20` 持续跟踪。
+
 ## 自动检查更新
 
 电脑端和安卓 App 都以本仓库 GitHub Releases 为更新源，只读取公开版本信息，不带设备标识、账号、配对码或播放数据；查不到或网络失败时静默跳过，不影响连接和播放。
@@ -90,6 +94,7 @@ npm run check:windows-package -- <解压目录>
 ## 目录
 
 - `server/chrome-service.js`：双 Chrome 默认服务入口（配对、接口、窗口与会话管理）
+- `server/playback-log.js`：本机播放诊断日志（`logs/playback.log`，白名单字段、脱敏、自动轮换）
 - `server/chrome-login.js`：重新登录入口
 - `server/chrome-players.js`、`server/platform/`：专用 Chrome 启动、双站网页适配与平台能力
 - `server/update-check.js`：从 GitHub Releases 检查电脑端新版本
