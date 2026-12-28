@@ -600,6 +600,49 @@ function pageCycleMode() {
   return { ok: true, method: 'control' };
 }
 
+function pageResetShuffle(mode) {
+  // 官网播放器把随机顺序缓存在组件实例的 shuffeSonglist/shuffeSongIndex 中；
+  // 通过 playSongData 存储事件换队列时官网只更新 songList，不会清掉旧随机列表。
+  // 新队列与旧随机列表等长时，下一首会按旧歌曲查找失败并反复回退到索引 0（第一首）。
+  // 这里只清空该缓存，让官网下一次随机切歌按当前 songList 重新生成随机顺序；不触发播放/切歌。
+  // mode='stale' 只在新旧队列已经对不上时清理，正常的随机不重复序列保持不变。
+  try {
+    const probe = document.querySelector('.player__ft') || document.querySelector('.btn_big_next') || document.body;
+    if (!probe) return { ok: false, code: 'shuffle-state-unavailable' };
+    const keys = Object.keys(probe).filter((key) =>
+      key.startsWith('__reactFiber$') || key.startsWith('__reactInternalInstance$'));
+    let fiber = keys.length ? probe[keys[0]] : null;
+    while (fiber) {
+      const inst = fiber.stateNode;
+      if (inst && typeof inst === 'object' &&
+          typeof inst.handleRandomPlay === 'function' &&
+          Array.isArray(inst.shuffeSonglist) &&
+          typeof inst.shuffeSongIndex === 'number') {
+        if (mode === 'stale') {
+          const stateList = inst.state && Array.isArray(inst.state.songList) ? inst.state.songList : null;
+          if (!stateList) return { ok: false, code: 'shuffle-state-unavailable' };
+          const list = inst.shuffeSonglist;
+          if (!list.length) return { ok: true, reset: false, method: 'player-instance' };
+          const keyOf = (song) => {
+            if (!song || typeof song !== 'object') return '';
+            return `${String(song.mid || song.songmid || '')}|${String(song.type == null ? '' : song.type)}`;
+          };
+          const available = new Set(stateList.map(keyOf));
+          const stale = list.length !== stateList.length || list.some((song) => !available.has(keyOf(song)));
+          if (!stale) return { ok: true, reset: false, method: 'player-instance' };
+        }
+        inst.shuffeSonglist = [];
+        inst.shuffeSongIndex = -1;
+        return { ok: true, reset: true, method: 'player-instance' };
+      }
+      fiber = fiber.return;
+    }
+    return { ok: false, code: 'shuffle-state-unavailable' };
+  } catch {
+    return { ok: false, code: 'shuffle-reset-failed' };
+  }
+}
+
 function pageExtra(action, volume) {
   const footer = document.querySelector('.player__ft');
   if (action === 'favorite') {
@@ -1163,6 +1206,14 @@ function selectQueueIndexExpression(origin, index, queue = null) {
     '/* op:select-queue-index */',
     `/* queue-index:${Number(index)} */ (${pageSelectQueueIndex.toString()})(${JSON.stringify(Number(index))}, ${override})`
   );
+}
+
+function resetShuffleExpression(origin) {
+  return guardExpression(origin, '/* op:reset-shuffle */', `(${pageResetShuffle.toString()})("clear")`);
+}
+
+function repairStaleShuffleExpression(origin) {
+  return guardExpression(origin, '/* op:reset-stale-shuffle */', `(${pageResetShuffle.toString()})("stale")`);
 }
 
 function trackInfoExpression(origin, mids, types) {
@@ -2215,6 +2266,7 @@ function createQQWebAdapter(options = {}) {
         error: queueSelectErrorMessage(code)
       });
     }
+    await resetShuffleCacheLocked();
     if (reloadForActivation) {
       // 官网首播提示一次性点击会沿用当前文档装载时记住的队列索引：只同步 localStorage
       // 虽能更新显示的当前曲，但旧索引仍会在点击“开始播放”时生效（实测旧索引 3 会播成
@@ -2915,6 +2967,7 @@ function createQQWebAdapter(options = {}) {
               if (isTransportError(restoreError) || restoreError.code === 'page-closed') throw restoreError;
             }
             queueRestored = Boolean(restoreResponse && restoreResponse.ok !== false);
+            if (queueRestored) await resetShuffleCacheLocked();
             await sleep(Math.max(1, pollMs));
             let afterRestore = null;
             try { afterRestore = await readCurrentSnapshot(); } catch (restoreReadError) {
@@ -2969,6 +3022,34 @@ function createQQWebAdapter(options = {}) {
       enabled && allowOfficialPromptClick && session && session.isAlive() &&
       typeof session.activateOfficialPrompt === 'function'
     );
+  }
+
+  async function resetShuffleCacheLocked() {
+    if (!session || !session.isAlive()) return false;
+    try {
+      const response = await session.evaluate(resetShuffleExpression(origin), {
+        awaitPromise: false,
+        timeout: evaluateTimeoutMs
+      });
+      return Boolean(response && response.ok === true);
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+      return false;
+    }
+  }
+
+  async function repairStaleShuffleCacheLocked() {
+    if (!session || !session.isAlive()) return false;
+    try {
+      const response = await session.evaluate(repairStaleShuffleExpression(origin), {
+        awaitPromise: false,
+        timeout: evaluateTimeoutMs
+      });
+      return Boolean(response && response.ok === true && response.reset === true);
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+      return false;
+    }
   }
 
   async function clearActivationBackupLocked() {
@@ -3036,6 +3117,7 @@ function createQQWebAdapter(options = {}) {
     } catch (error) {
       if (isTransportError(error) || error.code === 'page-closed') throw error;
     }
+    if (response && response.ok !== false) await resetShuffleCacheLocked();
     await sleep(Math.max(1, pollMs));
     let afterSnap = null;
     try {
@@ -3445,6 +3527,7 @@ function createQQWebAdapter(options = {}) {
               }
               if (switchResponse && switchResponse.ok !== false &&
                 (!switchResponse.targetMid || String(switchResponse.targetMid) === targetMid)) {
+                await resetShuffleCacheLocked();
                 response = { ok: true, method: 'site-storage-sync' };
                 usedQueueSync = true;
               }
@@ -3456,6 +3539,7 @@ function createQQWebAdapter(options = {}) {
 
     if (!usedQueueSync) {
       targetMid = '';
+      if (beforeState.playMode === 2) await repairStaleShuffleCacheLocked();
       response = await runPageAction(
         direction === 'next' ? '/* op:next */' : '/* op:prev */',
         direction === 'next' ? pageNext : pagePrev
@@ -3562,6 +3646,7 @@ function createQQWebAdapter(options = {}) {
     if (!changed) {
       return { ...afterState, ok: false, action: 'mode', verified: false, code: 'mode-not-changed', error: '官网播放模式没有切换，请重试' };
     }
+    if (afterState.playMode === 2) await resetShuffleCacheLocked();
     return {
       ...afterState,
       ok: true,
@@ -3923,6 +4008,7 @@ function createQQWebAdapter(options = {}) {
       const code = (response && response.code) || 'queue-switch-failed';
       return { ...beforeState, ok: false, selected: false, action: 'queue-play', code, error: queueIndexErrorMessage(code) };
     }
+    await resetShuffleCacheLocked();
     const targetMid = String(response.targetMid || '');
     if (!isValidMid(targetMid)) {
       return { ...beforeState, ok: false, selected: false, action: 'queue-play', code: 'queue-index-invalid', error: queueIndexErrorMessage('queue-index-invalid') };
@@ -4078,6 +4164,7 @@ function createQQWebAdapter(options = {}) {
       const code = (response && response.code) || 'queue-write-failed';
       return { ...state, ok: false, action, code, error: queueIndexErrorMessage(code) };
     }
+    await resetShuffleCacheLocked();
     const hasResponseCurrentIndex = Boolean(response && Object.prototype.hasOwnProperty.call(response, 'currentIndex') && Number.isInteger(Number(response.currentIndex)));
     return {
       ...state,
@@ -4617,6 +4704,8 @@ module.exports = {
   snapshotExpression,
   actionExpression,
   selectQueueExpression,
+  resetShuffleExpression,
+  repairStaleShuffleExpression,
   startupAudioHoldExpression,
   officialPromptExpression,
   dismissTrialNoticeExpression,
@@ -4640,6 +4729,7 @@ module.exports = {
   pageNext,
   pagePrev,
   pageSelectQueue,
+  pageResetShuffle,
   pageFetchTrackInfo,
   pageStoredQueue,
   trackInfoExpression,

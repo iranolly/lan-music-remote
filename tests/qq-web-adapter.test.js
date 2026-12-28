@@ -13,7 +13,8 @@ const {
   normalizeBaseUrl,
   isValidMid,
   QQWebError,
-  pageQueueMutation
+  pageQueueMutation,
+  pageResetShuffle
 } = require('../server/platform/qq-web');
 const {
   buildBrowserArgs,
@@ -60,6 +61,8 @@ function createFakeWorld(overrides = {}) {
       queueIndexCalls: [],
       backupCalls: 0,
       restoreCalls: 0,
+      shuffleResetCalls: [],
+      staleShuffleRepairCalls: [],
       documentLoads: 0,
       clickOutcome: 'ok',
       failNextEvaluate: null,
@@ -229,6 +232,17 @@ function createFakeWorld(overrides = {}) {
             return { ok: true, queue: overrides.storedQueue.queue, index: Number(overrides.storedQueue.index) || 0 };
           }
           return { ok: false, code: 'queue-unavailable' };
+        }
+        if (expression.includes('/* op:reset-stale-shuffle */')) {
+          this.staleShuffleRepairCalls.push(expression);
+          return { ok: true, reset: true, method: 'player-instance' };
+        }
+        if (expression.includes('/* op:reset-shuffle */')) {
+          this.shuffleResetCalls.push(expression);
+          return { ok: true, method: 'player-instance' };
+        }
+        if (expression.includes('/* op:queue-move */')) {
+          return { ok: true, method: 'site-storage-sync', index: 0, queueLength: 2 };
         }
         if (expression.includes('/* op:queue-add-next */')) {
           this.queueAddCalls.push(expression);
@@ -2017,6 +2031,112 @@ test('QQ Chrome 队列：按当前账号刷新歌曲权限字段，不写死空 
     await adapter.close();
     cleanup(profileDirOf(world));
   }
+});
+
+test('QQ 适配器回归：随机模式切歌/换队列后清空官网随机缓存，避免下一首反复回退到第一首', async () => {
+  const world = createFakeWorld({ pageState: { playMode: 1, userActivated: true, playing: true, queue: [WARPATH, NEXT_TRACK] } });
+  const opts = fastOptions({
+    enabled: true,
+    preserveDocument: true,
+    sessionFactory: world.factory
+  });
+  const adapter = createQQWebAdapter(opts);
+  try {
+    await adapter.start();
+    const session = world.sessions[0];
+    const resetCount = () => session.shuffleResetCalls.length;
+    assert.equal(resetCount(), 0);
+
+    // 整队替换后必须清空旧随机列表。
+    const selected = await adapter.select(WARPATH, { queue: [{ mid: NEXT_TRACK }, { mid: WARPATH }] });
+    assert.equal(selected.ok, true, JSON.stringify(selected));
+    const afterSelect = resetCount();
+    assert.equal(afterSelect, 1, '替换官网队列后应清空官网随机缓存');
+    assert.ok(session.shuffleResetCalls[0].includes('/* op:reset-shuffle */'));
+
+    // 进入随机播放模式时也应重新开始随机序列；进入非随机模式不额外清空。
+    const toRandom = await adapter.act('mode');
+    assert.equal(toRandom.ok, true, JSON.stringify(toRandom));
+    assert.equal(toRandom.playMode, 2);
+    assert.equal(resetCount(), afterSelect + 1, '进入随机播放模式应清空旧随机序列');
+    const afterRandom = resetCount();
+    const toOrder = await adapter.act('mode');
+    assert.equal(toOrder.ok, true, JSON.stringify(toOrder));
+    assert.equal(toOrder.playMode, 3);
+    assert.equal(resetCount(), afterRandom, '进入非随机模式不需要清空随机缓存');
+
+    // 队列增删/移动与队列点播改写官网队列后同样清空随机缓存。
+    const added = await adapter.queueAddNext({ mid: NEXT_TRACK, name: '上上签' });
+    assert.equal(added.ok, true, JSON.stringify(added));
+    assert.equal(resetCount(), afterRandom + 1);
+    const moved = await adapter.queueMove(0, 1);
+    assert.equal(moved.ok, true, JSON.stringify(moved));
+    assert.equal(resetCount(), afterRandom + 1 + 1);
+
+    // 随机模式下切歌前检查遗留随机缓存；官方缓存过期时先清理再点官网下一首。
+    session.state.playMode = 2;
+    session.state.nextMid = NEXT_TRACK;
+    const next = await adapter.act('next');
+    assert.equal(next.ok, true, JSON.stringify(next));
+    assert.equal(session.staleShuffleRepairCalls.length, 1);
+    const staleIndex = session.evaluateCalls.findIndex((call) => call.expression.includes('/* op:reset-stale-shuffle */'));
+    const nextIndex = session.evaluateCalls.findIndex((call) => call.expression.includes('/* op:next */'));
+    assert.ok(staleIndex >= 0 && nextIndex > staleIndex, '随机切歌应在点击官网下一首前检查并清理过期随机缓存');
+  } finally {
+    await adapter.close();
+    cleanup(opts.profileDir);
+  }
+});
+
+test('QQ 适配器回归：pageResetShuffle 沿 React 光纤清空播放器随机列表，找不到缓存时如实返回', () => {
+  const inst = {
+    shuffeSonglist: [{ mid: WARPATH, type: 0 }, { mid: NEXT_TRACK, type: 0 }],
+    shuffeSongIndex: 3,
+    handleRandomPlay() {},
+    state: { songList: [{ mid: WARPATH, type: 0 }, { mid: NEXT_TRACK, type: 0 }] }
+  };
+  const fiber = { stateNode: inst, return: null };
+  const player = { __reactFiber$lmr: fiber };
+  const document = {
+    querySelector(selector) {
+      if (selector === '.player__ft') return player;
+      return null;
+    },
+    body: {}
+  };
+  const result = vm.runInNewContext(`(${pageResetShuffle.toString()})()`, { document });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.method, 'player-instance');
+  assert.equal(Array.isArray(inst.shuffeSonglist), true);
+  assert.equal(inst.shuffeSonglist.length, 0);
+  assert.equal(inst.shuffeSongIndex, -1);
+
+  const missing = vm.runInNewContext(`(${pageResetShuffle.toString()})()`, {
+    document: { querySelector: () => ({}), body: {} }
+  });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.code, 'shuffle-state-unavailable');
+
+  // 仅清理过期缓存：队列一致时保留官网随机不重复序列，队列对不上时清空。
+  const staleInst = {
+    shuffeSonglist: [{ mid: WARPATH, type: 0 }, { mid: NEXT_TRACK, type: 0 }],
+    shuffeSongIndex: 1,
+    handleRandomPlay() {},
+    state: { songList: [{ mid: WARPATH, type: 0 }, { mid: NEXT_TRACK, type: 0 }] }
+  };
+  const staleDoc = { querySelector: () => ({ __reactFiber$lmr: { stateNode: staleInst, return: null } }), body: {} };
+  const fresh = vm.runInNewContext(`(${pageResetShuffle.toString()})('stale')`, { document: staleDoc });
+  assert.equal(fresh.ok, true, JSON.stringify(fresh));
+  assert.equal(fresh.reset, false, '队列一致的随机序列不应被清空');
+  assert.equal(staleInst.shuffeSonglist.length, 2);
+  assert.equal(staleInst.shuffeSongIndex, 1);
+
+  staleInst.state.songList = [{ mid: NEXT_TRACK, type: 0 }, { mid: WARPATH, type: 0 }, { mid: LOGIN_MID, type: 0 }];
+  const repaired = vm.runInNewContext(`(${pageResetShuffle.toString()})('stale')`, { document: staleDoc });
+  assert.equal(repaired.ok, true, JSON.stringify(repaired));
+  assert.equal(repaired.reset, true, '新队列对不上旧随机列表时应清理');
+  assert.equal(staleInst.shuffeSonglist.length, 0);
+  assert.equal(staleInst.shuffeSongIndex, -1);
 });
 
 test('QQ 适配器回归：添加到下一首对已在队列歌曲去重并移到当前下一首，当前曲不重复', () => {
