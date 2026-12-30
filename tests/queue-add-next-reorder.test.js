@@ -210,15 +210,17 @@ test('手机页：搜索歌曲右侧加号添加到下一首，播放列表支�
     })()`);
     await browser.waitFor("document.querySelectorAll('#results .queue-add').length >= 2 && document.getElementById('results').getAttribute('aria-busy') === 'false'");
     const addUi = await browser.evalJs(`(() => {
-      const row = document.querySelector('#results .queue-item');
+      // 未在播放列表中的歌曲保持加号（已在列表中的前两首会变成确认图标）。
+      const addBtn = document.querySelector('#results .queue-add[data-add-id="ne-track-long"]');
+      const row = addBtn.closest('li');
       const play = row.querySelector('.queue-play').getBoundingClientRect();
-      const add = row.querySelector('.queue-add').getBoundingClientRect();
-      const svg = row.querySelector('.queue-add svg');
+      const add = addBtn.getBoundingClientRect();
+      const svg = addBtn.querySelector('svg');
       return {
         right: add.left >= play.right - 1,
         w: add.width, h: add.height,
         stroke: svg.getAttribute('stroke'), fill: svg.getAttribute('fill'), paths: svg.querySelectorAll('path').length,
-        aria: row.querySelector('.queue-add').getAttribute('aria-label'),
+        aria: addBtn.getAttribute('aria-label'),
         scrollWidth: document.documentElement.scrollWidth,
         clientWidth: document.documentElement.clientWidth
       };
@@ -232,6 +234,8 @@ test('手机页：搜索歌曲右侧加号添加到下一首，播放列表支�
     assert.ok(addUi.scrollWidth <= addUi.clientWidth);
 
     const playCallsBefore = fixture.calls.filter(c => c.method === 'POST' && c.path === '/api/play').length;
+    // 已在播放列表的歌显示确认图标，但点击仍可把它移到下一首。
+    await browser.waitFor("document.querySelector('#results .queue-add[data-add-id=\"ne-track-02\"]').classList.contains('is-added')");
     await browser.evalJs("document.querySelector('#results .queue-add[data-add-id=\"ne-track-02\"]').click()");
     await browser.waitFor("document.getElementById('toast').textContent.includes('已添加到下一首')");
     const addCall = fixture.calls.filter(c => c.method === 'POST' && c.path === '/api/queue').at(-1);

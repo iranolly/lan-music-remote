@@ -226,6 +226,7 @@ button:active:not(:disabled):not(.lyrics-jump):not(.dock-handle):not(.mode-btn):
   .queue-add:hover, .queue-drag:hover { background: var(--card2); color: var(--fg); }
 }
 .queue-add:active:not(:disabled), .queue-drag:active:not(:disabled) { color: var(--accent); transform: scale(.94); }
+.queue-add.is-added { color: var(--accent); }
 .queue-add:disabled, .queue-drag:disabled { opacity: .4; cursor: default; }
 .queue-add.is-pending { opacity: .45; }
 .queue-item.has-error .queue-add,
@@ -242,8 +243,6 @@ body.is-reordering { user-select: none; -webkit-user-select: none; }
 .q-meta { min-width: 0; flex: 1; overflow: hidden; }
 .q-name { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .q-art { display: block; color: var(--dim); font-size: 12.5px; line-height: 16px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.inqueue-tag { color: var(--accent); font-weight: 600; line-height: inherit; }
-.inqueue-sep { color: var(--dim); }
 .queue-item.is-pending .q-art, .q-art.is-pending { color: var(--warn); }
 .q-art.row-error-text, .songlist li .a.row-error-text, .name.row-error-text, .sub.row-error-text { color: var(--accent2); }
 .retry-btn {

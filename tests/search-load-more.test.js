@@ -56,7 +56,7 @@ test('搜索歌曲每次 20 首：更多按钮在歌曲下方、歌单之前，�
     await pair(browser);
 
     await searchAndWait(browser, '多页');
-    await wait(browser, "document.querySelectorAll('#searchSongs .queue-item').length === 20 && document.getElementById('searchMore') && document.querySelectorAll('#searchSongs .inqueue-tag').length === 1");
+    await wait(browser, "document.querySelectorAll('#searchSongs .queue-item').length === 20 && document.getElementById('searchMore') && document.querySelectorAll('#searchSongs .queue-add.is-added').length === 1");
     const firstPage = await browser.evalJs(`(() => {
       const results = document.getElementById('results');
       const list = document.getElementById('searchSongs');
@@ -92,25 +92,26 @@ test('搜索歌曲每次 20 首：更多按钮在歌曲下方、歌单之前，�
     failMore = false;
     await browser.evalJs("document.getElementById('searchMore').click()");
     await wait(browser, "document.querySelectorAll('#searchSongs .queue-item').length === 40 && !document.getElementById('searchMore').disabled");
-    await wait(browser, "document.querySelectorAll('#searchSongs .inqueue-tag').length === 2");
+    await wait(browser, "document.querySelectorAll('#searchSongs .queue-add.is-added').length === 2");
     const secondPage = await browser.evalJs(`(() => ({
       moreText: document.getElementById('searchMore').textContent,
       moreNext: document.getElementById('searchMore').nextElementSibling?.textContent || '',
       cards: document.querySelectorAll('#results .card').length,
       order: [...document.getElementById('results').children].slice(0, 4).map(el => el.id || el.className),
-      markedSecond: Boolean(document.querySelector('#searchSongs .queue-item[data-track-key="ne-track-02"] .inqueue-tag'))
+      markedSecond: Boolean(document.querySelector('#searchSongs .queue-item[data-track-key="ne-track-02"] .queue-add.is-added'))
     }))()`);
     assert.equal(secondPage.moreText, '更多');
     assert.equal(secondPage.moreNext, '歌单');
     assert.equal(secondPage.cards, 1, '续读歌曲不会重复渲染歌单');
     assert.deepEqual(secondPage.order.slice(0, 3), ['sec-title', 'searchSongs', 'searchMore']);
-    assert.equal(secondPage.markedSecond, true, '追加的歌曲也显示已在播放列表标记');
+    assert.equal(secondPage.markedSecond, true, '追加的已入队歌曲也把加号换成确认图标');
+    assert.equal(await browser.evalJs("document.querySelectorAll('#searchSongs .inqueue-tag').length"), 0, '不显示额外文字标记');
 
     // 最后 5 首加载完后按钮消失。
     await browser.evalJs("document.getElementById('searchMore').click()");
     await wait(browser, "document.querySelectorAll('#searchSongs .queue-item').length === 45 && !document.getElementById('searchMore')");
     assert.equal(await browser.evalJs("document.querySelectorAll('#results .card').length"), 1);
-    assert.equal(await browser.evalJs("document.querySelectorAll('#searchSongs .inqueue-tag').length"), 2);
+    assert.equal(await browser.evalJs("document.querySelectorAll('#searchSongs .queue-add.is-added').length"), 2);
 
     const offsets = fixture.calls
       .filter(c => c.path === '/api/search')

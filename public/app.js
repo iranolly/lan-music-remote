@@ -2030,38 +2030,29 @@ function queueKeyFor(source, track) {
   return String(raw).trim();
 }
 
+function isQueueKeyKnown(source, track) {
+  const keys = queueKeys[source];
+  const key = queueKeyFor(source, track);
+  return Boolean(key && keys instanceof Set && keys.has(key));
+}
+
+function updateQueueAddButton(button, added) {
+  if (!button || button.classList.contains('is-added') === added) return;
+  const name = button.dataset.addName || '';
+  button.classList.toggle('is-added', added);
+  button.innerHTML = added ? QUEUE_ADDED_ICON : QUEUE_ADD_ICON;
+  button.title = added ? '已在播放列表，点击移到下一首' : '添加到下一首';
+  button.setAttribute('aria-label', added ? '已在播放列表：' + name + '，点击移到下一首' : '添加 ' + name + ' 到下一首');
+}
+
 function applyQueueMarker(row, source) {
   if (!row || !row.dataset || !('trackKey' in row.dataset)) return;
   if (!row.isConnected) return;
-  // 播放失败/等待期间第二行会被临时文案替换，等恢复后再补标记，避免覆盖正在显示的状态。
-  if (row.classList.contains('is-pending') || row.classList.contains('has-error')) return;
   const key = row.dataset.trackKey || '';
   const keys = queueKeys[source];
   const inQueue = Boolean(key && keys instanceof Set && keys.has(key));
   row.classList.toggle('in-queue', inQueue);
-  const line = row.querySelector('.q-art, .t .a');
-  if (!line) return;
-  const existing = line.querySelector('.inqueue-tag');
-  if (!inQueue) {
-    if (existing) {
-      const sep = line.querySelector('.inqueue-sep');
-      if (sep) sep.remove();
-      existing.remove();
-    }
-    return;
-  }
-  if (existing) return;
-  const hasText = line.textContent.trim().length > 0;
-  const tag = document.createElement('span');
-  tag.className = 'inqueue-tag';
-  tag.textContent = '✓ 已在播放列表';
-  line.insertBefore(tag, line.firstChild);
-  if (hasText) {
-    const sep = document.createElement('span');
-    sep.className = 'inqueue-sep';
-    sep.textContent = ' · ';
-    tag.after(sep);
-  }
+  updateQueueAddButton(row.querySelector('.queue-add'), inQueue);
 }
 
 function applyQueueMarkers(source = platform) {
@@ -2098,8 +2089,13 @@ function rememberQueueKey(source, key) {
   if (platform === source) applyQueueMarkers(source);
 }
 
-function queueAddButtonHtml(id, name, disabled = false) {
-  return `<button class="queue-add" type="button" data-add-id="${esc(id)}" aria-label="添加 ${esc(name)} 到下一首" title="添加到下一首"${disabled ? ' disabled aria-disabled="true"' : ''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="M12 5v14" /></svg></button>`;
+const QUEUE_ADD_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="M12 5v14" /></svg>';
+const QUEUE_ADDED_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>';
+
+function queueAddButtonHtml(id, name, disabled = false, added = false) {
+  const label = added ? '已在播放列表：' + name + '，点击移到下一首' : '添加 ' + name + ' 到下一首';
+  const title = added ? '已在播放列表，点击移到下一首' : '添加到下一首';
+  return `<button class="queue-add${added ? ' is-added' : ''}" type="button" data-add-id="${esc(id)}" data-add-name="${esc(name)}" aria-label="${esc(label)}" title="${title}"${disabled ? ' disabled aria-disabled="true"' : ''}>${added ? QUEUE_ADDED_ICON : QUEUE_ADD_ICON}</button>`;
 }
 
 function bindQueueAddButtons(container, source) {
@@ -2145,7 +2141,7 @@ function cancelSearchMore() {
 function searchTrackRowHtml(source, track) {
   return `<li class="queue-item" data-track-key="${esc(queueKeyFor(source, track))}"><button class="queue-play" data-song-id="${esc(track.id)}">
         <span class="q-idx" aria-hidden="true">▶</span><span class="q-meta"><span class="q-name">${esc(track.name)}</span>
-        <span class="q-art">${esc(track.artist)}</span></span></button>${queueAddButtonHtml(track.id, track.name)}</li>`;
+        <span class="q-art">${esc(track.artist)}</span></span></button>${queueAddButtonHtml(track.id, track.name, false, isQueueKeyKnown(source, track))}</li>`;
 }
 
 function bindSearchTrackRows(container, source) {
@@ -2991,7 +2987,7 @@ async function openPlaylist(id, options = {}) {
               <div class="a">${esc(s.artist || '')}${s.dur ? ' · ' + mmss(s.dur) : ''}${missingMid ? ' · 缺少官方歌曲标识' : ''}</div>
             </span>
           </button>
-          ${queueAddButtonHtml(addId, s.name, !addId)}
+          ${queueAddButtonHtml(addId, s.name, !addId, isQueueKeyKnown(selectedPlatform, s))}
         </li>`;
       }).join('')}
       </ul>`;

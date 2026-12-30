@@ -365,7 +365,7 @@ test('歌单：无播放整张按钮，每首右侧加号只插入下一首，�
       document.getElementById('q').value = '歌单';
       document.getElementById('search').click();
     })()`);
-    await browser.waitFor("document.querySelectorAll('#results .card').length >= 1 && document.getElementById('results').getAttribute('aria-busy') === 'false'");
+    await browser.waitFor("document.querySelectorAll('#results .card').length >= 1 && document.getElementById('results').getAttribute('aria-busy') === 'false' && document.querySelector('#results .queue-add.is-added')");
     const searchAdd = await browser.evalJs(`(() => {
       const b = document.querySelector('#results [data-add-id]');
       if (!b) return null;
@@ -373,7 +373,7 @@ test('歌单：无播放整张按钮，每首右侧加号只插入下一首，�
       return { className: b.className, title: b.title, aria: b.getAttribute('aria-label'), width: r.width, height: r.height, svg: b.querySelector('svg')?.innerHTML || '' };
     })()`);
     await browser.evalJs("document.querySelector('#results .card').click()");
-    await browser.waitFor("!document.getElementById('detail').hidden && document.querySelectorAll('#detail .songlist li').length === 8");
+    await browser.waitFor("!document.getElementById('detail').hidden && document.querySelectorAll('#detail .songlist li').length === 8 && document.querySelector('#detail .queue-add.is-added')");
     const detailUi = await browser.evalJs(`(() => {
       const addButtons = [...document.querySelectorAll('#detail .songlist li .queue-add')];
       const row = document.querySelector('#detail .songlist li').getBoundingClientRect();
