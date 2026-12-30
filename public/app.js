@@ -1458,6 +1458,8 @@ async function jumpToSelectedLyric() {
   stopLyricReturn();
   clearTimeout(lyricSettle);
   lyricSettle = null;
+  // 键盘选句后可能还在平滑滚动，跳转时先停稳并把选中的句子固定在中间，避免残留滚动打断失败提示和重试。
+  centerLyric(index, false);
   lyricJumping = true;
   lyricScroll.querySelector('.lyrics-line.is-selected')?.setAttribute('aria-disabled', 'true');
   lyricFeedback = '正在跳转…';

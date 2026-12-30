@@ -33,15 +33,28 @@ test('歌词展开布局：大块歌词区、滚动查看时按钮不重叠、�
 
     const closed = await browser.evalJs(`(() => {
       const dock = document.getElementById('playerDock').getBoundingClientRect();
+      const song = document.getElementById('song').getBoundingClientRect();
+      const artist = document.getElementById('artist').getBoundingClientRect();
+      const source = document.getElementById('soundSource').getBoundingClientRect();
       return {
         height: dock.height,
         handleHidden: document.getElementById('lyricsHandle').hidden,
-        toggleRemoved: !document.getElementById('lyricsToggle')
+        toggleRemoved: !document.getElementById('lyricsToggle'),
+        meta: {
+          centerDelta: Math.abs((artist.top + artist.bottom) / 2 - (song.top + song.bottom) / 2),
+          sourceArtistDelta: Math.abs((artist.top + artist.bottom) / 2 - (source.top + source.bottom) / 2),
+          rightGap: dock.right - artist.right,
+          toRightOfTitle: source.left > song.right - 1
+        }
       };
     })()`);
     assert.ok(Math.abs(closed.height - 176) <= 1, `收起高度应保持 ${closed.height}`);
     assert.equal(closed.handleHidden, false);
     assert.equal(closed.toggleRemoved, true, '横条已经能控制歌词展开，歌词开关按钮应已删除');
+    assert.ok(closed.meta.centerDelta <= 1.5, `收起时作者应与歌名垂直居中对齐：${JSON.stringify(closed.meta)}`);
+    assert.ok(closed.meta.sourceArtistDelta <= 1.5, `作者与音源图标应在同一行：${JSON.stringify(closed.meta)}`);
+    assert.ok(closed.meta.toRightOfTitle, `作者和音源图标应位于歌名右侧：${JSON.stringify(closed.meta)}`);
+    assert.ok(closed.meta.rightGap >= 12 && closed.meta.rightGap <= 20, `作者应靠右对齐：${JSON.stringify(closed.meta)}`);
 
     await browser.evalJs("document.getElementById('lyricsHandle').click()");
     await browser.waitFor("document.getElementById('lyricsScroll').children.length === 16 && document.getElementById('playerDock').classList.contains('lyrics-open') && document.getElementById('playerDock').getBoundingClientRect().height >= 400 && !document.getElementById('playerDock').classList.contains('snapping')");
@@ -55,8 +68,21 @@ test('歌词展开布局：大块歌词区、滚动查看时按钮不重叠、�
       const lineRect = line.getBoundingClientRect();
       const textRect = range.getBoundingClientRect();
       const currentLine = document.querySelector('.lyrics-line[aria-current="true"]');
+      const songRect = document.getElementById('song').getBoundingClientRect();
+      const artistRect = document.getElementById('artist').getBoundingClientRect();
+      const sourceRect = document.getElementById('soundSource').getBoundingClientRect();
+      const mainRect = document.querySelector('.dock-main').getBoundingClientRect();
+      const lineStyle = getComputedStyle(line);
       return {
-        dock: { top: dock.top, bottom: dock.bottom, height: dock.height },
+        dock: { top: dock.top, bottom: dock.bottom, height: dock.height, right: dock.right },
+        mainHeight: mainRect.height,
+        meta: {
+          centerDelta: Math.abs((artistRect.top + artistRect.bottom) / 2 - (songRect.top + songRect.bottom) / 2),
+          sourceArtistDelta: Math.abs((artistRect.top + artistRect.bottom) / 2 - (sourceRect.top + sourceRect.bottom) / 2),
+          rightGap: dock.right - artistRect.right,
+          toRightOfTitle: sourceRect.left > songRect.right - 1
+        },
+        lineMetrics: { fontSize: lineStyle.fontSize, lineHeight: parseFloat(lineStyle.lineHeight), height: lineRect.height },
         scroll: { top: scroll.top, height: scroll.height },
         ariaExpanded: handle.getAttribute('aria-expanded'),
         ariaLabel: handle.getAttribute('aria-label'),
@@ -74,7 +100,15 @@ test('歌词展开布局：大块歌词区、滚动查看时按钮不重叠、�
       };
     })()`);
     assert.ok(open.dock.height >= 400, `展开后播放卡应向上长高：${JSON.stringify(open.dock)}`);
-    assert.ok(open.scroll.height >= 240, `歌词区高度不足：${JSON.stringify(open.scroll)}`);
+    assert.ok(open.scroll.height >= 300, `歌名与作者同行后歌词区应显示更多行：${JSON.stringify(open.scroll)}`);
+    assert.ok(Math.abs(open.mainHeight - 36) <= 1, `展开时歌名栏应收紧到单行高度：${open.mainHeight}`);
+    assert.ok(open.meta.centerDelta <= 1.5, `展开时作者应与歌名垂直居中对齐：${JSON.stringify(open.meta)}`);
+    assert.ok(open.meta.sourceArtistDelta <= 1.5, `展开时作者与音源图标应在同一行：${JSON.stringify(open.meta)}`);
+    assert.ok(open.meta.toRightOfTitle, `展开时作者和音源图标应位于歌名右侧：${JSON.stringify(open.meta)}`);
+    assert.ok(open.meta.rightGap >= 12 && open.meta.rightGap <= 20, `展开时作者应靠右对齐：${JSON.stringify(open.meta)}`);
+    assert.equal(open.lineMetrics.fontSize, '17px', '歌词字体应更大');
+    assert.equal(open.lineMetrics.height, 38, '歌词行距应更紧凑');
+    assert.ok(open.lineMetrics.lineHeight >= 20 && open.lineMetrics.lineHeight <= 24, `歌词字号变大后行高应正常：${JSON.stringify(open.lineMetrics)}`);
     assert.equal(open.ariaExpanded, 'true');
     assert.equal(open.ariaLabel, '向下拖动收起歌词');
     assert.equal(open.overflowX, 0);
@@ -504,7 +538,7 @@ test('窄屏长歌词：文字会碰到时间按钮时隐藏时间，不挤压�
     })`);
     assert.equal(result.paddingLeft, '10px');
     assert.equal(result.paddingRight, '10px');
-    assert.equal(result.height, 44, `长句在窄屏不应被额外挤压换行：${JSON.stringify(result)}`);
+    assert.equal(result.height, 38, `长句在窄屏不应被额外挤压换行：${JSON.stringify(result)}`);
     assert.ok(result.centerDelta <= 1, `选中行文字仍应居中：${JSON.stringify(result)}`);
     assert.ok(result.textRight > result.lineRight - 70, `测试句应确实伸入时间按钮区域：${JSON.stringify(result)}`);
     assert.equal(result.jumpHidden, true, `文字放不下时不应显示时间提示：${JSON.stringify(result)}`);
@@ -606,8 +640,8 @@ test('网页宽屏适配：歌词默认打开并占满可用高度，视口变�
     assert.ok(wide.dock.bottom <= wide.vh);
     assert.ok(Math.abs(wide.scroll.height - wide.viewH) <= 1, '歌词滚动区应占满歌词视图高度');
     assert.ok(wide.scroll.height > 500, `宽屏歌词区高度不足：${JSON.stringify(wide.scroll)}`);
-    assert.ok(Math.abs(wide.scroll.padTop - (wide.scroll.client - 44) / 2) <= 1, `首句居中留白异常：${JSON.stringify(wide.scroll)}`);
-    assert.ok(Math.abs(wide.scroll.padBottom - (wide.scroll.client - 44) / 2) <= 1);
+    assert.ok(Math.abs(wide.scroll.padTop - (wide.scroll.client - 38) / 2) <= 1, `首句居中留白异常：${JSON.stringify(wide.scroll)}`);
+    assert.ok(Math.abs(wide.scroll.padBottom - (wide.scroll.client - 38) / 2) <= 1);
     assert.ok(Math.abs(wide.curCenter - wide.scrollCenter) <= 1.5, `当前歌词应居中：${JSON.stringify(wide)}`);
     assert.equal(wide.controlsInView, true);
     assert.equal(wide.overflowX, 0);
@@ -619,7 +653,7 @@ test('网页宽屏适配：歌词默认打开并占满可用高度，视口变�
     assert.ok(Math.abs(short.dock.height - (700 - 48)) <= 1, `变矮后未占满可用高度：${JSON.stringify(short.dock)}`);
     assert.ok(short.scroll.height < wide.scroll.height - 100);
     assert.ok(Math.abs(short.scroll.height - short.viewH) <= 1);
-    assert.ok(Math.abs(short.scroll.padTop - (short.scroll.client - 44) / 2) <= 1);
+    assert.ok(Math.abs(short.scroll.padTop - (short.scroll.client - 38) / 2) <= 1);
     assert.ok(Math.abs(short.curCenter - short.scrollCenter) <= 1.5, `缩放后当前歌词应居中：${JSON.stringify(short)}`);
     assert.equal(short.controlsInView, true);
     assert.equal(short.overflowX, 0);
@@ -649,7 +683,7 @@ test('网页宽屏适配：歌词默认打开并占满可用高度，视口变�
     const reopened = await measure();
     assert.ok(Math.abs(reopened.dock.height - (800 - 48)) <= 1, `重新展开后未占满高度：${JSON.stringify(reopened.dock)}`);
     assert.ok(Math.abs(reopened.scroll.height - reopened.viewH) <= 1);
-    assert.ok(Math.abs(reopened.scroll.padTop - (reopened.scroll.client - 44) / 2) <= 1);
+    assert.ok(Math.abs(reopened.scroll.padTop - (reopened.scroll.client - 38) / 2) <= 1);
     assert.ok(Math.abs(reopened.curCenter - reopened.scrollCenter) <= 1.5);
     assert.deepEqual(browser.consoleErrors, []);
     assert.deepEqual(browser.pageErrors, []);
