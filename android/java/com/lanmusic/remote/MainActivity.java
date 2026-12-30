@@ -1,17 +1,22 @@
 package com.lanmusic.remote;
 
 import android.app.Activity;
+import android.app.UiModeManager;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.PorterDuff;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.ConnectivityManager;
 import android.net.LinkAddress;
 import android.net.LinkProperties;
@@ -27,13 +32,17 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.util.StateSet;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -113,6 +122,9 @@ public class MainActivity extends Activity {
     private static final int UPDATE_DOWNLOADING = 1;
     private static final int UPDATE_ERROR = 2;
 
+    private static final String TV_BACK_JS =
+            "(function(){try{return !!(window.__lanMusicHandleBack&&window.__lanMusicHandleBack());}catch(e){return false;}})()";
+
     private static final String HOOK_FETCH_JS =
             "(function(){" +
             "if(window.__lanMusicNativeHooked)return;" +
@@ -156,6 +168,8 @@ public class MainActivity extends Activity {
     private NetInfo currentNet = new NetInfo("none", "未连接网络");
     private String lastKnownNetKey = "none";
     private boolean netCheckPosted;
+    private boolean tvMode;
+    private Button loadingCancelButton;
 
     private enum Screen { HOME, LOADING, WEB }
     private Screen screen = Screen.HOME;
@@ -244,6 +258,7 @@ public class MainActivity extends Activity {
         netExec = Executors.newCachedThreadPool();
         sp = getSharedPreferences(PREFS, MODE_PRIVATE);
         cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+        tvMode = detectTvMode();
         styleWindow();
 
         currentNet = readNetwork();
@@ -256,10 +271,36 @@ public class MainActivity extends Activity {
 
     private void styleWindow() {
         Window w = getWindow();
+        if (tvMode) {
+            // 电视上全屏并保持亮屏，避免遥控操作时被系统休眠打断。
+            w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            View decor = w.getDecorView();
+            decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+            return;
+        }
         w.setStatusBarColor(COLOR_BG);
         w.setNavigationBarColor(COLOR_BG);
         View decor = w.getDecorView();
         decor.setSystemUiVisibility(0);
+    }
+
+    private boolean detectTvMode() {
+        try {
+            UiModeManager ui = (UiModeManager) getSystemService(Context.UI_MODE_SERVICE);
+            if (ui != null && ui.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION) return true;
+        } catch (Exception ignored) { }
+        try {
+            PackageManager pm = getPackageManager();
+            if (pm != null && (!pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+                    || pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+                    || pm.hasSystemFeature(PackageManager.FEATURE_TELEVISION))) return true;
+        } catch (Exception ignored) { }
+        return false;
     }
 
     @Override
@@ -314,6 +355,7 @@ public class MainActivity extends Activity {
         connectSeq++;
         activeBase = null;
         sessionNetKey = null;
+        hideSoftKeyboard();
         clearWeb();
 
         ScrollView scroll = new ScrollView(this);
@@ -392,6 +434,37 @@ public class MainActivity extends Activity {
         root.addView(addressInput, inputLp);
 
         Button connectBtn = makeButton("连接", true);
+        if (tvMode) {
+            // EditText 会吞掉上下方向键；电视上允许从地址框按向下键直接到“连接”。
+            addressInput.setOnKeyListener(new View.OnKeyListener() {
+                @Override
+                public boolean onKey(View v, int keyCode, KeyEvent event) {
+                    if (event == null || event.getAction() != KeyEvent.ACTION_DOWN) return false;
+                    if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
+                        showSoftKeyboard(addressInput);
+                        return true;
+                    }
+                    if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                        connectBtn.requestFocus();
+                        return true;
+                    }
+                    if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                        View up = v.focusSearch(View.FOCUS_UP);
+                        if (up != null && up != v) up.requestFocus();
+                        return true;
+                    }
+                    return false;
+                }
+            });
+            // 电视上聚焦地址框不自动弹键盘，按确认键或点击才输入。
+            addressInput.setShowSoftInputOnFocus(false);
+            addressInput.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showSoftKeyboard(addressInput);
+                }
+            });
+        }
         connectBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -423,10 +496,24 @@ public class MainActivity extends Activity {
         }
 
         setScreenWithUpdateSlot(scroll);
+        if (tvMode) {
+            final View target = selectHomeFocusTarget(selectAll, input, connectBtn, addressInput);
+            scroll.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (!destroyed && screen == Screen.HOME && target != null) target.requestFocus();
+                }
+            });
+        }
         if (selectAll && input != null && input.length() > 0) {
             addressInput.requestFocus();
             addressInput.setSelection(0, input.length());
         }
+    }
+
+    private View selectHomeFocusTarget(boolean selectAll, String input, View connectBtn, View addressInput) {
+        if (!selectAll && input != null && input.trim().length() > 0 && connectBtn != null) return connectBtn;
+        return addressInput;
     }
 
     private void applyNotice(String kind, String text) {
@@ -510,6 +597,7 @@ public class MainActivity extends Activity {
                     removeConn(c.base);
                 }
             });
+            styleTextAction(remove, COLOR_HINT);
             LinearLayout.LayoutParams removeLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             removeLp.leftMargin = dp(4);
             card.addView(remove, removeLp);
@@ -589,6 +677,7 @@ public class MainActivity extends Activity {
                     "未连接网络\n请先连接 Wi-Fi 或热点", false);
             return;
         }
+        hideSoftKeyboard();
         screen = Screen.LOADING;
         connectSeq++;
         final int seq = connectSeq;
@@ -684,6 +773,7 @@ public class MainActivity extends Activity {
     }
 
     private View buildLoadingContent(String base, final Runnable onCancel) {
+        loadingCancelButton = null;
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -724,6 +814,7 @@ public class MainActivity extends Activity {
                     onCancel.run();
                 }
             });
+            loadingCancelButton = cancel;
             LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(dp(132), dp(44));
             cancelLp.topMargin = dp(32);
             box.addView(cancel, cancelLp);
@@ -743,6 +834,15 @@ public class MainActivity extends Activity {
         root.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
         setScreenWithUpdateSlot(root);
+        if (tvMode) {
+            final Button cancel = loadingCancelButton;
+            root.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (!destroyed && screen == Screen.LOADING && cancel != null) cancel.requestFocus();
+                }
+            });
+        }
     }
 
     private void cancelLoading() {
@@ -777,6 +877,8 @@ public class MainActivity extends Activity {
     private void openWebView(String base) {
         screen = Screen.WEB;
         WebView w = new WebView(this);
+        w.setFocusable(true);
+        w.setFocusableInTouchMode(true);
         WebSettings s = w.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -807,7 +909,7 @@ public class MainActivity extends Activity {
         root.addView(overlayRoot, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setScreenWithUpdateSlot(root);
-        w.loadUrl(base + "/");
+        w.loadUrl(base + "/" + (tvMode ? "?tv=1" : ""));
     }
 
     private void revealWeb(WebView w) {
@@ -857,6 +959,18 @@ public class MainActivity extends Activity {
             if (view != web || screen != Screen.WEB) return;
             if (!isSameOrigin(originBase, Uri.parse(url))) return;
             if (!webFailed) revealWeb(view);
+            if (tvMode) {
+                view.requestFocus();
+                mainHandler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (destroyed || screen != Screen.WEB || web != view) return;
+                        try {
+                            view.evaluateJavascript("(function(){try{if(window.__lanMusicTvFocus)window.__lanMusicTvFocus();}catch(e){}})()", null);
+                        } catch (Exception ignored) { }
+                    }
+                }, 120);
+            }
             try { view.evaluateJavascript(HOOK_FETCH_JS, null); } catch (Exception ignored) { }
             Conn c = findConn(originBase);
             if (c != null && c.pairCode != null && c.pairCode.matches("\\d{6}")) {
@@ -1485,6 +1599,7 @@ public class MainActivity extends Activity {
                     renderUpdateBanner();
                 }
             });
+            styleTextAction(close, COLOR_HINT);
             bar.addView(close, new LinearLayout.LayoutParams(dp(44), dp(44)));
         }
 
@@ -1733,16 +1848,64 @@ public class MainActivity extends Activity {
     // ---------------- helpers ----------------
 
     @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (screen == Screen.WEB && !destroyed && handleMediaKey(event)) return true;
+        return super.dispatchKeyEvent(event);
+    }
+
+    private boolean handleMediaKey(KeyEvent event) {
+        if (event == null) return false;
+        String action;
+        switch (event.getKeyCode()) {
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case KeyEvent.KEYCODE_HEADSETHOOK:
+                action = "toggle";
+                break;
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+                action = "play";
+                break;
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_STOP:
+                action = "pause";
+                break;
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+                action = "next";
+                break;
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                action = "prev";
+                break;
+            default:
+                return false;
+        }
+        if (event.getAction() == KeyEvent.ACTION_UP && event.getRepeatCount() == 0 && web != null) {
+            try {
+                web.evaluateJavascript("(function(){try{if(window.__lanMusicMediaKey)window.__lanMusicMediaKey('"
+                        + action + "');}catch(e){}})()", null);
+            } catch (Exception ignored) { }
+        }
+        return true;
+    }
+
+    @Override
     public void onBackPressed() {
         if (screen == Screen.WEB) {
-            if (web != null && web.canGoBack()) {
-                web.goBack();
-                return;
+            final WebView w = web;
+            final String base = activeBase;
+            if (w != null && !destroyed) {
+                try {
+                    // 先让页面关掉弹层、音量浮窗或歌单详情；页面不处理时再回到连接首页。
+                    w.evaluateJavascript(TV_BACK_JS, new ValueCallback<String>() {
+                        @Override
+                        public void onReceiveValue(String value) {
+                            if (destroyed || screen != Screen.WEB || web != w) return;
+                            if ("true".equals(value) || "\"true\"".equals(value)) return;
+                            leaveWebToHome(base);
+                        }
+                    });
+                    return;
+                } catch (Exception ignored) { }
             }
-            String base = activeBase;
-            screen = Screen.HOME;
-            connectSeq++;
-            showHomeView(base == null ? "" : hostPort(base), "", "", false);
+            leaveWebToHome(base);
             return;
         }
         if (screen == Screen.LOADING) {
@@ -1750,6 +1913,13 @@ public class MainActivity extends Activity {
             return;
         }
         super.onBackPressed();
+    }
+
+    private void leaveWebToHome(String base) {
+        if (destroyed) return;
+        screen = Screen.HOME;
+        connectSeq++;
+        showHomeView(base == null ? "" : hostPort(base), "", "", false);
     }
 
     private static String normalizeBase(String raw) {
@@ -1857,6 +2027,60 @@ public class MainActivity extends Activity {
         return g;
     }
 
+    private void showSoftKeyboard(final EditText input) {
+        if (input == null) return;
+        input.requestFocus();
+        input.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+                } catch (Exception ignored) { }
+            }
+        });
+    }
+
+    private void hideSoftKeyboard() {
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            View decor = getWindow().getDecorView();
+            if (imm != null && decor != null && decor.getWindowToken() != null) {
+                imm.hideSoftInputFromWindow(decor.getWindowToken(), 0);
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private void styleTextAction(final TextView view, final int normalColor) {
+        view.setFocusable(true);
+        view.setFocusableInTouchMode(tvMode);
+        view.setClickable(true);
+        view.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                view.setTextColor(hasFocus ? COLOR_FG : normalColor);
+                if (hasFocus) view.setBackground(shapeStroke(0xFF25292E, COLOR_ACCENT, 10, 2));
+                else view.setBackground(null);
+            }
+        });
+    }
+
+    private Drawable buttonBackground(boolean primary, boolean small) {
+        int radius = small ? 11 : 13;
+        int normalFill = primary ? COLOR_ACCENT : (small ? 0xFF25292E : 0xFF24282D);
+        int normalStroke = primary ? COLOR_ACCENT : COLOR_LINE;
+        int focusFill = primary ? COLOR_ACCENT : 0xFF323842;
+        int focusStroke = primary ? COLOR_FG : COLOR_ACCENT;
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_focused},
+                shapeStroke(focusFill, focusStroke, radius, small ? 2 : 3));
+        states.addState(new int[]{android.R.attr.state_pressed},
+                shapeStroke(focusFill, focusStroke, radius, small ? 2 : 3));
+        states.addState(StateSet.WILD_CARD, shapeStroke(normalFill, normalStroke, radius, 1));
+        int rippleColor = primary ? 0x40000000 : 0x33FFFFFF;
+        return new RippleDrawable(ColorStateList.valueOf(rippleColor), states, null);
+    }
+
     private Button makeButton(String text, boolean primary) {
         Button b = new Button(this);
         b.setAllCaps(false);
@@ -1869,13 +2093,14 @@ public class MainActivity extends Activity {
         b.setMinimumWidth(0);
         b.setStateListAnimator(null);
         b.setElevation(0);
+        b.setFocusable(true);
+        if (tvMode) b.setFocusableInTouchMode(true);
         if (primary) {
             b.setTextColor(COLOR_ACCENT_INK);
-            b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40000000), shape(COLOR_ACCENT, 13), null));
+            b.setBackground(buttonBackground(true, false));
         } else {
             b.setTextColor(COLOR_FG);
-            b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF),
-                    shapeStroke(0xFF24282D, COLOR_LINE, 13, 1), null));
+            b.setBackground(buttonBackground(false, false));
         }
         return b;
     }
@@ -1893,13 +2118,14 @@ public class MainActivity extends Activity {
         b.setStateListAnimator(null);
         b.setElevation(0);
         b.setPadding(dp(14), 0, dp(14), 0);
+        b.setFocusable(true);
+        if (tvMode) b.setFocusableInTouchMode(true);
         if (primary) {
             b.setTextColor(COLOR_ACCENT_INK);
-            b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40000000), shape(COLOR_ACCENT, 11), null));
+            b.setBackground(buttonBackground(true, true));
         } else {
             b.setTextColor(0xFFD8DDE2);
-            b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF),
-                    shapeStroke(0xFF25292E, COLOR_LINE, 11, 1), null));
+            b.setBackground(buttonBackground(false, true));
         }
         return b;
     }

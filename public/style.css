@@ -776,3 +776,176 @@ body.is-reordering { user-select: none; -webkit-user-select: none; }
     to { opacity: 1; transform: translate(-50%, 0); }
   }
 }
+
+/* 电视 / 遥控器模式（安卓壳以 ?tv=1 打开）：焦点必须一眼可见 */
+.tv-mode button:focus,
+.tv-mode input:focus,
+.tv-mode select:focus,
+.tv-mode textarea:focus,
+.tv-mode a[href]:focus,
+.tv-mode .card:focus,
+.tv-mode .lyrics-scroll:focus,
+.tv-mode [tabindex]:focus {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+.tv-mode .tab:focus,
+.tv-mode .toolbar button:focus,
+.tv-mode .card:focus,
+.tv-mode .load-more:focus,
+.tv-mode .guide-action:focus,
+.tv-mode .guide-refresh:focus,
+.tv-mode .guide-more:focus,
+.tv-mode .back-btn:focus,
+.tv-mode .retry-btn:focus,
+.tv-mode .error-detail-btn:focus,
+.tv-mode .sheet-close:focus,
+.tv-mode .update-note-close:focus {
+  color: var(--fg);
+  background-color: var(--card2);
+}
+.tv-mode .songlist .track-btn:focus,
+.tv-mode .queuelist .queue-play:focus,
+.tv-mode .songlist .queue-add:focus {
+  outline-offset: -3px;
+  border-radius: 10px;
+  background-color: rgba(30, 215, 96, .12);
+}
+.tv-mode .queuelist .queue-add:focus,
+.tv-mode .queuelist .queue-drag:focus,
+.tv-mode .songlist .queue-add:focus {
+  outline-offset: -3px;
+  border-radius: 10px;
+  background-color: var(--card2);
+}
+.tv-mode .transport button.play:focus {
+  outline-color: var(--fg);
+  box-shadow: 0 0 0 6px rgba(30, 215, 96, .38), 0 6px 18px rgba(30, 215, 96, .22);
+}
+.tv-mode .transport button:focus:not(.play) {
+  background-color: var(--card3);
+}
+.tv-mode .lyrics-line:focus {
+  outline-offset: -2px;
+}
+.tv-mode .progress input[type=range]:focus,
+.tv-mode .volume-panel input[type=range]:focus {
+  outline: 3px solid var(--accent);
+  outline-offset: 0;
+}
+.tv-mode .volume-panel.open {
+  border-color: var(--accent);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, .55), 0 0 0 2px rgba(30, 215, 96, .28);
+}
+.tv-mode .pairbox {
+  max-width: 440px;
+  padding: 32px 28px 26px;
+}
+.tv-mode .pairbox h1 {
+  font-size: 26px;
+  margin-bottom: 18px;
+}
+.tv-mode .pairbox input {
+  font-size: 32px;
+  padding: 18px 16px;
+}
+.tv-mode .pairbox button {
+  font-size: 20px;
+  padding: 16px;
+}
+
+/* 电视以大尺寸 CSS 视口显示时（低密度大屏），整体放大到十英尺观看比例 */
+@media (min-width: 1400px) {
+  .tv-mode #app { max-width: 1560px; padding: 32px; grid-template-columns: 480px minmax(0, 1fr); gap: 32px; }
+  .tv-mode .browse { padding-bottom: 32px; }
+  .tv-mode .top { gap: 12px; margin-bottom: 16px; }
+  .tv-mode .tabs { border-radius: 18px; padding: 6px; gap: 6px; }
+  .tv-mode .tab { min-height: 60px; border-radius: 14px; padding: 0 18px; }
+  .tv-mode .tab svg { width: 34px; height: 34px; }
+  .tv-mode .toolbar { gap: 10px; }
+  .tv-mode .toolbar button { width: 60px; height: 60px; min-height: 60px; border-radius: 16px; }
+  .tv-mode .toolbar button svg { width: 27px; height: 27px; }
+  .tv-mode .searchbox { gap: 10px; margin-bottom: 12px; }
+  .tv-mode .searchbox input { height: 64px; font-size: 22px; border-radius: 17px; padding: 0 62px 0 20px; }
+  .tv-mode .searchbox .search-clear { right: 4px; top: 3px; width: 58px; height: 58px; }
+  .tv-mode .searchbox .search-clear svg { width: 24px; height: 24px; }
+  .tv-mode .searchbox > button { width: 64px; height: 64px; border-radius: 17px; }
+  .tv-mode .searchbox > button svg { width: 27px; height: 27px; }
+  .tv-mode .results { gap: 12px; }
+  .tv-mode .sec-title { font-size: 17px; padding: 6px 2px 0; }
+  .tv-mode .empty-hint { font-size: 18px; padding: 26px 18px; border-radius: 18px; }
+  .tv-mode .card { gap: 16px; padding: 16px; border-radius: 18px; }
+  .tv-mode .card .cover, .tv-mode .card .cover img { width: 82px; height: 82px; border-radius: 14px; }
+  .tv-mode .card .name { font-size: 21px; }
+  .tv-mode .card .sub { font-size: 16px; margin-top: 5px; }
+  .tv-mode .load-more { min-height: 60px; font-size: 18px; border-radius: 17px; }
+  .tv-mode .queue-item { padding: 4px 6px 4px 14px; gap: 8px; }
+  .tv-mode .queue-play { min-height: 64px; font-size: 19px; gap: 14px; padding: 10px 4px; }
+  .tv-mode .q-idx { width: 34px; font-size: 17px; }
+  .tv-mode .q-name { font-weight: 600; }
+  .tv-mode .q-art { font-size: 16px; line-height: 21px; margin-top: 3px; }
+  .tv-mode .queue-add, .tv-mode .queue-drag { width: 60px; height: 60px; min-width: 60px; min-height: 60px; }
+  .tv-mode .queue-add svg, .tv-mode .queue-drag svg { width: 26px; height: 26px; }
+  .tv-mode .detail { padding: 20px; border-radius: 20px; }
+  .tv-mode .detail h2 { font-size: 24px; }
+  .tv-mode .back-btn { font-size: 19px; min-height: 56px; }
+  .tv-mode .detail .sub, .tv-mode .play-status { font-size: 17px; }
+  .tv-mode .songlist li { padding: 5px 2px; gap: 10px; font-size: 19px; }
+  .tv-mode .songlist .track-btn { min-height: 62px; padding: 8px 2px; font-size: 19px; }
+  .tv-mode .songlist li .idx { width: 34px; font-size: 17px; }
+  .tv-mode .songlist li .t .a { font-size: 16px; line-height: 21px; }
+  .tv-mode .guide { border-radius: 18px; margin-bottom: 14px; }
+  .tv-mode .guide-bar { height: 68px; min-height: 68px; max-height: 68px; padding: 6px 10px 6px 16px; gap: 10px; }
+  .tv-mode .guide-title { font-size: 18px; max-height: 46px; -webkit-line-clamp: 2; }
+  .tv-mode .guide-refresh, .tv-mode .guide-action, .tv-mode .guide-more { min-height: 56px; height: 56px; min-width: 56px; font-size: 17px; padding: 0 16px; border-radius: 13px; }
+  .tv-mode .update-note { min-height: 60px; border-radius: 16px; padding-left: 16px; }
+  .tv-mode .update-note-text { font-size: 18px; }
+  .tv-mode .update-note-close { width: 58px; height: 58px; min-width: 58px; min-height: 58px; }
+  .tv-mode .update-note-close svg { width: 24px; height: 24px; }
+  .tv-mode .dock { padding: 22px 22px 20px; border-radius: 28px; gap: 0; }
+  .tv-mode .dock-main { height: 90px; flex-basis: 90px; gap: 14px; }
+  .tv-mode .dock-info { height: 90px; gap: 4px; }
+  .tv-mode .dock .song { font-size: 27px; line-height: 1.2; height: 66px; }
+  .tv-mode .dock-sub { height: 24px; gap: 9px; }
+  .tv-mode .dock .artist { font-size: 18px; line-height: 24px; height: 24px; }
+  .tv-mode .sound-source { height: 24px; gap: 4px; }
+  .tv-mode .sound-source .brand { width: 24px; height: 24px; }
+  .tv-mode .dock-handle { height: 52px; }
+  .tv-mode .dock-handle-bar { width: 56px; height: 5px; margin-top: 9px; }
+  .tv-mode .lyrics-line { font-size: 21px; padding: 6px 12px; min-height: 54px; }
+  .tv-mode .lyrics-head p { font-size: 16px; margin-top: 8px; }
+  .tv-mode .lyrics-retry { width: 56px; height: 56px; min-width: 56px; min-height: 56px; }
+  .tv-mode .lyrics-retry svg { width: 24px; height: 24px; }
+  .tv-mode .progress { height: 54px; font-size: 16px; gap: 12px; margin-top: 12px; }
+  .tv-mode .progress input[type=range] { height: 54px; }
+  .tv-mode .progress input[type=range]::-webkit-slider-runnable-track { height: 6px; }
+  .tv-mode .progress input[type=range]::-webkit-slider-thumb { width: 22px; height: 22px; margin-top: -8px; }
+  .tv-mode .transport { height: 78px; grid-template-columns: 64px 84px 64px; column-gap: 32px; margin-top: 4px; }
+  .tv-mode .transport button { width: 64px; height: 64px; min-height: 60px; border-radius: 18px; }
+  .tv-mode .transport button svg { width: 29px; height: 29px; }
+  .tv-mode .transport button.play { width: 84px; height: 76px; min-height: 70px; border-radius: 20px; }
+  .tv-mode .transport button.play svg { width: 36px; height: 36px; }
+  .tv-mode .mode-btn svg, .tv-mode .volume-btn svg { width: 28px; height: 28px; }
+  .tv-mode .sheet { width: min(620px, calc(100vw - 64px)); max-height: 80vh; border-radius: 24px; padding: 20px 24px 24px; }
+  .tv-mode .sheet-head h2 { font-size: 24px; }
+  .tv-mode .sheet-close { width: 58px; height: 58px; min-width: 58px; min-height: 58px; border-radius: 16px; }
+  .tv-mode .sheet-close svg { width: 24px; height: 24px; }
+  .tv-mode .guide-panel h2 { font-size: 23px; }
+  .tv-mode .guide-panel h3 { font-size: 21px; }
+  .tv-mode .guide-lead, .tv-mode .guide-steps { font-size: 19px; }
+  .tv-mode .guide-steps code { font-size: 17px; padding: 2px 8px; }
+  .tv-mode .guide-status { font-size: 17px; }
+  .tv-mode .volume-panel { width: 76px; padding: 14px 0 12px; border-radius: 22px; }
+  .tv-mode .volume-value { font-size: 16px; line-height: 20px; }
+  .tv-mode .volume-panel input[type=range] { width: 56px; height: 168px; }
+  .tv-mode .volume-panel input[type=range]::-webkit-slider-runnable-track { width: 8px; }
+  .tv-mode .volume-panel input[type=range]::-webkit-slider-thumb { width: 24px; height: 24px; margin-left: -8px; }
+  .tv-mode .toast { font-size: 18px; padding: 14px 22px; max-width: 620px; }
+  .tv-mode .dual-text { font-size: 17px; line-height: 22px; }
+  .tv-mode .danger-btn { min-height: 58px; height: 58px; font-size: 18px; border-radius: 15px; }
+  .tv-mode .pairbox { max-width: 560px; padding: 40px 36px 34px; border-radius: 26px; }
+  .tv-mode .pairbox h1 { font-size: 34px; margin-bottom: 22px; }
+  .tv-mode .pairbox input { font-size: 40px; padding: 22px 18px; border-radius: 18px; }
+  .tv-mode .pairbox button { margin-top: 16px; padding: 20px; font-size: 26px; border-radius: 18px; }
+  .tv-mode .err { font-size: 18px; margin-top: 14px; }
+}
