@@ -551,3 +551,110 @@ test('窄屏长歌词：文字会碰到时间按钮时隐藏时间，不挤压�
     await fx.close();
   }
 });
+
+test('网页宽屏适配：歌词默认打开并占满可用高度，视口变化跟随，用户收起后保持收起', { timeout: 60000 }, async (t) => {
+  if (!findEdgeBinary()) { t.skip('Edge/Chrome unavailable'); return; }
+  const fx = await createFixture().start();
+  fx.setCaps(lyricCaps);
+  let browser = null;
+  try {
+    browser = await launchEdgeCdp(fx.url, { touch: true });
+    await browser.setViewport(390, 844, true);
+    await browser.waitFor("!document.getElementById('pair').hidden");
+    await browser.evalJs(`(() => { document.getElementById('code').value = '${PAIR_CODE}'; document.getElementById('pairBtn').click(); })()`);
+    await browser.waitFor("document.getElementById('pair').hidden && document.getElementById('song').textContent === '海风信号（模拟曲目）'", 15000);
+    await sleep(150);
+    const mobile = await browser.evalJs(`(() => {
+      const dock = document.getElementById('playerDock').getBoundingClientRect();
+      return { height: dock.height, expanded: document.getElementById('lyricsHandle').getAttribute('aria-expanded'), hidden: document.getElementById('lyricsPanel').hidden };
+    })()`);
+    assert.equal(mobile.expanded, 'false');
+    assert.equal(mobile.hidden, true);
+    assert.ok(Math.abs(mobile.height - 176) <= 1, `手机收起高度异常：${JSON.stringify(mobile)}`);
+
+    // 切到网页宽屏：无需手动点开，歌词默认展开并占满可用高度。
+    await browser.setViewport(1280, 900, false);
+    await browser.waitFor("document.getElementById('lyricsHandle').getAttribute('aria-expanded') === 'true' && !document.getElementById('lyricsPanel').hidden && document.getElementById('playerDock').classList.contains('lyrics-open') && document.getElementById('lyricsScroll').children.length === 16", 15000);
+    await sleep(150);
+    const measure = () => browser.evalJs(`(() => {
+      const dock = document.getElementById('playerDock');
+      const dr = dock.getBoundingClientRect();
+      const scroll = document.getElementById('lyricsScroll');
+      const sr = scroll.getBoundingClientRect();
+      const view = document.getElementById('lyricsView').getBoundingClientRect();
+      const cs = getComputedStyle(scroll);
+      const cur = document.querySelector('.lyrics-line[aria-current="true"]');
+      const cr = cur ? cur.getBoundingClientRect() : null;
+      return {
+        vh: innerHeight,
+        dock: { top: dr.top, bottom: dr.bottom, height: dr.height },
+        viewH: view.height,
+        scroll: { top: sr.top, bottom: sr.bottom, height: sr.height, client: scroll.clientHeight, padTop: parseFloat(cs.paddingTop), padBottom: parseFloat(cs.paddingBottom) },
+        curCenter: cr ? (cr.top + cr.bottom) / 2 : null,
+        scrollCenter: (sr.top + sr.bottom) / 2,
+        controlsInView: ['prev', 'toggle', 'next', 'seek', 'volume', 'mode'].every(id => {
+          const r = document.getElementById(id).getBoundingClientRect();
+          return r.top >= 0 && r.bottom <= innerHeight;
+        }),
+        overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth
+      };
+    })()`);
+    const wide = await measure();
+    assert.equal(wide.vh, 900);
+    assert.ok(Math.abs(wide.dock.top - 24) <= 1, `宽屏卡片顶部应贴合页面留白：${JSON.stringify(wide.dock)}`);
+    assert.ok(Math.abs(wide.dock.height - (wide.vh - 48)) <= 1, `宽屏歌词卡应占满可用高度：${JSON.stringify(wide.dock)}`);
+    assert.ok(wide.dock.bottom <= wide.vh);
+    assert.ok(Math.abs(wide.scroll.height - wide.viewH) <= 1, '歌词滚动区应占满歌词视图高度');
+    assert.ok(wide.scroll.height > 500, `宽屏歌词区高度不足：${JSON.stringify(wide.scroll)}`);
+    assert.ok(Math.abs(wide.scroll.padTop - (wide.scroll.client - 44) / 2) <= 1, `首句居中留白异常：${JSON.stringify(wide.scroll)}`);
+    assert.ok(Math.abs(wide.scroll.padBottom - (wide.scroll.client - 44) / 2) <= 1);
+    assert.ok(Math.abs(wide.curCenter - wide.scrollCenter) <= 1.5, `当前歌词应居中：${JSON.stringify(wide)}`);
+    assert.equal(wide.controlsInView, true);
+    assert.equal(wide.overflowX, 0);
+
+    // 视口变矮：卡片与歌词区跟随缩小，仍占满可用高度且当前句居中。
+    await browser.setViewport(1280, 700, false);
+    await sleep(300);
+    const short = await measure();
+    assert.ok(Math.abs(short.dock.height - (700 - 48)) <= 1, `变矮后未占满可用高度：${JSON.stringify(short.dock)}`);
+    assert.ok(short.scroll.height < wide.scroll.height - 100);
+    assert.ok(Math.abs(short.scroll.height - short.viewH) <= 1);
+    assert.ok(Math.abs(short.scroll.padTop - (short.scroll.client - 44) / 2) <= 1);
+    assert.ok(Math.abs(short.curCenter - short.scrollCenter) <= 1.5, `缩放后当前歌词应居中：${JSON.stringify(short)}`);
+    assert.equal(short.controlsInView, true);
+    assert.equal(short.overflowX, 0);
+
+    // 用户手动收起后保持收起（缩放/轮询不重新强制展开），再点横条可重新展开并继续占满高度。
+    await browser.evalJs("document.getElementById('lyricsHandle').click()");
+    await browser.waitFor("document.getElementById('lyricsPanel').hidden && document.getElementById('lyricsHandle').getAttribute('aria-expanded') === 'false' && !document.getElementById('playerDock').classList.contains('snapping')", 5000);
+    await sleep(100);
+    const collapsed = await browser.evalJs("document.getElementById('playerDock').getBoundingClientRect().height");
+    assert.ok(collapsed < 300, `收起后应恢复紧凑高度：${collapsed}`);
+    await browser.setViewport(1280, 800, false);
+    await sleep(200);
+    await browser.evalJs('tick(true)');
+    await sleep(150);
+    const stayedClosed = await browser.evalJs(`(() => ({
+      height: document.getElementById('playerDock').getBoundingClientRect().height,
+      expanded: document.getElementById('lyricsHandle').getAttribute('aria-expanded'),
+      hidden: document.getElementById('lyricsPanel').hidden
+    }))()`);
+    assert.equal(stayedClosed.expanded, 'false');
+    assert.equal(stayedClosed.hidden, true);
+    assert.ok(stayedClosed.height < 300, `用户收起后不应被重新展开：${JSON.stringify(stayedClosed)}`);
+
+    await browser.evalJs("document.getElementById('lyricsHandle').click()");
+    await browser.waitFor("!document.getElementById('lyricsPanel').hidden && document.getElementById('lyricsHandle').getAttribute('aria-expanded') === 'true' && !document.getElementById('playerDock').classList.contains('snapping') && document.getElementById('lyricsScroll').children.length === 16", 5000);
+    await sleep(150);
+    const reopened = await measure();
+    assert.ok(Math.abs(reopened.dock.height - (800 - 48)) <= 1, `重新展开后未占满高度：${JSON.stringify(reopened.dock)}`);
+    assert.ok(Math.abs(reopened.scroll.height - reopened.viewH) <= 1);
+    assert.ok(Math.abs(reopened.scroll.padTop - (reopened.scroll.client - 44) / 2) <= 1);
+    assert.ok(Math.abs(reopened.curCenter - reopened.scrollCenter) <= 1.5);
+    assert.deepEqual(browser.consoleErrors, []);
+    assert.deepEqual(browser.pageErrors, []);
+  } finally {
+    if (browser) await browser.close();
+    await fx.close();
+  }
+});

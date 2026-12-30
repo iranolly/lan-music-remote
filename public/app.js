@@ -897,6 +897,8 @@ let lyricFeedbackTone = 'quiet';
 let lyricReturn = null;
 let lyricCentered = false;
 let lyricScrollMotion = null;
+// null：跟随布局默认（宽屏打开歌词，手机收起）；true/false：用户手动展开/收起后的选择。
+let lyricsUserChoice = null;
 const LYRIC_RETURN_MS = 3000;
 // 歌词比音频时间提前 0.6 秒切到下一句，减少画面慢半拍的感觉。
 const LYRIC_LEAD_SECONDS = 0.6;
@@ -959,6 +961,27 @@ function resetLyrics(track) {
   $('lyricsPanel').dataset.state = 'idle';
 }
 
+function syncLyricScrollMetrics() {
+  const view = $('lyricsView');
+  const height = view && !view.hidden ? view.clientHeight : 0;
+  if (height > 0) lyricScroll.style.setProperty('--lyrics-scroll-h', height + 'px');
+}
+
+function isWideLyricsLayout() {
+  return Boolean(window.matchMedia && window.matchMedia('(min-width: 900px)').matches);
+}
+
+function applyLyricsLayoutDefault() {
+  if (lyricsUserChoice !== null) return;
+  const handle = $('lyricsHandle');
+  if (!handle || handle.hidden) return;
+  const want = isWideLyricsLayout();
+  if (handle.getAttribute('aria-expanded') === String(want)) return;
+  handle.setAttribute('aria-expanded', String(want));
+  if (!want) resetLyrics(lyricTrack);
+  renderProgress(playTarget, lastState?.[playTarget]);
+}
+
 async function loadLyrics() {
   const track = lyricTrack;
   const epoch = stateEpoch;
@@ -984,6 +1007,7 @@ async function loadLyrics() {
       return line;
     }));
     $('lyricsView').hidden = !lyricLines.length;
+    syncLyricScrollMetrics();
     const statusText = lyricKind === 'empty' ? '这首歌没有歌词'
       : lyricKind === 'plain' ? '歌词没有时间标记' : lyricReadOnly;
     setLyricsStatus(statusText, lyricKind === 'empty' ? 'info' : 'quiet');
@@ -1005,6 +1029,10 @@ function renderLyrics(source, state, canSeek) {
   const handle = $('lyricsHandle');
   const changed = !available || lyricTrack?.source !== source || lyricTrack.id !== String(id);
   if (changed && (available || lyricTrack)) resetLyrics(available ? { source, id: String(id) } : null);
+  if (available && lyricsUserChoice === null && handle) {
+    const want = isWideLyricsLayout() ? 'true' : 'false';
+    if (handle.getAttribute('aria-expanded') !== want) handle.setAttribute('aria-expanded', want);
+  }
   const open = available && Boolean(handle && handle.getAttribute('aria-expanded') === 'true');
   $('lyricsPanel').hidden = !open;
   playerDock.classList.toggle('lyrics-open', open);
@@ -1224,6 +1252,7 @@ function setLyricsOpen(open) {
   const handle = $('lyricsHandle');
   const want = Boolean(open);
   if (!handle || handle.hidden) return;
+  lyricsUserChoice = want;
   if (handle.getAttribute('aria-expanded') === String(want)) return;
   handle.setAttribute('aria-expanded', String(want));
   if (!want) resetLyrics(lyricTrack);
@@ -1381,6 +1410,16 @@ function setLyricsOpen(open) {
 $('lyricsRetry').onclick = () => {
   if (lyricTrack) void loadLyrics();
 };
+if (typeof ResizeObserver !== 'undefined') {
+  const lyricViewObserver = new ResizeObserver(() => {
+    const before = lyricScroll.style.getPropertyValue('--lyrics-scroll-h');
+    syncLyricScrollMetrics();
+    const after = lyricScroll.style.getPropertyValue('--lyrics-scroll-h');
+    if (before === after) return;
+    if (lyricKind === 'timed' && !lyricBrowsing && lyricCentered) centerLyric(Math.max(0, lyricCurrent), false);
+  });
+  lyricViewObserver.observe($('lyricsView'));
+}
 lyricScroll.addEventListener('touchmove', () => { stopLyricScrollMotion(); browseLyrics(); }, { passive: true });
 lyricScroll.addEventListener('wheel', () => { stopLyricScrollMotion(); browseLyrics(); }, { passive: true });
 lyricScroll.addEventListener('scroll', () => { if (lyricBrowsing) browseLyrics(); }, { passive: true });
@@ -3345,8 +3384,12 @@ function syncDockDomOrder() {
 
 if (window.matchMedia) {
   const desktopQuery = window.matchMedia('(min-width: 900px)');
-  if (desktopQuery.addEventListener) desktopQuery.addEventListener('change', syncDockDomOrder);
-  else if (desktopQuery.addListener) desktopQuery.addListener(syncDockDomOrder);
+  const onDesktopLayoutChange = () => {
+    syncDockDomOrder();
+    applyLyricsLayoutDefault();
+  };
+  if (desktopQuery.addEventListener) desktopQuery.addEventListener('change', onDesktopLayoutChange);
+  else if (desktopQuery.addListener) desktopQuery.addListener(onDesktopLayoutChange);
 }
 window.addEventListener('resize', syncDockDomOrder);
 
