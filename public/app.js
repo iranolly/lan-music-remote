@@ -84,11 +84,15 @@ let playTarget = store.playSource || null;
 let dualActive = false;
 let searchSeq = 0;
 let searchAbort = null;
+let searchMoreState = null;
 let queueData = null;
 let queueLoadSeq = 0;
 let queueReorder = null;
 let queueDragRaf = null;
 let queueMoveBusy = false;
+// 各平台最近一次已知的播放列表歌曲标识；null 表示尚未读取成功。
+let queueKeys = { ne: null, qq: null };
+let queueKeySeq = { ne: 0, qq: 0 };
 let sheetReturnFocus = null;
 let sheetPrevBodyOverflow = '';
 let sheetPrevHtmlOverflow = '';
@@ -531,6 +535,7 @@ function setPlatform(p, options = {}) {
   platform = p; store.platform = p;
   syncBrowseTabUI();
   cancelPendingSearch();
+  cancelSearchMore();
   if (mineRequest) {
     try { mineRequest.abort(); } catch (_) {}
     mineRequest = null;
@@ -1861,7 +1866,7 @@ function bindCardClicks(container, options = {}) {
 }
 
 function markRowPending(row, trigger, line) {
-  if (line && line.dataset.origText === undefined) line.dataset.origText = line.textContent;
+  if (line && line.dataset.origHtml === undefined) line.dataset.origHtml = line.innerHTML;
   if (line) line.removeAttribute('title');
   removeRetryButtons(row);
   if (row) {
@@ -1903,13 +1908,14 @@ function finishRowOk(row, trigger, line) {
     trigger.removeAttribute('aria-busy');
   }
   if (line) {
-    if (line.dataset.origText !== undefined) {
-      line.textContent = line.dataset.origText;
-      delete line.dataset.origText;
+    if (line.dataset.origHtml !== undefined) {
+      line.innerHTML = line.dataset.origHtml;
+      delete line.dataset.origHtml;
     }
     line.classList.remove('row-error-text');
     line.removeAttribute('title');
   }
+  if (row && row.isConnected) applyQueueMarker(row, platform);
 }
 
 function finishRowError(row, trigger, line, message, retryHandler, retryAria) {
@@ -1998,6 +2004,7 @@ async function playSearchTrack(button, source) {
       failMsg = (result && result.error) || '未能确认播放';
     } else {
       setPlayTarget(source);
+      void loadQueueKeys(source);
     }
   } catch (e) {
     failed = true;
@@ -2015,6 +2022,80 @@ async function playSearchTrack(button, source) {
   }
   playRequestBusy = false;
   try { await tick(true); } catch (_) {}
+}
+
+function queueKeyFor(source, track) {
+  if (!track) return '';
+  const raw = source === 'qq' ? (track.mid || track.id || '') : (track.id || '');
+  return String(raw).trim();
+}
+
+function applyQueueMarker(row, source) {
+  if (!row || !row.dataset || !('trackKey' in row.dataset)) return;
+  if (!row.isConnected) return;
+  // 播放失败/等待期间第二行会被临时文案替换，等恢复后再补标记，避免覆盖正在显示的状态。
+  if (row.classList.contains('is-pending') || row.classList.contains('has-error')) return;
+  const key = row.dataset.trackKey || '';
+  const keys = queueKeys[source];
+  const inQueue = Boolean(key && keys instanceof Set && keys.has(key));
+  row.classList.toggle('in-queue', inQueue);
+  const line = row.querySelector('.q-art, .t .a');
+  if (!line) return;
+  const existing = line.querySelector('.inqueue-tag');
+  if (!inQueue) {
+    if (existing) {
+      const sep = line.querySelector('.inqueue-sep');
+      if (sep) sep.remove();
+      existing.remove();
+    }
+    return;
+  }
+  if (existing) return;
+  const hasText = line.textContent.trim().length > 0;
+  const tag = document.createElement('span');
+  tag.className = 'inqueue-tag';
+  tag.textContent = '✓ 已在播放列表';
+  line.insertBefore(tag, line.firstChild);
+  if (hasText) {
+    const sep = document.createElement('span');
+    sep.className = 'inqueue-sep';
+    sep.textContent = ' · ';
+    tag.after(sep);
+  }
+}
+
+function applyQueueMarkers(source = platform) {
+  if (source !== 'ne' && source !== 'qq') return;
+  document.querySelectorAll('#results .queue-item[data-track-key], #detail .songlist li[data-track-key]').forEach(row => {
+    applyQueueMarker(row, source);
+  });
+}
+
+async function loadQueueKeys(source = platform) {
+  if (source !== 'ne' && source !== 'qq') return;
+  const seq = (queueKeySeq[source] || 0) + 1;
+  queueKeySeq[source] = seq;
+  try {
+    const r = await api(source === 'qq' ? '/api/queue?platform=qq' : '/api/queue');
+    if (queueKeySeq[source] !== seq) return;
+    if (!r || !r.ok || !Array.isArray(r.list)) return;
+    const keys = new Set();
+    for (const t of r.list) {
+      const k = queueKeyFor(source, t);
+      if (k) keys.add(k);
+    }
+    queueKeys[source] = keys;
+    if (platform === source) applyQueueMarkers(source);
+  } catch (_) {}
+}
+
+function rememberQueueKey(source, key) {
+  if (source !== 'ne' && source !== 'qq') return;
+  const k = String(key || '').trim();
+  if (!k) return;
+  if (!(queueKeys[source] instanceof Set)) queueKeys[source] = new Set();
+  queueKeys[source].add(k);
+  if (platform === source) applyQueueMarkers(source);
 }
 
 function queueAddButtonHtml(id, name, disabled = false) {
@@ -2041,14 +2122,94 @@ async function addTrackNext(button, source) {
   try {
     const body = source === 'qq' ? { platform: 'qq', action: 'add-next', id } : { action: 'add-next', id };
     const r = await api('/api/queue', { method: 'POST', body: JSON.stringify(body) });
-    if (r && r.ok) toast(r.already ? '已经在下一首' : '已添加到下一首');
-    else toast(source === 'qq' ? qqWebControlError(r, '添加失败') : ((r && r.error) || '添加失败'));
+    if (r && r.ok) {
+      rememberQueueKey(source, id);
+      toast(r.already ? '已经在下一首' : '已添加到下一首');
+    } else toast(source === 'qq' ? qqWebControlError(r, '添加失败') : ((r && r.error) || '添加失败'));
   } catch (e) {
     if (!(e && e.message === '需要配对')) toast('添加失败');
   } finally {
     button.disabled = false;
     button.classList.remove('is-pending');
     button.removeAttribute('aria-busy');
+  }
+}
+
+function cancelSearchMore() {
+  if (searchMoreState && searchMoreState.controller) {
+    try { searchMoreState.controller.abort(); } catch (_) {}
+  }
+  searchMoreState = null;
+}
+
+function searchTrackRowHtml(source, track) {
+  return `<li class="queue-item" data-track-key="${esc(queueKeyFor(source, track))}"><button class="queue-play" data-song-id="${esc(track.id)}">
+        <span class="q-idx" aria-hidden="true">▶</span><span class="q-meta"><span class="q-name">${esc(track.name)}</span>
+        <span class="q-art">${esc(track.artist)}</span></span></button>${queueAddButtonHtml(track.id, track.name)}</li>`;
+}
+
+function bindSearchTrackRows(container, source) {
+  if (!container) return;
+  container.querySelectorAll('[data-song-id]').forEach(button => {
+    button.onclick = () => {
+      if (playRequestBusy || source !== platform) return;
+      void playSearchTrack(button, source);
+    };
+  });
+  bindQueueAddButtons(container, source);
+}
+
+async function loadMoreSearchTracks() {
+  const state = searchMoreState;
+  if (!state || state.loading || !state.hasMore || state.source !== platform) return;
+  const button = document.getElementById('searchMore');
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  state.loading = true;
+  state.controller = controller;
+  if (button) {
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    button.textContent = '正在加载…';
+  }
+  try {
+    const url = '/api/search?platform=' + state.source + '&q=' + encodeURIComponent(state.query) +
+      '&offset=' + encodeURIComponent(String(state.offset));
+    const r = await api(url, controller ? { signal: controller.signal } : {});
+    if (state !== searchMoreState || platform !== state.source) return;
+    if (!r || !r.ok || !Array.isArray(r.tracks)) {
+      toast('加载更多失败');
+      return;
+    }
+    const tracks = r.tracks;
+    if (!tracks.length) toast('没有更多歌曲了');
+    const list = document.getElementById('searchSongs');
+    if (tracks.length && list) {
+      list.insertAdjacentHTML('beforeend', tracks.map(track => searchTrackRowHtml(state.source, track)).join(''));
+      bindSearchTrackRows(list, state.source);
+      applyQueueMarkers(state.source);
+    }
+    const nextOffset = Number(r.nextOffset);
+    state.offset = Number.isFinite(nextOffset) && nextOffset > state.offset ? nextOffset : state.offset + tracks.length;
+    state.hasMore = Boolean(r.hasMore && tracks.length);
+    if (!state.hasMore) {
+      if (button) button.remove();
+      searchMoreState = null;
+    } else if (button) {
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+      button.textContent = '更多';
+    }
+  } catch (e) {
+    if (state !== searchMoreState) return;
+    if (!(e && (e.name === 'AbortError' || e.message === '需要配对'))) toast('加载更多失败');
+  } finally {
+    state.loading = false;
+    if (state.controller === controller) state.controller = null;
+    if (state === searchMoreState && state.hasMore && button) {
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+      button.textContent = '更多';
+    }
   }
 }
 
@@ -2078,6 +2239,7 @@ async function search() {
   const share = window.ShareLink && window.ShareLink.parseOfficialShareLink(q);
   if (share) { await openSharedLink(share); return; }
   if (looksLikeShareInput(q)) {
+    cancelSearchMore();
     $('detail').hidden = true;
     $('results').hidden = false;
     $('results').innerHTML = '';
@@ -2091,6 +2253,7 @@ async function search() {
     try { mineRequest.abort(); } catch (_) {}
     mineRequest = null;
   }
+  cancelSearchMore();
   queueData = null;
   $('detail').hidden = true;
   $('detail').innerHTML = '';
@@ -2100,6 +2263,7 @@ async function search() {
   $('results').innerHTML = '<div class="empty-hint search-loading" role="status">正在搜索…</div>';
   $('results').setAttribute('aria-busy', 'true');
   const source = platform;
+  void loadQueueKeys(source);
   const revealGuard = { epoch: userScrollEpoch, blocked: autoScrollSuppressed() };
   revealLatestSearch(seq, source, q, revealGuard);
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -2122,21 +2286,22 @@ async function search() {
       toast(r.tracks === null ? '歌曲搜索暂不可用，未找到歌单' : '没有找到');
       return;
     }
-    const songList = tracks.length ? `<div class="sec-title">歌曲</div><ul class="queuelist">${tracks.map(track =>
-      `<li class="queue-item"><button class="queue-play" data-song-id="${esc(track.id)}">
-        <span class="q-idx" aria-hidden="true">▶</span><span class="q-meta"><span class="q-name">${esc(track.name)}</span>
-        <span class="q-art">${esc(track.artist)}</span></span></button>${queueAddButtonHtml(track.id, track.name)}</li>`).join('')}</ul>` : '';
-    $('results').innerHTML = songList + (tracks.length && playlists.length ? '<div class="sec-title">歌单</div>' : '') +
+    const nextOffsetRaw = Number(r.nextOffset);
+    const nextOffset = Number.isFinite(nextOffsetRaw) && nextOffsetRaw > tracks.length ? nextOffsetRaw : tracks.length;
+    const hasMore = Boolean(r.hasMore && tracks.length);
+    searchMoreState = hasMore
+      ? { source, query: q, offset: nextOffset, hasMore: true, loading: false, controller: null }
+      : null;
+    const songList = tracks.length ? `<div class="sec-title">歌曲</div><ul class="queuelist" id="searchSongs">${tracks.map(track => searchTrackRowHtml(source, track)).join('')}</ul>` : '';
+    const moreButton = hasMore ? '<button type="button" class="load-more" id="searchMore" aria-label="加载更多歌曲">更多</button>' : '';
+    $('results').innerHTML = songList + moreButton + (tracks.length && playlists.length ? '<div class="sec-title">歌单</div>' : '') +
       renderPlaylistCards(playlists);
     $('results').setAttribute('aria-busy', 'false');
-    $('results').querySelectorAll('[data-song-id]').forEach(button => {
-      button.onclick = () => {
-        if (playRequestBusy || source !== platform) return;
-        void playSearchTrack(button, source);
-      };
-    });
-    bindQueueAddButtons($('results'), source);
+    applyQueueMarkers(source);
+    bindSearchTrackRows($('results'), source);
     bindCardClicks($('results'));
+    const moreBtn = $('searchMore');
+    if (moreBtn) moreBtn.onclick = () => { void loadMoreSearchTracks(); };
     revealLatestSearch(seq, source, q, revealGuard);
   } catch (e) {
     if (seq !== searchSeq || source !== platform) return;
@@ -2242,6 +2407,7 @@ async function loadMine(options = {}) {
       return;
     }
     cancelPendingSearch();
+    cancelSearchMore();
     clearResultsBusy();
     queueData = null;
     detail.hidden = true;
@@ -2376,6 +2542,7 @@ async function loadQueue() {
     return;
   }
   cancelPendingSearch();
+  cancelSearchMore();
   const viewSeq = searchSeq;
   const previousView = activeView;
   // 点击开队列即记录视图意图：等待期间整张歌单成功时可触发刷新，离开或换来源后旧响应自动失效。
@@ -2399,6 +2566,7 @@ async function loadQueue() {
     setToolbarActive('queue');
     const list = Array.isArray(r.list) ? r.list : [];
     const total = Number(r.total || list.length);
+    queueKeys[requestPlatform] = new Set(list.map(t => queueKeyFor(requestPlatform, t)).filter(Boolean));
     if (!list.length) {
       queueData = null;
       $('results').innerHTML = `<div class="sec-title">${isQQ ? 'QQ 播放队列' : '播放队列'} · 0 首</div><div class="empty-hint">播放队列为空</div>`;
@@ -2726,6 +2894,7 @@ async function playAll(id, index, button) {
       return;
     }
     setPlayTarget(source);
+    void loadQueueKeys(source);
     if (row) finishRowOk(row, button, line);
     if (statusEl) statusEl.classList.remove('has-error');
     if (qqStatus && r.source === 'qq-web') {
@@ -2758,6 +2927,7 @@ async function openPlaylist(id, options = {}) {
   const selectedPlatform = platform;
   const account = (selectedPlatform === 'qq' || caps?.chrome) && Boolean(options && options.account);
   currentDetailAccount = account;
+  void loadQueueKeys(selectedPlatform);
   cancelPendingSearch();
   clearResultsBusy();
   queueData = null;
@@ -2813,7 +2983,7 @@ async function openPlaylist(id, options = {}) {
         const missingMid = webQq && !s.mid;
         const addId = String(s.mid || s.id || '');
         return `
-        <li data-index="${i}">
+        <li data-index="${i}" data-track-key="${esc(queueKeyFor(selectedPlatform, s))}">
           <button class="track-btn" data-index="${i}"${canPlayTrack && !missingMid ? '' : ' disabled'} aria-label="${missingMid ? '缺少官方歌曲标识，暂不能播放 ' : '播放 '}${esc(s.name)}"${missingMid ? ' title="缺少官方歌曲标识"' : ''}>
             <span class="idx">${String(i + 1).padStart(2, '0')}</span>
             <span class="t">
@@ -2826,6 +2996,7 @@ async function openPlaylist(id, options = {}) {
       }).join('')}
       </ul>`;
 
+    applyQueueMarkers(selectedPlatform);
     bindBack();
     bindQueueAddButtons($('detail'), selectedPlatform);
     if (canPlayTrack) {
@@ -3147,6 +3318,9 @@ document.addEventListener('visibilitychange', () => {
   } else if (store.token) {
     void checkServerVersion();
     void checkServerUpdate();
+    if (document.querySelector('#results .queue-item[data-track-key], #detail .songlist li[data-track-key]')) {
+      void loadQueueKeys(platform);
+    }
     loadCaps().finally(() => {
       tick(true).finally(() => {
         maybeRefreshMine(true);

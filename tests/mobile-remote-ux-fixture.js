@@ -279,12 +279,19 @@ function createFixture() {
       if (p === '/api/search') {
         const platform = url.searchParams.get('platform') === 'qq' ? 'qq' : 'ne';
         const q = url.searchParams.get('q') || '';
-        const cfg = searchHandler ? await searchHandler(q, platform) : defaultSearch(q, platform);
+        const offsetRaw = Number(url.searchParams.get('offset'));
+        const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? Math.floor(offsetRaw) : 0;
+        const cfg = searchHandler ? await searchHandler(q, platform, offset) : defaultSearch(q, platform);
         if (cfg.delayMs) await sleep(cfg.delayMs);
         if (cfg.fail) return json(res, { ok: false, error: '搜索失败' }, 200);
-        const list = Array.isArray(cfg.list) ? cfg.list : [];
-        const tracks = Array.isArray(cfg.tracks) ? cfg.tracks : [];
-        return json(res, { ok: true, list, tracks, note: '' });
+        // 模拟服务端按 offset 每次多返回 20 首歌曲；offset > 0 时不再返回歌单。
+        const allTracks = Array.isArray(cfg.tracks) ? cfg.tracks : [];
+        const tracks = allTracks.slice(offset, offset + 20);
+        const hasMore = cfg.hasMore !== undefined ? Boolean(cfg.hasMore) : offset + 20 < allTracks.length;
+        const nextOffsetRaw = Number(cfg.nextOffset);
+        const nextOffset = Number.isFinite(nextOffsetRaw) && nextOffsetRaw > offset ? nextOffsetRaw : offset + 20;
+        const list = offset === 0 ? (Array.isArray(cfg.list) ? cfg.list : []) : [];
+        return json(res, { ok: true, list, tracks, hasMore, nextOffset, note: '' });
       }
       if (p === '/api/play' && req.method === 'POST') {
         const mode = playHandler ? await playHandler(body) : {};

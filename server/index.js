@@ -464,44 +464,88 @@ function createServer(options = {}) {
     return merged;
   }
 
-  async function searchTracks(platform, q) {
-    if (!q) return [];
+  const SEARCH_PAGE_SIZE = 20;
+
+  function qqSearchTotal(block) {
+    if (!block || typeof block !== 'object') return null;
+    for (const key of ['totalnum', 'totalNum', 'total', 'songCount']) {
+      const raw = block[key];
+      if (raw === undefined || raw === null || raw === '') continue;
+      const n = Number(raw);
+      if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+    }
+    return null;
+  }
+
+  // 歌曲搜索按页读取：offset 为已经展示的歌曲位置，每页 20 首，返回 nextOffset 供“更多”续读。
+  async function searchTracks(platform, q, rawOffset = 0) {
+    const limit = SEARCH_PAGE_SIZE;
+    const offsetNum = Number(rawOffset);
+    const offset = Number.isFinite(offsetNum) && offsetNum > 0 ? Math.floor(offsetNum) : 0;
+    if (!q) return { tracks: [], nextOffset: offset, hasMore: false };
     if (platform === 'ne') {
-      const data = await fetchJson(`https://music.163.com/api/search/get/web?s=${encodeURIComponent(q)}&type=1&offset=0&limit=20`,
+      const data = await fetchJson(`https://music.163.com/api/search/get/web?s=${encodeURIComponent(q)}&type=1&offset=${offset}&limit=${limit}`,
         { Referer: 'https://music.163.com/' });
-      if (!Array.isArray(data?.result?.songs)) return [];
-      return data.result.songs.map(song => ({
+      const songs = Array.isArray(data?.result?.songs) ? data.result.songs : [];
+      const tracks = songs.map(song => ({
         id: String(song.id), name: song.name, artist: (song.artists || []).map(artist => artist.name).join(' / ')
       })).filter(song => /^\d+$/.test(song.id) && song.name);
+      const nextOffset = offset + songs.length;
+      const totalRaw = data?.result ? data.result.songCount : undefined;
+      const total = totalRaw === undefined || totalRaw === null || totalRaw === '' ? NaN : Number(totalRaw);
+      const hasMore = songs.length > 0 && (Number.isFinite(total) && total >= 0
+        ? nextOffset < total
+        : songs.length >= limit);
+      return { tracks, nextOffset, hasMore };
     }
+    const page = Math.floor(offset / limit);
     const query = {
       comm: { ct: 19, cv: 1859, uin: 0 },
       req_1: {
         module: 'music.search.SearchCgiService', method: 'DoSearchForQQMusicDesktop',
-        param: { query: q, search_type: 0, page_num: 1, num_per_page: 20, grp: 1 }
+        param: { query: q, search_type: 0, page_num: page + 1, num_per_page: limit, grp: 1 }
       }
     };
     let songs = null;
+    let total = null;
     try {
       const data = await fetchJson(`https://u.y.qq.com/cgi-bin/musicu.fcg?data=${encodeURIComponent(JSON.stringify(query))}`,
         { Referer: 'https://y.qq.com/' });
-      songs = data?.req_1?.data?.body?.song?.list;
+      const block = data?.req_1?.data?.body?.song;
+      if (Array.isArray(block?.list)) {
+        songs = block.list;
+        total = qqSearchTotal(block);
+        if (total === null) {
+          // QQ 桌面搜索模块的总数在 meta.sum（song 里只有 list）；0 表示未给出总数。
+          const metaSum = Number(data?.req_1?.data?.meta?.sum);
+          if (Number.isFinite(metaSum) && metaSum > 0) total = Math.floor(metaSum);
+        }
+      }
     } catch (_) {}
     if (!Array.isArray(songs) || !songs.length) {
       // Official legacy search endpoint stays available when the desktop search module returns an empty list.
       try {
         const fallback = await fetchJson(
-          `https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&new_json=1&aggr=1&cr=1&lossless=0&p=1&n=20&w=${encodeURIComponent(q)}`,
+          `https://c.y.qq.com/soso/fcgi-bin/client_search_cp?format=json&new_json=1&aggr=1&cr=1&lossless=0&p=${page + 1}&n=${limit}&w=${encodeURIComponent(q)}`,
           { Referer: 'https://y.qq.com/' }
         );
-        songs = fallback?.data?.song?.list;
+        const block = fallback?.data?.song;
+        if (Array.isArray(block?.list)) {
+          songs = block.list;
+          total = qqSearchTotal(block) ?? total;
+        }
       } catch (_) {}
     }
-    if (!Array.isArray(songs)) return [];
-    return songs.filter(song => isValidMid(song.mid)).map(song => ({
+    const rawSongs = Array.isArray(songs) ? songs : [];
+    const tracks = rawSongs.filter(song => isValidMid(song.mid)).map(song => ({
       id: song.mid, name: qqText(song.name || song.title),
       artist: (song.singer || []).map(artist => qqText(artist.name)).join(' / ')
     }));
+    const nextOffset = (page + 1) * limit;
+    const hasMore = rawSongs.length > 0 && (total !== null
+      ? nextOffset < total
+      : rawSongs.length >= limit);
+    return { tracks, nextOffset, hasMore };
   }
 
   async function lookupQQTrack(mid) {
@@ -1165,19 +1209,28 @@ function createServer(options = {}) {
       if (p === '/api/search') {
         const platform = url.searchParams.get('platform') === 'ne' ? 'ne' : 'qq';
         const q = url.searchParams.get('q') || '';
-        const [list, tracks] = await Promise.all([
-          platform === 'ne' ? searchNetease(q) : searchQQ(q),
-          PLATFORM.chrome ? searchTracks(platform, q).catch(() => null) : undefined
+        const offsetNum = Number(url.searchParams.get('offset'));
+        const offset = Number.isFinite(offsetNum) && offsetNum > 0 ? Math.min(Math.floor(offsetNum), 100000) : 0;
+        // offset > 0 只续读歌曲，不重复请求歌单搜索。
+        const onlyTracks = offset > 0;
+        const [list, trackResult] = await Promise.all([
+          onlyTracks ? [] : (platform === 'ne' ? searchNetease(q) : searchQQ(q)),
+          PLATFORM.chrome ? searchTracks(platform, q, offset).catch(() => null) : undefined
         ]);
-        return json(res, {
+        const payload = {
           ok: true,
           list,
-          tracks,
           note:
-            platform === 'qq'
+            platform === 'qq' && !onlyTracks
               ? 'QQ 使用官方公开歌单搜索，并用“歌单分类”前 180 个补充、按 id 去重；公开搜索不保证收录全部公开歌单。'
               : ''
-        });
+        };
+        if (trackResult !== undefined) {
+          payload.tracks = trackResult ? trackResult.tracks : null;
+          payload.nextOffset = trackResult ? trackResult.nextOffset : offset;
+          payload.hasMore = Boolean(trackResult && trackResult.hasMore);
+        }
+        return json(res, payload);
       }
 
       if (p === '/api/share' && req.method === 'POST') {

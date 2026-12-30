@@ -192,6 +192,14 @@ button:active:not(:disabled):not(.lyrics-jump):not(.dock-handle):not(.mode-btn):
 .tag-like { color: var(--accent2); margin-right: 4px; }
 
 .queuelist { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.load-more {
+  width: 100%; min-height: 44px; padding: 0 14px;
+  background: var(--card); color: var(--fg); border: 1px solid var(--line); border-radius: 14px;
+  font-size: 13.5px; font-weight: 600; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.load-more:active:not(:disabled) { color: var(--accent); border-color: rgba(30, 215, 96, .45); }
+.load-more:disabled { opacity: .55; cursor: default; }
 .queue-item {
   display: flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px;
   border-bottom: 1px solid #262a2f; min-width: 0;
@@ -233,7 +241,9 @@ button:active:not(:disabled):not(.lyrics-jump):not(.dock-handle):not(.mode-btn):
 body.is-reordering { user-select: none; -webkit-user-select: none; }
 .q-meta { min-width: 0; flex: 1; overflow: hidden; }
 .q-name { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.q-art { display: block; color: var(--dim); font-size: 12.5px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-art { display: block; color: var(--dim); font-size: 12.5px; line-height: 16px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inqueue-tag { color: var(--accent); font-weight: 600; line-height: inherit; }
+.inqueue-sep { color: var(--dim); }
 .queue-item.is-pending .q-art, .q-art.is-pending { color: var(--warn); }
 .q-art.row-error-text, .songlist li .a.row-error-text, .name.row-error-text, .sub.row-error-text { color: var(--accent2); }
 .retry-btn {
@@ -280,7 +290,7 @@ body.is-reordering { user-select: none; -webkit-user-select: none; }
 .songlist li .idx { color: var(--dim); width: 24px; flex: none; }
 .songlist li .t { min-width: 0; flex: 1; }
 .songlist li .t .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.songlist li .t .a { color: var(--dim); font-size: 12.5px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.songlist li .t .a { color: var(--dim); font-size: 12.5px; line-height: 16px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 手机底部常驻播放坞：固定高度 176px，所有行不随文案长短改变高度。
    收起时只显示歌曲信息、进度和播放按钮；展开歌词后播放卡向上变高，歌曲信息在上，
