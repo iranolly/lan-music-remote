@@ -1,11 +1,6 @@
 'use strict';
 // 手机端界面逻辑：与电脑端同一个网页，安卓壳里也用这一套。
 const $ = id => document.getElementById(id);
-// 电视/无触摸大屏：安卓壳在地址后加 ?tv=1，启用遥控方向键焦点导航与电视聚焦样式。
-const TV_MODE = (() => {
-  try { return new URLSearchParams(location.search).get('tv') === '1'; } catch (_) { return false; }
-})();
-if (TV_MODE) document.documentElement.classList.add('tv-mode');
 // 播放与播放模式图标来自 Lucide（https://lucide.dev，ISC License）。
 const TOGGLE_PLAY_SVG = "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z\" /></svg>";
 const TOGGLE_PAUSE_SVG = "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"14\" y=\"3\" width=\"5\" height=\"18\" rx=\"1\" /><rect x=\"5\" y=\"3\" width=\"5\" height=\"18\" rx=\"1\" /></svg>";
@@ -143,17 +138,8 @@ function showPair() {
   dualActive = false;
   renderLoadingDock();
   $('pair').hidden = false;
-  if (TV_MODE) tvOnShowPair();
 }
-function hidePair() {
-  const pair = $('pair');
-  const wasVisible = Boolean(pair && !pair.hidden);
-  if (pair) pair.hidden = true;
-  if (TV_MODE && wasVisible) {
-    tvEngaged = false;
-    tvScheduleEnsureFocus();
-  }
-}
+function hidePair() { $('pair').hidden = true; }
 
 
 function setToolbarActive(view) {
@@ -1759,7 +1745,6 @@ function renderState(s) {
   if (dualActive) renderDualDock();
   else renderDock(s);
   updateQueueHighlightFromState(s);
-  if (TV_MODE) tvScheduleEnsureFocus();
 }
 
 function capsNeedSync(s) {
@@ -2978,10 +2963,6 @@ async function openPlaylist(id, options = {}) {
   const detail = $('detail');
   const selectedPlatform = platform;
   const account = (selectedPlatform === 'qq' || caps?.chrome) && Boolean(options && options.account);
-  if (TV_MODE) {
-    const opener = document.activeElement;
-    tvDetailOpener = opener && opener.closest && opener.closest('#results') ? opener : null;
-  }
   currentDetailAccount = account;
   void loadQueueKeys(selectedPlatform);
   cancelPendingSearch();
@@ -3000,7 +2981,6 @@ async function openPlaylist(id, options = {}) {
       detail.innerHTML = '';
       $('results').hidden = false;
       currentDetailAccount = false;
-      if (TV_MODE) tvFocusAfterDetailClose();
     };
   };
   try {
@@ -3013,7 +2993,6 @@ async function openPlaylist(id, options = {}) {
         : (r?.error || '读取失败');
       detail.innerHTML = `<button type="button" class="back-btn" id="detailBack" aria-label="返回">← 返回</button><p class="play-status has-error" role="status">${esc(msg)}</p>`;
       bindBack();
-      if (TV_MODE) tvFocusDetailSoon();
       if (selectedPlatform === 'qq' && (r.code === 'login-required' || r.code === 'player-not-running')) {
         await tick(true);
       } else {
@@ -3062,12 +3041,10 @@ async function openPlaylist(id, options = {}) {
         el.onclick = () => playAll(p.id, Number(el.dataset.index), el);
       });
     }
-    if (TV_MODE) tvFocusDetailSoon();
   } catch (e) {
     if (detail.hidden || platform !== selectedPlatform) return;
     detail.innerHTML = '<button type="button" class="back-btn" id="detailBack" aria-label="返回">← 返回</button><p class="play-status has-error" role="status">读取失败，请稍后重试</p>';
     bindBack();
-    if (TV_MODE) tvFocusDetailSoon();
     toast('读取失败');
   }
 }
@@ -3433,387 +3410,5 @@ async function place() {
   setPlatform(platform);
 }
 
-// ---------------- 电视 / 遥控器方向键导航 ----------------
-// 仅在安卓壳以 ?tv=1 打开时启用，手机触屏和电脑网页保持原有交互。
-let tvEnsureTimer = null;
-let tvVolumeTimer = null;
-let tvSeekTimer = null;
-let tvDetailOpener = null;
-let tvEngaged = false;
-
-function tvIsVisible(el) {
-  if (!el || !el.getBoundingClientRect) return false;
-  const r = el.getBoundingClientRect();
-  if (r.width <= 0 || r.height <= 0) return false;
-  const cs = getComputedStyle(el);
-  if (cs.visibility === 'hidden' || cs.display === 'none') return false;
-  let p = el;
-  while (p && p !== document.documentElement) {
-    if (p.hidden) return false;
-    p = p.parentElement;
-  }
-  return true;
-}
-
-function tvScope() {
-  const pair = $('pair');
-  if (pair && !pair.hidden) return pair;
-  const sheet = $('sheet');
-  if (sheet && !sheet.hidden) return sheet;
-  if (volumePanelOpen) return $('volumePanel');
-  return document;
-}
-
-function tvCandidates(scope) {
-  const root = scope || document;
-  const out = [];
-  const nodes = root.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])');
-  for (const el of nodes) {
-    if (el.disabled) continue;
-    if (el.tabIndex < 0) continue;
-    if (el.getAttribute('aria-hidden') === 'true') continue;
-    const cs = getComputedStyle(el);
-    if (cs.pointerEvents === 'none' || Number(cs.opacity) === 0) continue;
-    if (!tvIsVisible(el)) continue;
-    out.push(el);
-  }
-  return out;
-}
-
-function tvDefaultCandidate(list) {
-  if (!list || !list.length) return null;
-  const pair = $('pair');
-  if (pair && !pair.hidden) return list.includes($('code')) ? $('code') : list[0];
-  const sheet = $('sheet');
-  if (sheet && !sheet.hidden) {
-    const close = $('sheetClose');
-    if (close && list.includes(close)) return close;
-    return list[0];
-  }
-  if (volumePanelOpen) return list.includes($('volumeRange')) ? $('volumeRange') : list[0];
-  const detail = $('detail');
-  if (detail && !detail.hidden) {
-    const firstTrack = detail.querySelector('.track-btn:not([disabled])');
-    if (firstTrack && list.includes(firstTrack)) return firstTrack;
-    const back = $('detailBack');
-    if (back && list.includes(back)) return back;
-    return list[0];
-  }
-  const toggle = $('toggle');
-  if (toggle && list.includes(toggle)) return toggle;
-  const activeTab = document.querySelector('.tab.on');
-  if (activeTab && list.includes(activeTab)) return activeTab;
-  return list[0];
-}
-
-function tvReveal(el) {
-  if (!el || !el.getBoundingClientRect) return;
-  if (el.closest && el.closest('.lyrics-scroll')) return;
-  if (el.closest && el.closest('#sheet')) {
-    try { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (_) {}
-    return;
-  }
-  const r = el.getBoundingClientRect();
-  if (!(r.width > 0 && r.height > 0)) return;
-  let top = 8;
-  let bottom = window.innerHeight - 8;
-  const wide = Boolean(window.matchMedia && window.matchMedia('(min-width: 900px)').matches);
-  if (!wide) {
-    const dock = $('playerDock');
-    const topBar = document.querySelector('.top');
-    const inDock = Boolean(dock && dock.contains(el));
-    const inTop = Boolean(topBar && topBar.contains(el));
-    if (dock && !inDock) bottom = Math.min(bottom, dock.getBoundingClientRect().top - 10);
-    if (topBar && !inTop && getComputedStyle(topBar).position === 'sticky') {
-      top = Math.max(top, topBar.getBoundingClientRect().bottom + 6);
-    }
-    if (bottom - top < 80) bottom = window.innerHeight - 8;
-  }
-  let dy = 0;
-  if (r.top < top) dy = r.top - top;
-  else if (r.bottom > bottom) dy = r.bottom - bottom;
-  if (Math.abs(dy) > 1) window.scrollBy(0, dy);
-}
-
-function tvFocus(el) {
-  if (!el) return false;
-  try { el.focus({ preventScroll: true }); } catch (_) { try { el.focus(); } catch (_) { return false; } }
-  if (document.activeElement !== el) return false;
-  tvReveal(el);
-  return true;
-}
-
-function tvMove(direction) {
-  const scope = tvScope();
-  const list = tvCandidates(scope);
-  if (!list.length) return false;
-  const active = document.activeElement;
-  if (!active || active === document.body || active === document.documentElement || !list.includes(active)) {
-    const entry = tvDefaultCandidate(list);
-    return entry ? tvFocus(entry) : false;
-  }
-  const cr = active.getBoundingClientRect();
-  let best = null;
-  let bestScore = Infinity;
-  for (const el of list) {
-    if (el === active || active.contains(el)) continue;
-    const r = el.getBoundingClientRect();
-    let primary = 0;
-    let secondary = 0;
-    if (direction === 'right' || direction === 'left') {
-      if (direction === 'right' && r.left < cr.right - 4) continue;
-      if (direction === 'left' && r.right > cr.left + 4) continue;
-      primary = direction === 'right' ? Math.max(0, r.left - cr.right) : Math.max(0, cr.left - r.right);
-      const overlap = !(r.bottom <= cr.top || r.top >= cr.bottom);
-      const gap = overlap ? 0 : Math.min(Math.abs(r.top - cr.bottom), Math.abs(cr.top - r.bottom));
-      secondary = gap * 2 + Math.abs((r.top + r.height / 2) - (cr.top + cr.height / 2));
-    } else {
-      if (direction === 'down' && r.top < cr.bottom - 4) continue;
-      if (direction === 'up' && r.bottom > cr.top + 4) continue;
-      primary = direction === 'down' ? Math.max(0, r.top - cr.bottom) : Math.max(0, cr.top - r.bottom);
-      const overlap = !(r.right <= cr.left || r.left >= cr.right);
-      const gap = overlap ? 0 : Math.min(Math.abs(r.left - cr.right), Math.abs(cr.left - r.right));
-      secondary = gap * 2 + Math.abs((r.left + r.width / 2) - (cr.left + cr.width / 2));
-    }
-    const score = primary + secondary * 2.2;
-    if (score < bestScore) {
-      bestScore = score;
-      best = el;
-    }
-  }
-  return best ? tvFocus(best) : false;
-}
-
-function tvEnsureFocusNow() {
-  tvEnsureTimer = null;
-  if (!TV_MODE || !store.token) return;
-  const pair = $('pair');
-  if (pair && !pair.hidden) return;
-  const scope = tvScope();
-  if (scope === $('volumePanel') || scope === $('sheet')) return;
-  if (scope === document && !stateLoaded) return;
-  const list = tvCandidates(scope);
-  if (!list.length) return;
-  // 页面刚加载或刚完成配对时，WebView 可能把焦点落在第一个按钮（来源页签）上；
-  // 用户还没按方向键前，统一收回默认焦点（可播放时是播放/暂停键）。
-  if (!tvEngaged) {
-    const initial = tvDefaultCandidate(list);
-    if (initial) tvFocus(initial);
-    return;
-  }
-  const active = document.activeElement;
-  if (active && active !== document.body && active !== document.documentElement) return;
-  const target = tvDefaultCandidate(list);
-  if (target) tvFocus(target);
-}
-
-function tvScheduleEnsureFocus() {
-  if (!TV_MODE || tvEnsureTimer) return;
-  tvEnsureTimer = setTimeout(tvEnsureFocusNow, 30);
-}
-
-function tvOnShowPair() {
-  if (!TV_MODE) return;
-  const pair = $('pair');
-  if (!pair || pair.hidden) return;
-  if (pair.contains(document.activeElement)) return;
-  tvFocus($('code') || $('pairBtn'));
-  setTimeout(() => {
-    if (!TV_MODE) return;
-    const p = $('pair');
-    if (p && !p.hidden && !p.contains(document.activeElement)) tvFocus($('code') || $('pairBtn'));
-  }, 0);
-}
-
-function tvFocusDetailSoon() {
-  if (!TV_MODE) return;
-  const apply = () => {
-    const detail = $('detail');
-    if (!detail || detail.hidden) return;
-    const track = detail.querySelector('.track-btn:not([disabled])');
-    const target = track || $('detailBack') || detail.querySelector('button:not([disabled])');
-    if (target) tvFocus(target);
-  };
-  apply();
-  setTimeout(() => {
-    const detail = $('detail');
-    if (detail && !detail.hidden && !detail.contains(document.activeElement)) {
-      const track = detail.querySelector('.track-btn:not([disabled])');
-      const target = track || $('detailBack') || detail.querySelector('button:not([disabled])');
-      if (target) tvFocus(target);
-    }
-  }, 0);
-}
-
-function tvFocusAfterDetailClose() {
-  if (!TV_MODE) return;
-  const opener = tvDetailOpener;
-  tvDetailOpener = null;
-  if (opener && opener.isConnected && tvIsVisible(opener)) { tvFocus(opener); return; }
-  const results = $('results');
-  const first = results && results.querySelector('button:not([disabled])');
-  if (first && tvIsVisible(first) && !results.hidden) { tvFocus(first); return; }
-  tvScheduleEnsureFocus();
-}
-
-function tvScheduleVolumeCommit() {
-  clearTimeout(tvVolumeTimer);
-  tvVolumeTimer = setTimeout(() => {
-    tvVolumeTimer = null;
-    if (!volumePanelOpen || !volumeAdjusting) return;
-    const range = $('volumeRange');
-    if (!range || range.disabled) return;
-    volumeAdjusting = false;
-    void commitVolume(Number(range.value) / 100);
-  }, 360);
-}
-
-function tvScheduleSeekCommit() {
-  clearTimeout(tvSeekTimer);
-  tvSeekTimer = setTimeout(() => {
-    tvSeekTimer = null;
-    if (!isSeeking) return;
-    isSeeking = false;
-    void commitSeek(Number(seekEl.value));
-  }, 420);
-}
-
-function tvIsTextInput(el) {
-  if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return false;
-  if (el.tagName === 'TEXTAREA') return true;
-  const type = String(el.getAttribute('type') || 'text').toLowerCase();
-  return type !== 'range' && type !== 'checkbox' && type !== 'radio' && type !== 'button' && type !== 'submit' && type !== 'reset';
-}
-
-window.__lanMusicHandleBack = function () {
-  const sheet = $('sheet');
-  if (sheet && !sheet.hidden) { closeSheet(); return true; }
-  if (volumePanelOpen) { closeVolumePanel(); return true; }
-  if (lyricBrowsing) { followLyrics(); return true; }
-  const detail = $('detail');
-  if (detail && !detail.hidden) {
-    detail.hidden = true;
-    detail.innerHTML = '';
-    $('results').hidden = false;
-    currentDetailAccount = false;
-    if (TV_MODE) tvFocusAfterDetailClose();
-    return true;
-  }
-  return false;
-};
-
-window.__lanMusicMediaKey = function (kind) {
-  if (!store.token) return;
-  if (kind === 'prev' || kind === 'next' || kind === 'toggle') { void act(kind); return; }
-  const d = playTarget && lastState ? lastState[playTarget] : null;
-  const playing = Boolean(d && d.playing === true);
-  if (kind === 'play') { if (!playing) void act('toggle'); }
-  else if (kind === 'pause') { if (playing) void act('toggle'); }
-};
-
-document.addEventListener('keydown', (e) => {
-  if (!TV_MODE) return;
-  if (e.defaultPrevented) return;
-  if (e.altKey || e.ctrlKey || e.metaKey) return;
-  if (e.key === 'Escape') {
-    if (window.__lanMusicHandleBack && window.__lanMusicHandleBack()) e.preventDefault();
-    return;
-  }
-  const dirs = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
-  const dir = dirs[e.key];
-  if (!dir) return;
-  tvEngaged = true;
-  const sheet = $('sheet');
-  const pair = $('pair');
-  const active = document.activeElement;
-
-  if (volumePanelOpen) {
-    e.preventDefault();
-    const range = $('volumeRange');
-    if (!range || range.disabled) return;
-    if (active !== range) { tvFocus(range); return; }
-    const step = (e.key === 'ArrowUp' || e.key === 'ArrowRight') ? 5 : -5;
-    const next = Math.max(0, Math.min(100, Math.round(Number(range.value) || 0) + step));
-    if (next === Number(range.value)) return;
-    range.value = String(next);
-    volumeAdjusting = true;
-    previewVolumePercent(next);
-    tvScheduleVolumeCommit();
-    return;
-  }
-
-  if (sheet && !sheet.hidden) {
-    if (tvMove(dir)) e.preventDefault();
-    else if (!sheet.contains(active)) { e.preventDefault(); tvFocus($('sheetClose')); }
-    return;
-  }
-
-  if (pair && !pair.hidden) {
-    if (tvIsTextInput(active) && (dir === 'left' || dir === 'right')) return;
-    e.preventDefault();
-    tvMove(dir);
-    return;
-  }
-
-  if (active === seekEl) {
-    if (dir === 'left' || dir === 'right') {
-      e.preventDefault();
-      if (seekEl.disabled) return;
-      const max = Number(seekEl.max) || 0;
-      const step = dir === 'right' ? 5 : -5;
-      const next = Math.max(0, Math.min(max, Math.round(Number(seekEl.value) || 0) + step));
-      if (next === Number(seekEl.value)) return;
-      previewSeekValue(next);
-      isSeeking = true;
-      tvScheduleSeekCommit();
-      return;
-    }
-  } else if (tvIsTextInput(active)) {
-    if (dir === 'left' || dir === 'right') return;
-  } else if (active && active.closest && active.closest('.lyrics-scroll')) {
-    if (dir === 'up' || dir === 'down') return;
-  }
-
-  tvMove(dir);
-  e.preventDefault();
-});
-
-function tvApplyFocus() {
-  if (!TV_MODE) return;
-  const pair = $('pair');
-  if (pair && !pair.hidden) {
-    if (!pair.contains(document.activeElement)) tvFocus($('code') || $('pairBtn'));
-    return;
-  }
-  const sheet = $('sheet');
-  if (sheet && !sheet.hidden) {
-    if (!sheet.contains(document.activeElement)) tvFocus($('sheetClose'));
-    return;
-  }
-  if (volumePanelOpen) {
-    const range = $('volumeRange');
-    if (range && document.activeElement !== range) tvFocus(range);
-    return;
-  }
-  tvEnsureFocusNow();
-}
-
-window.__lanMusicTvFocus = function () {
-  if (TV_MODE) tvApplyFocus();
-};
-window.addEventListener('focus', () => {
-  if (TV_MODE) setTimeout(tvApplyFocus, 0);
-});
-if (TV_MODE) {
-  document.addEventListener('pointerdown', () => { tvEngaged = true; }, true);
-}
-
-function tvInit() {
-  if (!TV_MODE) return;
-  if (!$('pair').hidden) tvOnShowPair();
-  else tvApplyFocus();
-}
-
 syncDockDomOrder();
 place();
-if (TV_MODE) tvInit();
