@@ -1,10 +1,14 @@
 {
-  "entry": "lan-music-remote-1.4.4",
+  "entry": "lan-music-remote-1.4.5",
   "files": [
     "README.md",
     "allow-firewall.cmd",
     "docs/MACOS.md",
     "docs/RELEASE.md",
+    "extension/ktv/manifest.json",
+    "extension/ktv/offscreen.html",
+    "extension/ktv/offscreen.js",
+    "extension/ktv/sw.js",
     "package.json",
     "pc-driver/Audio.cs",
     "pc-driver/Driver.cs",
@@ -16,6 +20,7 @@
     "public/share-link.js",
     "public/style.css",
     "server/index.js",
+    "server/karaoke.js",
     "server/playback-log.js",
     "server/chrome-login.js",
     "server/chrome-players.js",
