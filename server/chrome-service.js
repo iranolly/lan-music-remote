@@ -8,6 +8,7 @@ const { createServer } = require('./index');
 const { createQQWebAdapter } = require('./platform/qq-web');
 const { createQQWebService } = require('./qq-web-service');
 const { createNeteaseWeb } = require('./platform/netease-web');
+const { createKaraoke } = require('./karaoke');
 const createWin32 = require('./platform/win32');
 const { SITES, chromeProfiles, chromeProfileExists, openChromePlayer } = require('./chrome-players');
 const { playlistNetease } = require('./playlist');
@@ -24,6 +25,12 @@ function isPageStateQuiet(st) {
 function createChromeService(options = {}) {
   const osPlatform = options.osPlatform || process.platform;
   const sessions = {};
+  const karaoke = createKaraoke({
+    getSession: source => sessions[source === 'ne' ? 'netease' : 'qq'],
+    extensionDir: options.karaokeExtensionDir,
+    afterCapture: source => restartSourceForKaraoke(source),
+    recoverPlayback: source => resumeSourceAfterKaraokeFailure(source)
+  });
   const profileDir = chromeProfiles({ platform: osPlatform }).qq;
   const profileExists = typeof options.profileExists === 'function'
     ? options.profileExists
@@ -46,6 +53,48 @@ function createChromeService(options = {}) {
     enabled: true, adapter, mode: 'visible', extraControls: true, requireObservedAutoplayBlock: true,
     officialPromptClick: true
   });
+  // Chrome tabCapture 在标签页已在播放时新开采集，会把音频切到静音的新管线上；
+  // 通过对应官网自己的暂停/续播控件短暂重启一次声音输出，采集流才能收到当前播放的声音。
+  const KARAOKE_PAUSE_GAP_MS = 250;
+  async function restartSourceForKaraoke(source) {
+    const readStatus = () => (source === 'ne' ? ne.status() : qqWeb.status());
+    const before = await readStatus().catch(() => null);
+    if (!before || before.playing !== true) return;
+    const pause = source === 'ne' ? await ne.act('pause') : await qqWeb.act('pause');
+    if (!pause || pause.ok !== true) {
+      throw Object.assign(new Error('伴唱没能开启，请重试'), { code: 'restart-failed', expose: true });
+    }
+    await delay(KARAOKE_PAUSE_GAP_MS);
+    const playOnce = () => (source === 'ne'
+      ? ne.act('play')
+      : qqWeb.act('play', { officialPromptClick: true }));
+    let play = await playOnce().catch(() => null);
+    if (!play || play.ok !== true || play.playing === false) {
+      await delay(200);
+      play = await playOnce().catch(() => null);
+    }
+    if (!play || play.ok !== true || play.playing === false) {
+      throw Object.assign(new Error('伴唱没能开启，播放已暂停，请点播放后再试'), {
+        code: 'restart-failed', expose: true, pausedByUs: true
+      });
+    }
+    const after = await readStatus().catch(() => null);
+    if (!after || after.playing !== true) {
+      throw Object.assign(new Error('伴唱没能开启，播放已暂停，请点播放后再试'), {
+        code: 'restart-failed', expose: true, pausedByUs: true
+      });
+    }
+  }
+  async function resumeSourceAfterKaraokeFailure(source) {
+    try {
+      const result = source === 'ne'
+        ? await ne.act('play')
+        : await qqWeb.act('play', { officialPromptClick: true });
+      return Boolean(result && result.ok === true && result.playing !== false);
+    } catch (_) {
+      return false;
+    }
+  }
   const audioDriver = osPlatform === 'win32' ? createWin32({
     root: path.join(__dirname, '..'),
     serial: fn => fn(),
@@ -118,8 +167,11 @@ function createChromeService(options = {}) {
       return { ...jumped, ...meta };
     },
     waitForSourceSilent,
+    karaokeStatus: () => karaoke.status(),
+    karaokeSet: (source, on) => karaoke.set(source, on),
     caps: async () => ({
       os: osPlatform, label: 'Chrome 网页播放器', chrome: true,
+      karaoke: karaoke.supported,
       silenceCheck: osPlatform === 'win32' ? 'system-output-probe' : 'page-state-only',
       ne: {
         webPlayer: true, playlistOpen: true, playlistPlay: true, trackPlay: true,
@@ -161,6 +213,7 @@ function createChromeService(options = {}) {
           return { source, ok: false, code: 'closed', error: '服务正在退出' };
         }
         sessions[source] = session;
+        karaoke.reset(source);
         if (source === 'qq') {
           const started = await adapter.start();
           if (!started || started.ok !== true) {
@@ -175,6 +228,7 @@ function createChromeService(options = {}) {
       } catch (error) {
         if (session && sessions[source] === session) {
           delete sessions[source];
+          karaoke.reset(source);
           try { await session.close(); } catch {}
         }
         return { source, ok: false, code: (error && error.code) || 'reopen-failed', error: (error && error.message) || '专用窗口启动失败' };
@@ -208,6 +262,7 @@ function createChromeService(options = {}) {
     closed = true;
     await Promise.allSettled([...openingSources.values()]);
     await app.close();
+    karaoke.resetAll();
     await Promise.allSettled(Object.values(sessions).map(session => session.close()));
   }
 

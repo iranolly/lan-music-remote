@@ -224,6 +224,8 @@ async function createBrowserSession(options = {}) {
 
   let targetId = '';
   let sessionId = '';
+  let pageEventsSession = '';
+  const pageNavListeners = new Set();
 
   const failPending = (error) => {
     for (const request of pending.values()) {
@@ -283,6 +285,14 @@ async function createBrowserSession(options = {}) {
       if (options.observeAutoplay && (message.method === 'Log.entryAdded' || message.method === 'Runtime.exceptionThrown')) {
         const detail = message.params?.entry?.text || message.params?.exceptionDetails?.exception?.description || '';
         if (/NotAllowedError|user (?:gesture|interaction)|autoplay.*(?:denied|prevented|blocked)/i.test(detail)) autoplayBlocks++;
+      }
+      if (message.method === 'Page.frameNavigated' && message.sessionId === sessionId) {
+        const frame = message.params && message.params.frame;
+        if (frame && !frame.parentId) {
+          for (const listener of [...pageNavListeners]) {
+            try { listener({ url: String(frame.url || '') }); } catch {}
+          }
+        }
       }
       if (message.id === undefined) continue;
       const request = pending.get(message.id);
@@ -551,6 +561,70 @@ async function createBrowserSession(options = {}) {
     return { ok: true, x: px, y: py };
   }
 
+  // ---- 标签页音频采集（伴唱切换）所需的扩展控制 ----
+  // 只用于本项目专用浏览器：由服务端加载本地 unpacked 扩展，并且只在用户请求时触发采集。
+  async function listTargets(filter) {
+    const params = Array.isArray(filter) ? { filter } : {};
+    const listed = await send('Target.getTargets', params, undefined, 5000);
+    return listed && Array.isArray(listed.targetInfos) ? listed.targetInfos : [];
+  }
+
+  async function loadExtension(extensionPath) {
+    const loaded = await send('Extensions.loadUnpacked', { path: extensionPath }, undefined, startupTimeoutMs);
+    if (!loaded || !loaded.id) throw new QQWebError('extension-failed', '伴唱处理扩展未能加载');
+    return String(loaded.id);
+  }
+
+  async function triggerAction(extensionId, tabTargetId) {
+    await send('Extensions.triggerAction', { id: extensionId, targetId: tabTargetId }, undefined, 5000);
+    return { ok: true };
+  }
+
+  async function evaluateInTarget(targetIdValue, expression, evalOptions = {}) {
+    let attached;
+    try {
+      attached = await send('Target.attachToTarget', { targetId: targetIdValue, flatten: true }, undefined, 5000);
+    } catch (error) {
+      throw mapCdpError(error);
+    }
+    const sid = attached && attached.sessionId;
+    if (!sid) throw new QQWebError('target-unavailable', '伴唱处理扩展未就绪');
+    try {
+      const result = await send('Runtime.evaluate', {
+        expression,
+        returnByValue: true,
+        awaitPromise: Boolean(evalOptions.awaitPromise),
+        userGesture: false
+      }, sid, evalOptions.timeout || evaluateTimeoutMs);
+      if (!result || result.exceptionDetails) {
+        const detail = result && result.exceptionDetails && result.exceptionDetails.exception
+          ? result.exceptionDetails.exception.description : '';
+        throw new QQWebError('evaluation-failed', '伴唱处理扩展未响应', { detail: String(detail || '').slice(0, 300) });
+      }
+      return result.result ? result.result.value : undefined;
+    } catch (error) {
+      if (error instanceof QQWebError) throw error;
+      throw mapCdpError(error);
+    } finally {
+      try { await send('Target.detachFromTarget', { sessionId: sid }, undefined, 1500); } catch {}
+    }
+  }
+
+  function onPageNavigation(listener) {
+    if (typeof listener !== 'function') return () => {};
+    pageNavListeners.add(listener);
+    return () => { pageNavListeners.delete(listener); };
+  }
+
+  // 只有伴唱功能需要页面导航事件（用于重载后自动重新采集），按需开启，不影响普通播控会话。
+  async function enablePageEvents() {
+    if (!sessionId) await recoverPage();
+    if (pageEventsSession === sessionId) return true;
+    await send('Page.enable', {}, sessionId, 5000);
+    pageEventsSession = sessionId;
+    return true;
+  }
+
   function info() {
     return {
       pid: child && child.pid,
@@ -571,6 +645,12 @@ async function createBrowserSession(options = {}) {
     evaluate,
     activateOfficialPrompt,
     clickAt,
+    listTargets,
+    loadExtension,
+    triggerAction,
+    evaluateInTarget,
+    onPageNavigation,
+    enablePageEvents,
     holdStartupMedia,
     releaseStartupMedia,
     recoverPage,

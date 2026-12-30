@@ -1,6 +1,6 @@
 # 设计说明（Windows / macOS 双 Chrome 版）
 
-> 更新：2026-12-24，当前源码版本 `1.4.4`。Windows 与 macOS 共用同一套 Node.js 服务、手机网页和 Windows/macOS 平台差异层。
+> 更新：2026-12-31，当前源码版本 `1.4.4`。Windows 与 macOS 共用同一套 Node.js 服务、手机网页和 Windows/macOS 平台差异层。
 > 早期“原生音乐客户端 + SMTC/URL Scheme”方案已退役，本文件只描述当前双 Chrome 设计；历史证据保留在 `docs/SUPPLEMENT-2026-12-13.md`、`docs/NETEASE-FOREGROUND-2026-12-13.md`、`docs/PUBLIC-PLAYLISTS-2026-12-14.md` 与 `docs/TESTLOG.md`。
 
 ## 1. 目标与硬约束
@@ -19,7 +19,7 @@
         ▼
 server/index.js ── 配对/令牌、静态页、搜索/歌单/分享链接、状态缓存、
         │           /api/play、/api/queue、/api/act、/api/seek、/api/volume、
-        │           /api/lyrics、/api/reopen、/api/update、/api/health
+        │           /api/lyrics、/api/karaoke、/api/reopen、/api/update、/api/health
         │
         ├─ server/chrome-service.js ── createChromeService：
         │      · 管理两个专用 Chrome 会话与重开
@@ -29,6 +29,7 @@ server/index.js ── 配对/令牌、静态页、搜索/歌单/分享链接、
         │
         ├─ server/chrome-players.js ── 专用 Chrome 启动、配置校验、
         │      holdQQStartupAudio（启动时压住官网自动续播）
+        ├─ server/karaoke.js + extension/ktv/ ── 伴唱切换：专用 Chrome 扩展采集标签页声音，offscreen Web Audio 实时合成伴唱
         ├─ server/platform/qq-web-cdp.js ── CDP 传输层、页面内受控点击门控
         ├─ server/platform/qq-web-visible.js ── 可选的旧版可见窗口宿主包装
         ├─ server/playlist.js / short-link.js / sanitize.js ── 公开歌单、完整曲目校验与短链解析
@@ -38,7 +39,7 @@ server/index.js ── 配对/令牌、静态页、搜索/歌单/分享链接、
 
 - **入口**：Windows `start.cmd` / macOS `start.sh` / `start.command` 运行 `server/chrome-service.js`；`start-chrome-login.cmd` / `start-chrome-login.command` 运行 `server/chrome-login.js`，以同一专用配置打开普通可见窗口完成首次或重新登录。`public/` 为两站共用的手机页面；安卓 App 只是加载电脑端网页的 WebView 原生壳。
 - **Chrome 启动与配置**：`openChromePlayer(source, options)` 只启动本项目专用配置的 Chrome，校验配置目录未被指向其他位置；首次启动/重新登录使用普通可见窗口，已有专用配置的正常启动和“重开窗口”使用后台打开路径（macOS 实测该路径仍可能切换前台并发生遮挡，详见 `docs/MACOS.md`）。打开 QQ 专用窗口时会短暂观察并压住官网因站点交互记忆自动续播的旧曲，避免手机点播前出声。
-- **文件与打包**：`packaging/windows-files.json` 是 Windows 包清单（不含本次开发文档、测试、安卓工程或运行产物）；发版规则见 `docs/RELEASE.md`。
+- **文件与打包**：`packaging/windows-files.json` 是 Windows 包清单（不含本次开发文档、测试、安卓工程或运行产物），包含 `server/karaoke.js` 与 `extension/ktv/` 扩展文件；发版规则见 `docs/RELEASE.md`。
 
 ## 3. 状态读取与网页播控
 
@@ -54,6 +55,7 @@ server/index.js ── 配对/令牌、静态页、搜索/歌单/分享链接、
   - 添加下一首会按当前账号权限刷新队列字段，对已在队列中的歌曲去重并移动到当前曲之后；调序只更新队列顺序与必要的当前索引，不切换正在播放的曲目。
   - 音量通过官网页面自身的音量控件/事件调整并读回实际值；收音/播放被隐藏页面拦截不会让调节过程意外起播。
 - **歌词**：`GET /api/lyrics?platform=...&id=...` 只对当前曲目请求两站公开歌词接口；支持时间标记歌词滚动与点词跳转，试听片段只读；请求结果前再次检查当前曲目未变化。
+- **原唱/伴唱切换**：`POST /api/karaoke`（`{ platform, on }`）按来源保存开关状态；`/api/state.karaoke` 返回 `{ supported, ne:{ on, error }, qq:{ on, error } }`，`/api/caps.karaoke` 声明可用。实现只在两个专用 Chrome 会话中经 CDP `Extensions.loadUnpacked` 加载随包扩展 `extension/ktv/`，由服务端 `Extensions.triggerAction` 授予当前标签页权限，扩展 service worker 调 `tabCapture.getMediaStreamId`，offscreen 页面采集标签页声音并用 Web Audio 按 a2 参数合成伴唱：`HP(L-R, 80Hz) + 1.0×LP((L+R)/2, 80Hz)`，Biquad 滤波器 Q=0.7071，补偿增益 1.203，双声道输出同一单声道信号。开启采集后若对应音源正在播放，平台层通过官网暂停/续播控件短暂重启当前声音，使 Chrome 把已有播放送入采集流（否则 Chrome 在已出声时新开 tabCapture 会得到静音流）；页面重载由 CDP `Page.frameNavigated` 触发自动重新释放旧流并取新流，随后按需重启声音。失败会撤掉采集、恢复官网原声并返回真实原因，不假成功；窗口关闭/重开时状态归零。伴唱功能不向播放页注入脚本、不读取账号或页面信息、不替换音源；`/api/karaoke` 只操作专用 Chrome，普通浏览器/其他平台返回 501。
 
 ## 4. 首次播放受控激活（两站统一契约）
 

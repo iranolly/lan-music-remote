@@ -53,6 +53,13 @@
     <div class="dock-main">
       <div class="dock-info">
         <div class="song" id="song">正在读取播放状态…</div>
+        <button class="karaoke-toggle" id="karaokeToggle" type="button" role="switch" aria-checked="false" aria-label="伴唱模式" title="切换到伴唱" tabindex="-1" aria-hidden="true" hidden>
+          <span class="karaoke-track" aria-hidden="true">
+            <span class="karaoke-thumb"></span>
+            <span class="karaoke-option karaoke-option-original">原唱</span>
+            <span class="karaoke-option karaoke-option-accompaniment">伴唱</span>
+          </span>
+        </button>
         <div class="dock-sub">
           <div class="sound-source" id="soundSource" data-source="none" role="status" aria-live="polite" aria-label="正在读取电脑状态…">
             <svg class="brand brand-ne" viewBox="0 0 48 48" aria-hidden="true"><use href="#brand-ne"/></svg>

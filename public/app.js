@@ -83,6 +83,10 @@ let playerReopenMessage = '';
 let playerReopenSignature = '';
 let playTarget = store.playSource || null;
 let dualActive = false;
+let karaokePending = null;
+let karaokeVisible = false;
+let karaokeSource = null;
+const karaokeErrorSeen = { ne: '', qq: '' };
 let searchSeq = 0;
 let searchAbort = null;
 let searchMoreState = null;
@@ -1041,6 +1045,73 @@ async function loadLyrics() {
   }
 }
 
+function karaokeInfo(source) {
+  const k = lastState && lastState.karaoke;
+  if (!k || k.supported === false) return null;
+  const info = k[source];
+  return info && typeof info === 'object' ? info : null;
+}
+
+function renderKaraoke(source, open) {
+  const btn = $('karaokeToggle');
+  if (!btn) return;
+  const supported = Boolean(caps && caps.karaoke);
+  if (btn.hidden !== !supported) btn.hidden = !supported;
+  const srcOk = source === 'ne' || source === 'qq';
+  const info = supported && srcOk ? karaokeInfo(source) : null;
+  const visible = Boolean(open && supported && srcOk);
+  karaokeVisible = visible;
+  karaokeSource = visible ? source : null;
+  const hiddenAttr = String(!visible);
+  if (btn.getAttribute('aria-hidden') !== hiddenAttr) btn.setAttribute('aria-hidden', hiddenAttr);
+  const tabIndex = visible ? 0 : -1;
+  if (btn.tabIndex !== tabIndex) btn.tabIndex = tabIndex;
+  const pending = visible && karaokePending && karaokePending.source === source ? karaokePending : null;
+  const on = pending ? pending.target : Boolean(info && info.on);
+  const checked = String(on);
+  if (btn.getAttribute('aria-checked') !== checked) btn.setAttribute('aria-checked', checked);
+  const disabled = visible && (!info || Boolean(pending));
+  if (btn.disabled !== disabled) btn.disabled = disabled;
+  btn.classList.toggle('is-busy', Boolean(pending));
+  const title = on ? '切换到原唱' : '切换到伴唱';
+  if (btn.title !== title) btn.title = title;
+  if (srcOk) {
+    const error = info && info.error ? String(info.error) : '';
+    if (error !== karaokeErrorSeen[source]) {
+      karaokeErrorSeen[source] = error;
+      if (error) toast(error);
+    }
+  }
+}
+
+async function toggleKaraoke() {
+  const source = karaokeSource;
+  if (!source || karaokePending) return;
+  const info = karaokeInfo(source);
+  if (!caps || !caps.karaoke || !info) return;
+  const target = !(info.on === true);
+  karaokePending = { source, target };
+  renderKaraoke(source, karaokeVisible);
+  let snapshot = null;
+  let errorText = '';
+  try {
+    const r = await api('/api/karaoke', { method: 'POST', body: JSON.stringify({ platform: source, on: target }) });
+    if (r && r.ok === true) snapshot = r.karaoke || null;
+    else {
+      snapshot = (r && r.karaoke) || null;
+      errorText = (r && r.error) || '伴唱切换失败，请重试';
+    }
+  } catch (_) {
+    errorText = '伴唱切换失败，请检查连接';
+  }
+  if (snapshot && lastState) lastState.karaoke = snapshot;
+  karaokePending = null;
+  renderKaraoke(karaokeSource, karaokeVisible);
+  const snapshotError = snapshot && snapshot[source] && snapshot[source].error;
+  if (errorText && !snapshotError) toast(errorText);
+  void tick(true);
+}
+
 function renderLyrics(source, state, canSeek) {
   const id = source === 'qq' ? state?.mid : state?.id;
   const available = Boolean(caps?.chrome && id && state?.ok && state.known !== false && !state.loginRequired &&
@@ -1063,6 +1134,7 @@ function renderLyrics(source, state, canSeek) {
     const dragLabel = open ? '向下拖动收起歌词' : '向上拖动展开歌词';
     if (handle.getAttribute('aria-label') !== dragLabel) handle.setAttribute('aria-label', dragLabel);
   }
+  renderKaraoke(source, open);
   const forceBackward = lyricClockResync;
   lyricClockResync = false;
   if (!open) {
@@ -1430,6 +1502,7 @@ function setLyricsOpen(open) {
 $('lyricsRetry').onclick = () => {
   if (lyricTrack) void loadLyrics();
 };
+$('karaokeToggle').addEventListener('click', () => { void toggleKaraoke(); });
 if (typeof ResizeObserver !== 'undefined') {
   const lyricViewObserver = new ResizeObserver(() => {
     const before = lyricScroll.style.getPropertyValue('--lyrics-scroll-h');

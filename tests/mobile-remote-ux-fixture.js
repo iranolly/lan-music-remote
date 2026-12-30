@@ -84,7 +84,8 @@ function createModel() {
       qq: { id: 'pl-qq-1', name: 'QQ 虚构歌单（模拟）', creator: '虚构创建者', songs: qqPlaylistSongs }
     },
     queues: { ne: neQueue, qq: qqQueue },
-    catalog: { ne: neCatalog, qq: qqCatalog }
+    catalog: { ne: neCatalog, qq: qqCatalog },
+    karaoke: { supported: true, ne: { on: false, error: null }, qq: { on: false, error: null } }
   };
 }
 
@@ -101,6 +102,7 @@ function defaultCaps() {
       mode: true, trackPlay: true, playlistPlay: true, playlistOpen: true, accountPlaylists: true,
       volume: true, favorite: true, loggedIn: null
     },
+    karaoke: false,
     reopen: { supported: false, sources: [] }
   };
 }
@@ -114,6 +116,7 @@ function createFixture() {
   let actHandler = null;
   let volumeHandler = null;
   let capsOverride = null;
+  let karaokeHandler = null;
   let updateHandler = null;
   let mineHandler = null;
   let healthVersion = '1.3.1';
@@ -269,7 +272,7 @@ function createFixture() {
           req.socket.destroy();
           return;
         }
-        const snap = clone({ ne: model.ne, qq: model.qq, at: Date.now() });
+        const snap = clone({ ne: model.ne, qq: model.qq, at: Date.now(), karaoke: model.karaoke });
         const call = calls[calls.length - 1];
         if (state.handler) await state.handler(snap, call);
         if (state.delayMs) await sleep(state.delayMs);
@@ -409,6 +412,21 @@ function createFixture() {
         const pl = model.playlists[platform];
         return json(res, { ok: true, created: [{ id: pl.id, name: pl.name, count: pl.songs.length, creator: pl.creator }], subscribed: [], likedPlaylistId: '' });
       }
+      if (p === '/api/karaoke' && req.method === 'POST') {
+        const source = body.platform === 'qq' ? 'qq' : body.platform === 'ne' ? 'ne' : '';
+        if (!source) return json(res, { ok: false, code: 'invalid-source', error: '只支持网易云或 QQ 音乐的伴唱切换' }, 400);
+        const on = body.on === true;
+        const mode = karaokeHandler ? await karaokeHandler({ ...body, platform: source, on }, source) : {};
+        if (mode && mode.delayMs) await sleep(mode.delayMs);
+        if (mode && mode.fail) {
+          return json(res, {
+            ok: false, platform: source, on: model.karaoke[source].on, code: mode.code || 'karaoke-failed',
+            error: mode.message || '伴唱切换失败，请重试', karaoke: clone(model.karaoke)
+          }, mode.status || 409);
+        }
+        model.karaoke[source] = { on, error: null };
+        return json(res, { ok: true, platform: source, on, karaoke: clone(model.karaoke) });
+      }
       if (p === '/api/act' && req.method === 'POST') {
         const source = body.platform === 'qq' ? 'qq' : 'ne';
         const action = String(body.action || '');
@@ -482,6 +500,7 @@ function createFixture() {
     calls,
     state,
     setCaps(fn) { capsOverride = fn; },
+    setKaraokeHandler(fn) { karaokeHandler = fn; },
     setUpdateHandler(fn) { updateHandler = fn; },
     setMineHandler(fn) { mineHandler = fn; },
     setVersion(v) { healthVersion = String(v); },
@@ -501,6 +520,7 @@ function createFixture() {
       model.playlists = fresh.playlists;
       model.queues = fresh.queues;
       model.catalog = fresh.catalog;
+      model.karaoke = fresh.karaoke;
     },
     applyTrack,
     token: TOKEN,

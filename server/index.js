@@ -722,10 +722,20 @@ function createServer(options = {}) {
     }
   }
 
+  function karaokeSnapshot() {
+    if (!PLATFORM || typeof PLATFORM.karaokeStatus !== 'function') return null;
+    return PLATFORM.karaokeStatus();
+  }
+
+  function withKaraoke(data) {
+    const karaoke = karaokeSnapshot();
+    return karaoke ? { ...data, karaoke } : data;
+  }
+
   async function fullState(force) {
     const ttl = currentStateTtlMs();
     if (!force && stateCache.data && Date.now() - stateCache.t < ttl) {
-      return stateCache.data;
+      return withKaraoke(stateCache.data);
     }
     if (statePending) return statePending;
     statePending = (async () => {
@@ -741,7 +751,7 @@ function createServer(options = {}) {
           qq: Boolean(data.qq && data.qq.playing === true),
           ne: Boolean(data.ne && data.ne.playing === true)
         };
-        return data;
+        return withKaraoke(data);
       } finally {
         statePending = null;
       }
@@ -904,7 +914,9 @@ function createServer(options = {}) {
         const base = await PLATFORM.caps();
         const reopenSupported = Boolean(PLATFORM && PLATFORM.chrome === true && typeof PLATFORM.reopenPlayer === 'function');
         const reopen = { supported: reopenSupported, sources: reopenSupported ? ['netease', 'qq'] : [] };
-        if (!qqWeb) return json(res, { ok: true, ...base, reopen });
+        const karaoke = Boolean(PLATFORM && PLATFORM.chrome === true &&
+          typeof PLATFORM.karaokeSet === 'function' && typeof PLATFORM.karaokeStatus === 'function');
+        if (!qqWeb) return json(res, { ok: true, ...base, karaoke, reopen });
         const web = await qqWeb.caps();
         const ready = Boolean(web && web.ready && web.capabilities);
         const visible = Boolean(web && web.playerMode === 'visible');
@@ -936,7 +948,40 @@ function createServer(options = {}) {
               ? 'QQ 音乐官网控制已开启，但电脑上的专用有界面播放器尚未运行：请重开 QQ 音乐专用 Chrome 窗口。'
               : 'QQ 音乐官网后台控制已开启但配置未就绪：请检查 Google Chrome 安装并重开专用窗口。')
         };
-        return json(res, { ok: true, ...base, qq, qqWeb: web, notes, reopen });
+        return json(res, { ok: true, ...base, karaoke, qq, qqWeb: web, notes, reopen });
+      }
+
+      if (p === '/api/karaoke' && req.method === 'POST') {
+        if (!(PLATFORM && PLATFORM.chrome === true && typeof PLATFORM.karaokeSet === 'function')) {
+          return json(res, { ok: false, code: 'unsupported', error: '当前播放器不支持伴唱切换' }, 501);
+        }
+        const b = await readBody(req);
+        const source = b && (b.platform === 'qq' ? 'qq' : b.platform === 'ne' ? 'ne' : '');
+        if (!source) return json(res, { ok: false, code: 'invalid-source', error: '只支持网易云或 QQ 音乐的伴唱切换' }, 400);
+        const on = b.on === true;
+        let result;
+        try {
+          result = await runMediaOp(() => PLATFORM.karaokeSet(source, on));
+        } catch (error) {
+          result = {
+            ok: false, platform: source, on,
+            code: (error && error.code) || 'karaoke-failed',
+            error: (error && error.message) || '伴唱切换失败，请稍后重试'
+          };
+        }
+        stateCache.t = 0;
+        if (!result || result.ok !== true) {
+          const code = (result && result.code) || 'karaoke-failed';
+          return json(res, {
+            ok: false,
+            platform: source,
+            on: Boolean(result && result.on),
+            code,
+            error: (result && result.error) || '伴唱切换失败，请稍后重试',
+            karaoke: karaokeSnapshot()
+          }, 409);
+        }
+        return json(res, { ...result, karaoke: karaokeSnapshot() });
       }
 
       if (p === '/api/act' && req.method === 'POST') {

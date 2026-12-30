@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "Lan Music Remote Karaoke",
+  "version": "1.0.0",
+  "description": "本地伴唱音频处理：只采集本项目专用 Chrome 窗口的标签页声音。",
+  "permissions": ["tabCapture", "offscreen", "tabs"],
+  "background": { "service_worker": "sw.js" },
+  "action": { "default_title": "Lan Music Remote Karaoke" }
+}
