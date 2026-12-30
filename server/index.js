@@ -124,7 +124,7 @@ function createServer(options = {}) {
   const configFile = path.join(root, 'server-config.json');
   const bindHost = options.host || process.env.BIND_HOST || lanIPv4(configFile);
   const webStateTtlMs = Number(options.webStateTtlMs ?? 800);
-  const defaultStateTtlMs = Number(options.defaultStateTtlMs ?? 3000);
+  const defaultStateTtlMs = Number(options.defaultStateTtlMs ?? 800);
   const fetchJson = options.fetchJson || defaultFetchJson;
   const fetchFn = options.fetch || fetch;
   const playbackLogOff = options.playbackLog === false ||
@@ -1570,7 +1570,7 @@ function createServer(options = {}) {
     if (!(qqWeb.mode === 'visible' || options.sourceWatch === true)) return;
     const intervalMs = Number.isFinite(Number(options.sourceWatchIntervalMs))
       ? Math.max(250, Number(options.sourceWatchIntervalMs))
-      : 1000;
+      : 800;
     sourceWatchTimer = setInterval(async () => {
       if (sourceWatchBusy || sourceWatchClosed) return;
       sourceWatchBusy = true;

@@ -26,8 +26,9 @@ const store = {
   }
 };
 
-const WEB_POLL_MS = 1200;
-const FALLBACK_POLL_MS = 4000;
+// 局域网多设备遥控：缩短轮询间隔，让另一台设备切歌/暂停后尽快同步到当前页面。
+const WEB_POLL_MS = 500;
+const FALLBACK_POLL_MS = 800;
 
 const PLAY_MODES = {
   0: {
@@ -90,6 +91,12 @@ let queueLoadSeq = 0;
 let queueReorder = null;
 let queueDragRaf = null;
 let queueMoveBusy = false;
+let queueFollowTimer = null;
+let queueFollowGuard = null;
+let localQueueActionAt = 0;
+// 其他端切歌后给页面一点反应时间，再在不打扰用户操作的前提下跟随到新的当前歌曲。
+const QUEUE_FOLLOW_DELAY_MS = 400;
+const QUEUE_LOCAL_ACTION_MS = 2500;
 // 各平台最近一次已知的播放列表歌曲标识；null 表示尚未读取成功。
 let queueKeys = { ne: null, qq: null };
 let queueKeySeq = { ne: 0, qq: 0 };
@@ -143,6 +150,7 @@ function hidePair() { $('pair').hidden = true; }
 
 
 function setToolbarActive(view) {
+  if (view !== 'queue') cancelQueueFollow();
   if (view !== 'mine' && mineRequest) {
     try { mineRequest.abort(); } catch (_) {}
     mineRequest = null;
@@ -877,6 +885,17 @@ const playerDock = $('playerDock');
 new ResizeObserver(() => {
   document.documentElement.style.setProperty('--dock-measured-h', `${playerDock.offsetHeight}px`);
 }).observe(playerDock);
+// 顶栏高度随安全区/宽窄布局变化，测出来给吸顶搜索框对齐用。
+const topBarEl = document.querySelector('.top');
+if (topBarEl) {
+  const syncTopBarHeight = () => {
+    const h = topBarEl.getBoundingClientRect().height;
+    if (h > 0) document.documentElement.style.setProperty('--topbar-h', `${h}px`);
+  };
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(syncTopBarHeight).observe(topBarEl);
+  syncTopBarHeight();
+  window.addEventListener('resize', syncTopBarHeight);
+}
 let lyricTrack = null;
 let lyricRequest = null;
 let lyricLines = [];
@@ -1036,6 +1055,7 @@ function renderLyrics(source, state, canSeek) {
   const open = available && Boolean(handle && handle.getAttribute('aria-expanded') === 'true');
   $('lyricsPanel').hidden = !open;
   playerDock.classList.toggle('lyrics-open', open);
+  if (document.body) document.body.classList.toggle('lyrics-open', open);
   if (handle) {
     if (handle.hidden === available) handle.hidden = !available;
     const expanded = String(open);
@@ -1808,6 +1828,7 @@ async function tick(force) {
 
 async function actForSource(source, action) {
   if (!stateLoaded || !source || busy) return;
+  localQueueActionAt = Date.now();
   busy = true;
   stateEpoch += 1;
   try {
@@ -2012,9 +2033,10 @@ function revealLatestSearch(seq, source, query, guard) {
   const dockTop = window.matchMedia && window.matchMedia('(min-width: 900px)').matches
     ? window.innerHeight
     : $('playerDock').getBoundingClientRect().top;
+  const headerBottom = stickyHeaderBottom();
   const visibleBottom = Math.min(window.innerHeight, dockTop) - 12;
-  if (r.top < 0 || r.top > Math.max(80, visibleBottom - 90)) {
-    const targetTop = 72;
+  if (r.top < headerBottom || r.top > Math.max(headerBottom + 80, visibleBottom - 90)) {
+    const targetTop = Math.max(72, headerBottom + 8);
     const delta = r.top - targetTop;
     if (Math.abs(delta) > 2) window.scrollBy(0, delta);
   }
@@ -2028,6 +2050,7 @@ function autoScrollSuppressed() {
 
 async function playSearchTrack(button, source) {
   if (!button || playRequestBusy) return;
+  localQueueActionAt = Date.now();
   const row = button.closest('.queue-item');
   const line = button.querySelector('.q-art');
   playRequestBusy = true;
@@ -2550,9 +2573,10 @@ function queueCurrentIndexForState(s, data) {
 }
 
 function updateQueueHighlightFromState(s) {
-  if (!queueData || activeView !== 'queue') return;
+  if (!queueData || activeView !== 'queue') { cancelQueueFollow(); return; }
   const items = [...$('results').querySelectorAll('.queue-item')];
   if (!items.length) return;
+  const prevIdx = queueData.currentIndex;
   const rawIdx = queueCurrentIndexForState(s || lastState, queueData);
   const idx = rawIdx >= 0 && rawIdx < items.length ? rawIdx : -1;
   queueData.currentIndex = idx;
@@ -2568,9 +2592,22 @@ function updateQueueHighlightFromState(s) {
       if (idxEl.textContent !== want) idxEl.textContent = want;
     }
   }
+  if (idx !== prevIdx && idx >= 0 && queueData.platform === playTarget) {
+    // 本页自己点播切歌不抢滚动位置；其他端切歌且用户没有操作时才跟随。
+    const localAction = localQueueActionAt && Date.now() - localQueueActionAt < QUEUE_LOCAL_ACTION_MS;
+    if (localAction) {
+      localQueueActionAt = 0;
+      cancelQueueFollow();
+    } else {
+      scheduleQueueFollow();
+    }
+  } else if (idx < 0 || queueData.platform !== playTarget) {
+    cancelQueueFollow();
+  }
 }
 
 async function loadQueue() {
+  cancelQueueFollow();
   const loadSeq = ++queueLoadSeq;
   const requestPlatform = platform;
   const isQQ = requestPlatform === 'qq';
@@ -2635,12 +2672,79 @@ async function loadQueue() {
       </ul>`;
 
     bindQueueInteractions();
+    revealCurrentQueueRow();
   } catch (e) {
     if (loadSeq === queueLoadSeq && platform === requestPlatform && searchSeq === viewSeq && activeView === 'queue') {
       setToolbarActive(previousView);
       if (e && e.message !== '需要配对') toast('播放队列不可用');
     }
   }
+}
+
+function cancelQueueFollow() {
+  if (queueFollowTimer) {
+    clearTimeout(queueFollowTimer);
+    queueFollowTimer = null;
+  }
+  queueFollowGuard = null;
+}
+
+function queueAutoFollowBlocked() {
+  return autoScrollSuppressed() || Boolean(queueReorder) || queueMoveBusy;
+}
+
+function scheduleQueueFollow() {
+  cancelQueueFollow();
+  if (activeView !== 'queue' || !queueData) return;
+  if (queueData.platform !== playTarget) return;
+  if (queueAutoFollowBlocked()) return;
+  const data = queueData;
+  const guard = { epoch: userScrollEpoch, platform: queueData.platform };
+  queueFollowGuard = guard;
+  queueFollowTimer = setTimeout(() => {
+    queueFollowTimer = null;
+    if (queueFollowGuard !== guard) return;
+    queueFollowGuard = null;
+    if (activeView !== 'queue' || queueData !== data) return;
+    if (platform !== data.platform || playTarget !== data.platform) return;
+    if (guard.epoch !== userScrollEpoch) return;
+    if (queueAutoFollowBlocked()) return;
+    revealCurrentQueueRow();
+  }, QUEUE_FOLLOW_DELAY_MS);
+}
+
+function stickyHeaderBottom() {
+  let bottom = 0;
+  for (const sel of ['.top', '.searchbox']) {
+    const el = document.querySelector(sel);
+    if (!el) continue;
+    const pos = getComputedStyle(el).position;
+    if (pos !== 'sticky') continue;
+    const r = el.getBoundingClientRect();
+    if (r.height > 0 && r.bottom > 0) bottom = Math.max(bottom, Math.min(window.innerHeight, r.bottom));
+  }
+  return bottom;
+}
+
+// 切入播放列表时把当前播放歌曲滚到可见区域中间（避开冻结的顶栏、搜索框和底部固定播放坞），
+// 队列很长时不用手动翻找；已在可见范围内则保持原滚动位置。
+function revealCurrentQueueRow() {
+  if (activeView !== 'queue') return;
+  const row = $('results').querySelector('.queue-item.current');
+  if (!row) return;
+  const rect = row.getBoundingClientRect();
+  const topBound = stickyHeaderBottom();
+  const dockEl = $('playerDock');
+  const dockRect = dockEl ? dockEl.getBoundingClientRect() : null;
+  const dockFixed = Boolean(dockEl && dockRect && getComputedStyle(dockEl).position === 'fixed');
+  const bottomBound = dockFixed
+    ? Math.max(topBound, Math.min(window.innerHeight, dockRect.top - 8))
+    : window.innerHeight;
+  const margin = 6;
+  if (rect.top >= topBound + margin && rect.bottom <= bottomBound - margin) return;
+  const targetCenter = topBound + (bottomBound - topBound) / 2;
+  const rowCenter = rect.top + rect.height / 2;
+  window.scrollTo(0, Math.max(0, window.scrollY + rowCenter - targetCenter));
 }
 
 function setQueueIndices() {
@@ -2750,8 +2854,7 @@ function startQueueDrag(e, handle) {
   if (list) list.classList.add('is-sorting');
   document.body.classList.add('is-reordering');
   // 只把屏幕底部的固定播放坞当作下边界；PC 两栏布局里播放坞在左上角粘性定位，不能算底部遮挡。
-  const topBar = document.querySelector('.top');
-  const topEdge = (topBar ? topBar.getBoundingClientRect().bottom : 0) + 36;
+  const topEdge = stickyHeaderBottom() + 36;
   const dock = $('playerDock');
   const dockRect = dock ? dock.getBoundingClientRect() : null;
   let dockIsBottomFixed = false;
@@ -2848,6 +2951,7 @@ async function moveQueueRow(from, to, options = {}) {
 }
 
 async function queuePlay(index) {
+  localQueueActionAt = Date.now();
   const requestPlatform = platform;
   const isQQ = requestPlatform === 'qq';
   if (playRequestBusy) return;
@@ -2884,6 +2988,7 @@ async function queuePlay(index) {
 }
 
 async function playAll(id, index, button) {
+  localQueueActionAt = Date.now();
   const source = platform;
   const statusEl = $('playStatus');
   const qqStatus = source === 'qq' ? statusEl : null;
@@ -3348,6 +3453,12 @@ document.addEventListener('keydown', (e) => {
   if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key)) userScrollEpoch += 1;
 });
 
+window.addEventListener('focus', () => {
+  if (document.hidden || !store.token) return;
+  clearTimeout(timer);
+  timer = null;
+  tick(true).finally(() => schedulePoll());
+});
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     clearTimeout(timer);

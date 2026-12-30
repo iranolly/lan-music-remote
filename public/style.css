@@ -61,11 +61,26 @@ button:active:not(:disabled):not(.lyrics-jump):not(.dock-handle):not(.mode-btn):
     position: sticky; top: env(safe-area-inset-top, 0px); z-index: 30;
     margin: 0 -16px; padding: 12px 16px 4px; background: var(--bg);
   }
-  .searchbox { margin-top: 6px; }
+  /* 搜索框紧贴来源切换栏一起冻结；背景用伪元素铺满左右留白，不改变搜索框自身对齐宽度。 */
+  .searchbox {
+    position: sticky; top: calc(env(safe-area-inset-top, 0px) + var(--topbar-h, 70px)); z-index: 29;
+    margin: 0; padding: 6px 0 8px;
+  }
+  .searchbox::before {
+    content: ""; position: absolute; top: 0; bottom: 0; left: -16px; right: -16px;
+    background: var(--bg); z-index: -1; pointer-events: none;
+  }
+}
+/* 矮屏展开歌词后可视内容很少，搜索框改为随页面滚走，把空间留给歌曲列表。 */
+@media (max-width: 899px) and (max-height: 650px) {
+  body.lyrics-open .searchbox { position: static; margin: 6px 0 8px; padding: 0; }
+  body.lyrics-open .searchbox::before { display: none; }
 }
 /* 横屏矮窗（如 568×320）展开歌词后，吸顶首行会把可视区域占满并盖住末行，此时随页面滚走。 */
 @media (max-width: 899px) and (max-height: 480px) {
   .top { position: static; }
+  .searchbox { position: static; margin: 6px 0 8px; padding: 0; background: transparent; }
+  .searchbox::before { display: none; }
 }
 .tabs {
   display: grid; grid-template-columns: 1fr 1fr; gap: 4px; flex: 1; min-width: 0;
@@ -727,7 +742,15 @@ body.is-reordering { user-select: none; -webkit-user-select: none; }
     gap: 24px; align-items: start;
   }
   .browse { grid-area: browse; padding-bottom: 24px; min-width: 0; }
-  .top { gap: 10px; margin-bottom: 14px; }
+  /* 网页宽屏同样冻结来源切换栏和搜索框：上方 24px 用内边距补回，初始位置与滚动后都贴住页面顶端。 */
+  .top {
+    position: sticky; top: 0; z-index: 30;
+    margin: -24px 0 0; padding-top: 24px; gap: 10px; background: var(--bg);
+  }
+  .searchbox {
+    position: sticky; top: var(--topbar-h, 78px); z-index: 29;
+    margin: 0; padding: 14px 0 8px; background: var(--bg);
+  }
   .guide-bar { height: 56px; }
   .dock {
     grid-area: dock; position: sticky; top: 24px; left: auto; right: auto; bottom: auto; z-index: 1;
