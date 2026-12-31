@@ -183,6 +183,8 @@ function pageSnapshot(waitForAccountHydration) {
   try { singleTrackMode = new URL(location.href).searchParams.has('mid'); } catch {}
   let pendingPlaylistId = '';
   try { pendingPlaylistId = String(sessionStorage.getItem('__lmrQQPendingPlaylist') || ''); } catch {}
+  let recentPlaylistId = '';
+  try { recentPlaylistId = String(localStorage.getItem('__lmrQQRecentPlaylist') || ''); } catch {}
   return {
     pageReady: document.readyState === 'complete',
     wrongPage: false,
@@ -191,6 +193,7 @@ function pageSnapshot(waitForAccountHydration) {
     documentId,
     singleTrackMode,
     pendingPlaylistId,
+    recentPlaylistId,
     mid,
     title,
     artist: field('.song_info__singer', '歌手：'),
@@ -314,7 +317,7 @@ function pagePrev() {
   return { ok: true, method: 'control' };
 }
 
-function pageSelectQueue(queue, targetMid) {
+function pageSelectQueue(queue, targetMid, playlistId) {
   // 使用官网播放器自身的同源队列存储同步（跨窗口 storage 事件）切换曲目，
   // 不刷新文档、不调用任何私有接口；受限/登录/自动播放仍由官网页面和浏览器决定。
   if (!Array.isArray(queue) || !queue.length) return { ok: false, code: 'queue-empty' };
@@ -351,6 +354,9 @@ function pageSelectQueue(queue, targetMid) {
   };
   try {
     storage.setItem('playSongData', JSON.stringify({ value: payload, expire: 0 }));
+    if (/^[1-9]\d{0,15}$/.test(String(playlistId || ''))) {
+      storage.setItem('__lmrQQRecentPlaylist', String(playlistId));
+    }
     sessionStorage.removeItem('__lmrQQPendingPlaylist');
   } catch {
     return { ok: false, code: 'storage-write-failed' };
@@ -360,7 +366,7 @@ function pageSelectQueue(queue, targetMid) {
 
 // 在 QQ 官网歌单页点击“播放全部”时，官网有时只把自己已懒加载的当前一页（10/100 首）
 // 写进播放队列。这里在保留当前播放曲目的前提下把整张歌单补回原队列位置，不重复触发播放。
-function pageExpandStoredQueue(queue, targetMid) {
+function pageExpandStoredQueue(queue, targetMid, playlistId) {
   if (!Array.isArray(queue) || !queue.length) return { ok: false, code: 'queue-empty' };
   const index = queue.findIndex((song) => song && song.mid === targetMid);
   if (index < 0) return { ok: false, code: 'song-not-in-queue' };
@@ -398,6 +404,9 @@ function pageExpandStoredQueue(queue, targetMid) {
   };
   try {
     storage.setItem('playSongData', JSON.stringify({ value: payload, expire: 0 }));
+    if (/^[1-9]\d{0,15}$/.test(String(playlistId || ''))) {
+      localStorage.setItem('__lmrQQRecentPlaylist', String(playlistId));
+    }
     sessionStorage.removeItem('__lmrQQPendingPlaylist');
   } catch {
     return { ok: false, code: 'storage-write-failed' };
@@ -1224,19 +1233,26 @@ function startupAudioHoldExpression(origin) {
   })()`;
 }
 
-function expandQueueExpression(origin, queue, targetMid) {
+function withPlaylistArgument(prefix, queue, targetMid, playlistId) {
+  const id = /^[1-9]\d{0,15}$/.test(String(playlistId || '')) ? String(playlistId) : '';
+  return id
+    ? `${prefix}(${JSON.stringify(queue)}, ${JSON.stringify(targetMid)}, ${JSON.stringify(id)})`
+    : `${prefix}(${JSON.stringify(queue)}, ${JSON.stringify(targetMid)})`;
+}
+
+function expandQueueExpression(origin, queue, targetMid, playlistId = '') {
   return guardExpression(
     origin,
     '/* op:expand-queue */',
-    `(${pageExpandStoredQueue.toString()})(${JSON.stringify(queue)}, ${JSON.stringify(targetMid)})`
+    withPlaylistArgument(`(${pageExpandStoredQueue.toString()})`, queue, targetMid, playlistId)
   );
 }
 
-function selectQueueExpression(origin, queue, targetMid) {
+function selectQueueExpression(origin, queue, targetMid, playlistId = '') {
   return guardExpression(
     origin,
     '/* op:select-queue */',
-    `(${pageSelectQueue.toString()})(${JSON.stringify(queue)}, ${JSON.stringify(targetMid)})`
+    withPlaylistArgument(`(${pageSelectQueue.toString()})`, queue, targetMid, playlistId)
   );
 }
 
@@ -1452,7 +1468,9 @@ function createQQWebAdapter(options = {}) {
     const record = () => {
       try {
         const m = String(location.pathname || '').match(/\\/playlist\\/([1-9]\\d{0,15})/);
-        if (m) sessionStorage.setItem(KEY, m[1]);
+        if (!m) return;
+        try { sessionStorage.setItem(KEY, m[1]); } catch {}
+        try { localStorage.setItem('__lmrQQRecentPlaylist', m[1]); } catch {}
       } catch {}
     };
     record();
@@ -1498,8 +1516,12 @@ function createQQWebAdapter(options = {}) {
   // 用同一歌单完整曲目补齐并保留当前曲目与原曲目位置，不重播、不改播放状态。
   async function repairOfficialPlaylistQueueLocked(snap) {
     if (!session || !session.isAlive()) return false;
-    const playlistId = String(snap && snap.pendingPlaylistId || '').trim();
-    if (!/^[1-9]\d{0,15}$/.test(playlistId)) return false;
+    const pendingId = String(snap && snap.pendingPlaylistId || '').trim();
+    const recentId = String(snap && snap.recentPlaylistId || '').trim();
+    const playlistId = /^[1-9]\d{0,15}$/.test(pendingId)
+      ? pendingId
+      : (/^[1-9]\d{0,15}$/.test(recentId) ? recentId : '');
+    if (!playlistId) return false;
     if (!snap.pageReady || snap.__wrongPage || snap.singleTrackMode) return false;
     const targetMid = String(snap.mid || '').trim();
     if (!isValidMid(targetMid)) return false;
@@ -1534,11 +1556,16 @@ function createQQWebAdapter(options = {}) {
       return false;
     }
     if (stored.queue.length >= detail.songlist.length) {
-      try {
-        await session.evaluate("sessionStorage.removeItem('__lmrQQPendingPlaylist')", { timeout: 3000 });
-      } catch {}
+      if (pendingId) {
+        try {
+          await session.evaluate("sessionStorage.removeItem('__lmrQQPendingPlaylist')", { timeout: 3000 });
+        } catch {}
+      }
       return false;
     }
+    // 没有歌单页标记（例如登录重定向或服务重启后恢复了旧的 100 首队列）时，
+    // 只在队列长度呈官网截断特征（10~100 首）时尝试用最近一次歌单补全。
+    if (!pendingId && (stored.queue.length < 10 || stored.queue.length > 100)) return false;
     const storedMids = stored.queue.map((song) => {
       const mid = String(song && (song.mid || song.songmid) || '').trim();
       return isValidMid(mid) ? mid : '';
@@ -1552,7 +1579,7 @@ function createQQWebAdapter(options = {}) {
     playlistRepairTriedAt = now();
     let response;
     try {
-      response = await session.evaluate(expandQueueExpression(origin, built.queue, targetMid), {
+      response = await session.evaluate(expandQueueExpression(origin, built.queue, targetMid, playlistId), {
         awaitPromise: false,
         timeout: queueEvaluateTimeout(built.queue)
       });
@@ -2434,7 +2461,7 @@ function createQQWebAdapter(options = {}) {
     };
     let response;
     try {
-      response = await session.evaluate(selectQueueExpression(origin, activationQueue, mid), {
+      response = await session.evaluate(selectQueueExpression(origin, activationQueue, mid, context && context.playlistId), {
         awaitPromise: false,
         timeout: queueEvaluateTimeout(activationQueue)
       });

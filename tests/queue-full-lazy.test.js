@@ -214,10 +214,18 @@ test('QQ 官网歌单页点击播放全部后的截断队列：补齐全曲目�
   const partial = full.slice(0, 10);
   const targetMid = partial[0].mid;
   let stored = JSON.stringify({ value: { songList: partial, index: 0, isAdd: false, isPlay: true, time: 1 }, expire: 0 });
+  let recentPlaylist = '';
   const sessionStore = new Map([['__lmrQQPendingPlaylist', '1009364917']]);
   const storage = {
-    getItem(key) { return key === 'playSongData' ? stored : null; },
-    setItem(key, value) { if (key === 'playSongData') stored = String(value); }
+    getItem(key) {
+      if (key === 'playSongData') return stored;
+      if (key === '__lmrQQRecentPlaylist') return recentPlaylist || null;
+      return null;
+    },
+    setItem(key, value) {
+      if (key === 'playSongData') stored = String(value);
+      else if (key === '__lmrQQRecentPlaylist') recentPlaylist = String(value);
+    }
   };
   const frame = { id: 'lmr-qq-queue-sync-frame', style: {}, tabIndex: -1, setAttribute() {}, contentWindow: { localStorage: storage }, remove() {} };
   const context = {
@@ -239,7 +247,7 @@ test('QQ 官网歌单页点击播放全部后的截断队列：补齐全曲目�
     String,
     Number
   };
-  const result = vm.runInNewContext(`(${pageExpandStoredQueue.toString()})(${JSON.stringify(full)}, ${JSON.stringify(targetMid)})`, context);
+  const result = vm.runInNewContext(`(${pageExpandStoredQueue.toString()})(${JSON.stringify(full)}, ${JSON.stringify(targetMid)}, '1009364917')`, context);
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(result.method, 'playlist-expand');
   assert.equal(result.queueLength, full.length);
@@ -248,6 +256,7 @@ test('QQ 官网歌单页点击播放全部后的截断队列：补齐全曲目�
   assert.equal(saved.value.index, 0, '当前曲目位置保持不变');
   assert.equal(saved.value.isPlay, false, '补齐队列不应触发重新播放');
   assert.equal(sessionStore.has('__lmrQQPendingPlaylist'), false, '补齐成功后清除待处理歌单标记');
+  assert.equal(recentPlaylist, '1009364917', '补齐成功后记住最近歌单供后续恢复使用');
 });
 
 test('QQ 队列存储：1400 首队列写入 localStorage 后可完整读回（本地模拟页）', async (t) => {
@@ -266,19 +275,21 @@ test('QQ 队列存储：1400 首队列写入 localStorage 后可完整读回（�
     browser = await launchEdgeCdp(url);
     const stored = await browser.evalJs(`(() => {
       const queue = ${JSON.stringify(built.queue)};
-      const result = (${pageSelectQueue.toString()})(queue, ${JSON.stringify(targetMid)});
+      const result = (${pageSelectQueue.toString()})(queue, ${JSON.stringify(targetMid)}, '1009364917');
       const raw = localStorage.getItem('playSongData');
       const parsed = JSON.parse(raw);
       return {
         result,
         length: raw.length,
         listLength: parsed.value.songList.length,
-        index: parsed.value.index
+        index: parsed.value.index,
+        recentPlaylist: localStorage.getItem('__lmrQQRecentPlaylist')
       };
     })()`);
     assert.equal(stored.result.ok, true, JSON.stringify(stored));
     assert.equal(stored.listLength, 1400);
     assert.equal(stored.index, 900);
+    assert.equal(stored.recentPlaylist, '1009364917');
     assert.ok(stored.length < 2 * 1024 * 1024, `队列存储不应接近浏览器 localStorage 配额：${stored.length}`);
     const readBack = await browser.evalJs(`(() => (${pageQueue.toString()})())()`);
     assert.equal(readBack.ok, true);

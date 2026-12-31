@@ -1460,6 +1460,7 @@ function createServer(options = {}) {
           }
           const selectContext = {};
           if (officialPromptClick) selectContext.officialPromptClick = true;
+          if (!singleTrack && /^[1-9]\d{0,15}$/.test(id)) selectContext.playlistId = id;
           if (Array.isArray(pl.rawSongs)) {
             try {
               const built = buildQQPlayerQueue(pl.rawSongs, track.mid);
