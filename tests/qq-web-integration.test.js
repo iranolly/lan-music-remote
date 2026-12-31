@@ -929,6 +929,7 @@ test('QQ 网页集成：登录引导、过期重登、个人歌单/队列/进度
     h.adapter.setUserActivated(true);
     // 个人歌单整单播放：先暂停网易云，选歌并确认播放成功；播放成功只在核实后。
     h.platform.setNePlaying(true);
+    const accountReadsBeforePlay = h.adapter.calls.filter((c) => c.method === 'accountPlaylist' && c.id === '9821809044').length;
     const accountPlay = await h.api('/api/play', { method: 'POST', body: { platform: 'qq', id: '9821809044', index: 0, account: true } });
     assert.equal(accountPlay.status, 200, JSON.stringify(accountPlay.json));
     assert.equal(accountPlay.json.ok, true);
@@ -937,6 +938,7 @@ test('QQ 网页集成：登录引导、过期重登、个人歌单/队列/进度
     assert.equal(accountPlay.json.mid, WARPATH);
     assert.equal(h.platform.isNePlaying(), false);
     assert.equal(h.adapter.calls.some((c) => c.method === 'accountPlaylist' && c.id === '9821809044'), true);
+    assert.equal(h.adapter.calls.filter((c) => c.method === 'accountPlaylist' && c.id === '9821809044').length, accountReadsBeforePlay, '播放刚读过的歌单应复用短缓存，不重复拉整单');
     const playedState = await h.api('/api/state?force=1');
     assert.equal(playedState.json.qq.playing, true);
     assert.equal(playedState.json.qq.loggedIn, true);
@@ -1482,6 +1484,37 @@ test('QQ 网页集成（Chrome 授权点击）：队列点播首播不被手机�
     assert.equal(played.json.mid, SHANGSHANGQIAN);
     assert.equal(played.json.officialPromptClick, true);
     assert.equal(queuePlayCalls, 1, '官方受控点击开启时队列点播应由适配器执行而不是被手机网关提前拒绝');
+  } finally {
+    await h.close();
+  }
+});
+
+
+test('QQ 网页集成：个人歌单读取慢时不阻塞播放器状态与能力读取', async () => {
+  const h = await startHarness();
+  try {
+    const orig = h.adapter.accountPlaylists;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    h.adapter.accountPlaylists = async (...args) => {
+      await gate;
+      return orig(...args);
+    };
+    const minePromise = h.api('/api/mine?platform=qq');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const startedAt = Date.now();
+    const [stateRes, capsRes] = await Promise.all([
+      h.api('/api/state?force=1'),
+      h.api('/api/caps')
+    ]);
+    const elapsed = Date.now() - startedAt;
+    assert.equal(stateRes.status, 200);
+    assert.equal(capsRes.status, 200);
+    assert.ok(elapsed < 500, '状态/能力读取不应被慢歌单请求挡住，实际 ' + elapsed + 'ms');
+    release();
+    const mine = await minePromise;
+    assert.equal(mine.status, 200);
+    assert.equal(mine.json.ok, true);
   } finally {
     await h.close();
   }

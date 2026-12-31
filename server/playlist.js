@@ -52,15 +52,20 @@ async function playlistNetease(rawId, deps = {}) {
   const ids = pl.trackIds.map(t => String(t && typeof t === 'object' ? t.id : t));
   if (ids.some(x => !/^[1-9]\d{0,18}$/.test(x))) throw incomplete();
 
-  const songs = [];
-  for (let i = 0; i < ids.length; i += 100) {
-    const batch = ids.slice(i, i + 100);
+  const batches = [];
+  for (let i = 0; i < ids.length; i += 100) batches.push(ids.slice(i, i + 100));
+  // 大歌单的曲目详情分批并发读取，保持原歌单顺序；任一失败仍整体报不完整。
+  const batchResults = await Promise.all(batches.map(async (batch) => {
     const data = await fetchJson(
       `https://music.163.com/api/song/detail?ids=${encodeURIComponent(JSON.stringify(batch))}`,
       { Referer: 'https://music.163.com/' }
     );
     if (!data || data.code !== 200 || !Array.isArray(data.songs)) throw incomplete();
-    const map = new Map(data.songs.map(s => [String(s.id), s]));
+    return { batch, songs: data.songs };
+  }));
+  const songs = [];
+  for (const { batch, songs: batchSongs } of batchResults) {
+    const map = new Map(batchSongs.map(s => [String(s.id), s]));
     for (const sid of batch) {
       const s = map.get(sid);
       if (!s || typeof s.name !== 'string' || !s.name) throw incomplete();

@@ -273,7 +273,7 @@ function createFixture() {
           req.socket.destroy();
           return;
         }
-        const snap = clone({ ne: model.ne, qq: model.qq, at: Date.now(), karaoke: model.karaoke });
+        const snap = clone({ ne: model.ne, qq: model.qq, at: Date.now(), ageMs: Math.max(0, Number(model.ageMs) || 0), karaoke: model.karaoke });
         const call = calls[calls.length - 1];
         if (state.handler) await state.handler(snap, call);
         if (state.delayMs) await sleep(state.delayMs);
@@ -524,6 +524,7 @@ function createFixture() {
       model.queues = fresh.queues;
       model.catalog = fresh.catalog;
       model.karaoke = fresh.karaoke;
+      model.ageMs = 0;
     },
     applyTrack,
     token: TOKEN,

@@ -421,6 +421,25 @@ test('歌词卡横条：上下拖动可直接展开或收起歌词，歌词换�
       `换句滚动应稍慢一点并在一帧内平滑到达（实际到达 ${arrived ? arrived.t : '未到达'}ms）`);
     assert.equal(await browser.evalJs("document.getElementById('lyricsScroll').classList.contains('is-smooth')"), false);
 
+    // 服务端快照因缓存或查询延迟落后 2 秒多时，按快照年龄补回进度后不能把歌词往回跳。
+    fx.setState('ne', { position: 30, playing: false });
+    fx.model.ageMs = 0;
+    await browser.evalJs('tick(true)');
+    await sleep(80);
+    fx.setState('ne', { position: 30, playing: true });
+    await browser.evalJs('tick(true)');
+    await sleep(80);
+    const beforeAged = await browser.evalJs("document.querySelector('.lyrics-line[aria-current=\"true\"]')?.textContent || ''");
+    assert.equal(beforeAged, '街角的钟走过半圈');
+    await sleep(2300);
+    fx.setState('ne', { position: 30, playing: true });
+    fx.model.ageMs = 2300;
+    await browser.evalJs('tick(true)');
+    await sleep(80);
+    const afterAged = await browser.evalJs("document.querySelector('.lyrics-line[aria-current=\"true\"]')?.textContent || ''");
+    assert.equal(afterAged, '你说今晚不要急着回去', `带年龄补偿的旧快照不应让歌词回跳：${beforeAged} -> ${afterAged}`);
+    fx.model.ageMs = 0;
+
     // 向下拖动横条：拖动中卡片和横条跟随手指实时下移，松手后收起歌词卡。
     const handleNow = await browser.evalJs("(() => { const h = document.getElementById('lyricsHandle').getBoundingClientRect(); return { x: h.left + h.width / 2, y: h.top + 14 }; })()");
     const dragDown = {};

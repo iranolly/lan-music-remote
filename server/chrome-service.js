@@ -108,7 +108,8 @@ function createChromeService(options = {}) {
     // 不能把结果表述为 macOS 系统音量/音频会话证据。未知状态不能当作静音。
     const read = source === 'ne' ? ne.status : qqWeb.status;
     const before = await read();
-    await delay(350);
+    // 页面状态已由 pause 动作确认暂停；这里只留一小段播放器缓冲衰减时间再读回。
+    await delay(200);
     const after = await read();
     return {
       ok: isPageStateQuiet(before) && isPageStateQuiet(after) && before.position === after.position,

@@ -59,41 +59,65 @@ function pageOperation(operation, input) {
   // 官网歌单详情接口现在只返回当前页曲目（登录后常见 20 首），其余曲目只有 trackIds。
   // 这里按官方接口补齐全部曲目元数据，供歌单详情和整队替换共用；不读取任何账号凭据。
   async function loadFullPlaylist(rawId) {
-    try {
-      const response = await fetch('/api/v6/playlist/detail?id=' + encodeURIComponent(rawId) + '&n=1000', {
-        credentials: 'same-origin', signal: AbortSignal.timeout(8000)
-      });
-      const result = await response.json();
-      const list = result?.playlist;
-      if (result?.code !== 200 || String(list?.id) !== String(rawId) || !Array.isArray(list?.trackIds) ||
-          !Number.isInteger(list.trackCount) || list.trackIds.length !== list.trackCount) return null;
-      const ids = list.trackIds.map(song => String(song && typeof song === 'object' ? song.id : song));
-      if (ids.length > 10000 || ids.some(id => !/^[1-9]\d{0,15}$/.test(id))) return null;
-      const songs = new Map();
-      const pagePrivileges = new Map((result.privileges || []).map(item => [String(item.id), item]));
-      for (const song of (list.tracks || [])) {
-        if (!song || song.id == null) continue;
-        if (!song.privilege && pagePrivileges.has(String(song.id))) song.privilege = pagePrivileges.get(String(song.id));
-        songs.set(String(song.id), song);
-      }
-      const missing = ids.filter(id => !songs.get(id)?.name);
-      for (let i = 0; i < missing.length; i += 100) {
-        const batch = missing.slice(i, i + 100);
-        const detailResponse = await fetch('/api/v3/song/detail?c=' + encodeURIComponent(JSON.stringify(batch.map(id => ({ id })))), {
+    const key = String(rawId || '');
+    const cache = globalThis.__lmrFullPlaylistCache || (globalThis.__lmrFullPlaylistCache = new Map());
+    const hit = cache.get(key);
+    if (hit && Date.now() - hit.at < 12000) return hit.promise;
+    const promise = (async () => {
+      try {
+        const response = await fetch('/api/v6/playlist/detail?id=' + encodeURIComponent(rawId) + '&n=1000', {
           credentials: 'same-origin', signal: AbortSignal.timeout(8000)
         });
-        const detail = await detailResponse.json();
-        if (detail?.code !== 200 || !Array.isArray(detail.songs)) return null;
-        const privileges = new Map((detail.privileges || []).map(item => [String(item.id), item]));
-        for (const song of detail.songs) {
-          if (!song || song.id == null || typeof song.name !== 'string' || !song.name) continue;
-          if (privileges.has(String(song.id))) song.privilege = privileges.get(String(song.id));
+        const result = await response.json();
+        const list = result?.playlist;
+        if (result?.code !== 200 || String(list?.id) !== String(rawId) || !Array.isArray(list?.trackIds) ||
+            !Number.isInteger(list.trackCount) || list.trackIds.length !== list.trackCount) return null;
+        const ids = list.trackIds.map(song => String(song && typeof song === 'object' ? song.id : song));
+        if (ids.length > 10000 || ids.some(id => !/^[1-9]\d{0,15}$/.test(id))) return null;
+        const songs = new Map();
+        const pagePrivileges = new Map((result.privileges || []).map(item => [String(item.id), item]));
+        for (const song of (list.tracks || [])) {
+          if (!song || song.id == null) continue;
+          if (!song.privilege && pagePrivileges.has(String(song.id))) song.privilege = pagePrivileges.get(String(song.id));
           songs.set(String(song.id), song);
         }
-      }
-      if (ids.some(id => !songs.get(id)?.name)) return null;
-      return { list, ids, songs };
-    } catch { return null; }
+        const missing = ids.filter(id => !songs.get(id)?.name);
+        const batches = [];
+        for (let i = 0; i < missing.length; i += 100) batches.push(missing.slice(i, i + 100));
+        if (batches.length) {
+          // 大歌单缺少的曲目分多批并发补齐，避免几十批串行请求拖到十几秒。
+          let nextBatch = 0;
+          let failed = false;
+          const worker = async () => {
+            while (!failed) {
+              const batchIndex = nextBatch++;
+              if (batchIndex >= batches.length) return;
+              const batch = batches[batchIndex];
+              const detailResponse = await fetch('/api/v3/song/detail?c=' + encodeURIComponent(JSON.stringify(batch.map(id => ({ id })))), {
+                credentials: 'same-origin', signal: AbortSignal.timeout(8000)
+              });
+              const detail = await detailResponse.json();
+              if (detail?.code !== 200 || !Array.isArray(detail.songs)) { failed = true; return; }
+              const privileges = new Map((detail.privileges || []).map(item => [String(item.id), item]));
+              for (const song of detail.songs) {
+                if (!song || song.id == null || typeof song.name !== 'string' || !song.name) continue;
+                if (privileges.has(String(song.id))) song.privilege = privileges.get(String(song.id));
+                songs.set(String(song.id), song);
+              }
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(4, batches.length) }, () => worker().catch(() => { failed = true; })));
+          if (failed) return null;
+        }
+        if (ids.some(id => !songs.get(id)?.name)) return null;
+        return { list, ids, songs };
+      } catch { return null; }
+    })();
+    cache.set(key, { at: Date.now(), promise });
+    const result = await promise;
+    if (!result) cache.delete(key);
+    while (cache.size > 4) cache.delete(cache.keys().next().value);
+    return result;
   }
   const volumeBar = bar.querySelector('.m-vol .vbg');
   const volumeFill = volumeBar?.querySelector('.curr');
@@ -121,11 +145,23 @@ function pageOperation(operation, input) {
     const fill = volumeFill?.style.height || '';
     const volume = volumeBar?.clientHeight && fill
       ? Math.max(0, Math.min(1, parseFloat(fill) / (fill.endsWith('%') ? 100 : volumeBar.clientHeight))) : null;
+    const clockPosition = position[0] || 0;
+    let positionSeconds = clockPosition;
+    try {
+      // 进度条文字只显示整秒；能读到实际媒体时间时优先用它，歌词时间轴才能精确到秒以内。
+      const mediaEls = typeof document.querySelectorAll === 'function' ? [...document.querySelectorAll('audio,video')] : [];
+      if (mediaEls.length === 1) {
+        const mediaTime = Number(mediaEls[0].currentTime);
+        if (Number.isFinite(mediaTime) && mediaTime >= 0 && Math.abs(mediaTime - clockPosition) <= 2.5) {
+          positionSeconds = mediaTime;
+        }
+      }
+    } catch {}
     return {
       known: Boolean(play), loggedIn, id: idOf(activeTrack), title: text(activeTrack),
       artist: text(bar.querySelector('.words .by')), playing, playIntent, restricted, preview, autoplayBlocked, playbackBlocked,
       autoplayBlocks: window.__lmrAutoplay.blocked, autoplayAttempts: window.__lmrAutoplay.attempted,
-      position: position[0] || 0, duration: position[1] || 0,
+      position: positionSeconds, duration: position[1] || 0,
       playMode: mode?.classList.contains('icn-loop') ? 0
         : mode?.classList.contains('icn-shuffle') ? 2
         : mode?.classList.contains('icn-one') ? 1 : null,
@@ -557,7 +593,7 @@ function fail(code, error, status = 409, state = {}) {
   return { ...state, ok: false, code, error, status };
 }
 
-function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirstPlayClick = false, volumeSettleMs = 900 } = {}) {
+function createNeteaseWeb(getSession, { pollMs = 150, verifyMs = 6000, allowFirstPlayClick = false, volumeSettleMs = 900 } = {}) {
   let likedTracks = null;
   async function page(operation, input) {
     const session = getSession();

@@ -1025,7 +1025,7 @@ const LYRIC_RETURN_MS = 3000;
 // 歌词比音频时间提前 0.6 秒切到下一句，减少画面慢半拍的感觉。
 const LYRIC_LEAD_SECONDS = 0.6;
 // 电脑读回的进度可能因整秒取整或缓存短时落后一点；同一次播放里不因这点回退把歌词跳回上一句。
-const LYRIC_CLOCK_BACK_TOLERANCE = 1.5;
+const LYRIC_CLOCK_BACK_TOLERANCE = 3;
 
 function stopLyricReturn() {
   clearTimeout(lyricReturn);
@@ -1240,11 +1240,13 @@ function renderLyrics(source, state, canSeek) {
     clearLyricClock();
     return;
   }
-  const serverPos = Math.max(0, Number(state.position) || 0);
   const nowAt = performance.now();
   const running = state.playing === true && !isSeeking && !seekCommitLock;
   const wasRunning = lyricRunning;
   const effective = wasRunning ? lyricNowPosition() : lyricBasePosition;
+  // 服务端快照可能是缓存值，或状态查询本身花了较久；播放中把快照年龄补回进度，避免歌词落后再回跳。
+  const stateAgeMs = Math.max(0, Math.min(15000, Number(lastState && lastState.ageMs) || 0));
+  const serverPos = Math.max(0, (Number(state.position) || 0) + (running ? stateAgeMs / 1000 : 0));
   let nextBase = serverPos;
   if (!forceBackward && wasRunning && running && serverPos < effective) {
     nextBase = effective - serverPos <= LYRIC_CLOCK_BACK_TOLERANCE ? effective : serverPos;
@@ -2008,6 +2010,13 @@ async function actForSource(source, action) {
   localQueueActionAt = Date.now();
   busy = true;
   stateEpoch += 1;
+  const actionBtn = action === 'toggle' ? $('toggle') : action === 'next' ? $('next') : action === 'prev' ? $('prev') : action === 'mode' ? $('mode') : null;
+  const dock = $('playerDock');
+  if (dock) dock.setAttribute('aria-busy', 'true');
+  if (actionBtn) {
+    actionBtn.classList.add('is-pending');
+    actionBtn.setAttribute('aria-busy', 'true');
+  }
   try {
     const r = await api('/api/act', { method: 'POST', body: JSON.stringify({ platform: source, action }) });
     if (!r || !r.ok) {
@@ -2023,6 +2032,11 @@ async function actForSource(source, action) {
   } catch (e) {
     if (e && e.message !== '需要配对') toast('操作失败');
   } finally {
+    if (actionBtn) {
+      actionBtn.classList.remove('is-pending');
+      actionBtn.removeAttribute('aria-busy');
+    }
+    if (dock) dock.setAttribute('aria-busy', 'false');
     busy = false;
   }
   try { await tick(true); } catch (_) {}

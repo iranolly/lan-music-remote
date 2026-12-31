@@ -2508,3 +2508,81 @@ test('QQ Chrome 伴唱重启声音：inPlace 原地续播当前曲，不走首�
     cleanup(activeOpts.profileDir);
   }
 });
+
+
+test('QQ 适配器：现代无 audio 页面选曲不空等整个 settle 窗口', async () => {
+  const world = createFakeWorld({
+    pageState: {
+      mid: WARPATH,
+      playing: false,
+      hasMedia: false,
+      userActivated: true,
+      flags: {},
+      queue: [WARPATH, NEXT_TRACK]
+    }
+  });
+  const opts = fastOptions({
+    enabled: true,
+    preserveDocument: true,
+    requireObservedAutoplayBlock: true,
+    pollMs: 5,
+    settleMs: 3000,
+    sessionFactory: world.factory
+  });
+  const adapter = createQQWebAdapter(opts);
+  try {
+    await adapter.start();
+    const queue = [
+      { mid: WARPATH, name: 'Warpath', singer: [{ name: 'MIKS' }], interval: 150 },
+      { mid: NEXT_TRACK, name: '上上签', singer: [{ name: '幸儿ECHASL' }], interval: 246 }
+    ];
+    const startedAt = Date.now();
+    const selected = await adapter.select(NEXT_TRACK, { queue });
+    const elapsed = Date.now() - startedAt;
+    assert.equal(selected.ok, true, JSON.stringify(selected));
+    assert.equal(selected.mid, NEXT_TRACK);
+    assert.equal(selected.selected, true);
+    assert.ok(elapsed < 1200, '选曲完成后应立即返回，不应空等 settleMs=' + elapsed + 'ms');
+  } finally {
+    await adapter.close();
+    cleanup(opts.profileDir);
+  }
+});
+
+test('QQ 适配器：未激活但未观察到自动播放拦截时，暂停后按播放直接继续而不走首播激活重载', async () => {
+  const world = createFakeWorld({
+    pageState: {
+      mid: WARPATH,
+      playing: false,
+      hasMedia: true,
+      userActivated: false,
+      flags: {},
+      queue: [WARPATH, NEXT_TRACK]
+    }
+  });
+  const opts = fastOptions({
+    enabled: true,
+    preserveDocument: true,
+    requireObservedAutoplayBlock: true,
+    allowOfficialPromptClick: true,
+    sessionFactory: world.factory
+  });
+  const adapter = createQQWebAdapter(opts);
+  try {
+    await adapter.start();
+    const initial = await adapter.status();
+    assert.equal(initial.known, true, JSON.stringify(initial));
+    const session = world.sessions[0];
+    const played = await adapter.act('toggle');
+    assert.equal(played.ok, true, JSON.stringify(played));
+    assert.equal(played.playing, true);
+    assert.equal(played.verified, true);
+    assert.equal(played.toggleDirection, 'play');
+    assert.equal(session.activationCalls.length, 0, '没有看到官网首播提示时不应执行受控点击');
+    assert.equal(session.documentLoads, 0, '没有看到首播拦截时不应重载页面');
+    assert.equal(session.queueSyncs.length, 0, '普通继续播放不应改写播放队列');
+  } finally {
+    await adapter.close();
+    cleanup(opts.profileDir);
+  }
+});

@@ -207,11 +207,27 @@ function createQQWebService(options = {}) {
   let lastState = null;
   let runtimeFailure = null;
   let queue = Promise.resolve();
+  let readQueue = Promise.resolve();
+  const accountPlaylistCacheMs = Number.isFinite(Number(options.accountPlaylistCacheMs))
+    ? Math.max(0, Number(options.accountPlaylistCacheMs))
+    : 30000;
+  const accountPlaylistCache = new Map();
 
   function enqueue(fn) {
     const p = queue.then(fn, fn);
     queue = p.then(() => {}, () => {});
     return p;
+  }
+
+  // 个人歌单等只读请求走独立队列：大歌单读取/网络慢不会挡住播放器控制与状态轮询。
+  function readEnqueue(fn) {
+    const p = readQueue.then(fn, fn);
+    readQueue = p.then(() => {}, () => {});
+    return p;
+  }
+
+  function clearAccountPlaylistCache() {
+    accountPlaylistCache.clear();
   }
 
   async function rawCaps() {
@@ -231,7 +247,10 @@ function createQQWebService(options = {}) {
 
   function remember(st) {
     lastState = st;
-    if (st && (st.loginRequired || st.loggedIn === false || st.code === 'login-required')) lastMid = '';
+    if (st && (st.loginRequired || st.loggedIn === false || st.code === 'login-required')) {
+      lastMid = '';
+      clearAccountPlaylistCache();
+    }
     else if (st && st.ok && isValidMid(st.mid)) lastMid = st.mid;
     else if (st && (st.code === 'no-track' || st.code === 'player-not-running' || st.running === false || st.known === false)) lastMid = '';
     if (st && (st.running || st.ok || st.loginRequired)) startedOnce = true;
@@ -825,6 +844,7 @@ function createQQWebService(options = {}) {
     if (!raw || raw.ok !== true) {
       const code = (raw && raw.code) || 'account-playlists-unavailable';
       if (code === 'login-required') {
+        clearAccountPlaylistCache();
         lastState = { ...(lastState || {}), loggedIn: false, loginRequired: true, code: 'login-required', error: friendlyError('login-required') };
       }
       return {
@@ -855,6 +875,10 @@ function createQQWebService(options = {}) {
       return { ok: false, action: 'account-playlist', code: 'invalid-id', error: friendlyError('invalid-id') };
     }
     if (closed) return { ok: false, action: 'account-playlist', code: 'closed', error: friendlyError('closed') };
+    if (accountPlaylistCacheMs > 0) {
+      const cached = accountPlaylistCache.get(rawId);
+      if (cached && Date.now() - cached.at < accountPlaylistCacheMs) return cached.value;
+    }
     const pre = await preflight();
     if (!pre.ok) return { ok: false, action: 'account-playlist', code: pre.code, error: friendlyError(pre.code, pre.error) };
     if (typeof adapter.accountPlaylist !== 'function') {
@@ -870,6 +894,7 @@ function createQQWebService(options = {}) {
     if (!raw || raw.ok !== true) {
       const code = (raw && raw.code) || 'playlist-unavailable';
       if (code === 'login-required') {
+        clearAccountPlaylistCache();
         lastState = { ...(lastState || {}), loggedIn: false, loginRequired: true, code: 'login-required', error: friendlyError('login-required') };
       }
       return {
@@ -903,12 +928,20 @@ function createQQWebService(options = {}) {
       account: true
     };
     Object.defineProperty(playlist, 'rawSongs', { value: rawSongs, enumerable: false });
-    return {
+    const result = {
       ok: true,
       action: 'account-playlist',
       loggedIn: true,
       playlist
     };
+    if (accountPlaylistCacheMs > 0) {
+      accountPlaylistCache.set(rawId, { at: Date.now(), value: result });
+      while (accountPlaylistCache.size > 6) {
+        const oldest = accountPlaylistCache.keys().next().value;
+        accountPlaylistCache.delete(oldest);
+      }
+    }
+    return result;
   }
 
   async function reconnectLocked() {
@@ -942,6 +975,7 @@ function createQQWebService(options = {}) {
     lastMid = '';
     lastState = null;
     runtimeFailure = null;
+    clearAccountPlaylistCache();
     try {
       if (adapter && typeof adapter.close === 'function') await adapter.close();
     } catch (_) {}
@@ -1048,8 +1082,8 @@ function createQQWebService(options = {}) {
     queuePlay: (index) => enqueue(() => queuePlayLocked(index)),
     queueAddNext: (song) => enqueue(() => queueAddNextLocked(song)),
     queueMove: (from, to) => enqueue(() => queueMoveLocked(from, to)),
-    accountPlaylists: () => enqueue(accountPlaylistsLocked),
-    accountPlaylist: (id) => enqueue(() => accountPlaylistLocked(id)),
+    accountPlaylists: () => readEnqueue(accountPlaylistsLocked),
+    accountPlaylist: (id) => readEnqueue(() => accountPlaylistLocked(id)),
     controlGate: () => controlGate(),
     pauseIfPlaying: () => enqueue(pauseIfPlayingLocked),
     reconnect: () => enqueue(reconnectLocked),

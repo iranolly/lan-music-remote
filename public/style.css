@@ -884,3 +884,22 @@ body.is-reordering { user-select: none; -webkit-user-select: none; }
     to { opacity: 1; transform: translate(-50%, 0); }
   }
 }
+
+/* 播控请求进行中：立即给出轻量反馈，避免慢操作期间看起来没有响应。 */
+.dock .transport button.is-pending,
+.dock .mode-btn.is-pending {
+  opacity: .55;
+  transform: scale(.96);
+}
+.dock[aria-busy="true"] .transport button.is-pending svg,
+.dock .mode-btn.is-pending svg {
+  animation: dock-pending-pulse .8s ease-in-out infinite;
+}
+@keyframes dock-pending-pulse {
+  0%, 100% { opacity: .55; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dock[aria-busy="true"] .transport button.is-pending svg,
+  .dock .mode-btn.is-pending svg { animation: none; }
+}

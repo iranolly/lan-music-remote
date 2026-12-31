@@ -329,7 +329,12 @@ function createServer(options = {}) {
         error: '无法确认网易云是否在播放，请先在电脑上暂停网易云再切换'
       };
     }
-    if (!st.playing) return PLATFORM.chrome ? waitOtherSourceSilent('ne') : { ok: true, paused: false };
+    if (!st.playing) {
+      const confirmedQuiet = st.known === true || st.ok === true || st.running === false || st.loggedIn === false ||
+        ['no-track', 'not-started', 'player-not-running', 'login-required', 'needs-user-gesture'].includes(st.code);
+      if (confirmedQuiet) return { ok: true, paused: false };
+      return PLATFORM.chrome ? waitOtherSourceSilent('ne') : { ok: true, paused: false };
+    }
     let paused;
     try {
       paused = await PLATFORM.neAct('pause');
@@ -371,7 +376,9 @@ function createServer(options = {}) {
         error: '无法暂停电脑 QQ 网页播放器，已取消切换'
       };
     }
-    if (result.wasPlaying || PLATFORM.chrome) {
+    // QQ 已明确不是播放状态（状态刚读回）时无需再做一遍静音探测；
+    // 只有刚刚确实暂停了正在播放的 QQ 或状态不确定（wasPlaying 保守为 true）才等待静音确认。
+    if (result.wasPlaying) {
       let rootPid = null;
       try {
         const diag = typeof qqWeb.diagnostics === 'function' ? qqWeb.diagnostics() : null;
@@ -422,12 +429,15 @@ function createServer(options = {}) {
   }
 
   async function searchQQCategory(q) {
-    const out = [];
-    for (let page = 0; page < 3; page++) {
+    const pageUrls = [0, 1, 2].map((page) => {
       const sin = page * 100;
       const ein = sin + 99;
-      const u = `https://c.y.qq.com/splcloud/fcgi-bin/fcg_get_diss_by_tag.fcg?picmid=1&rnd=0.1&gtk=5381&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0&categoryId=10000000&sortId=5&sin=${sin}&ein=${ein}`;
-      const d = await fetchJson(u, { Referer: 'https://y.qq.com/' });
+      return `https://c.y.qq.com/splcloud/fcgi-bin/fcg_get_diss_by_tag.fcg?picmid=1&rnd=0.1&gtk=5381&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0&categoryId=10000000&sortId=5&sin=${sin}&ein=${ein}`;
+    });
+    // 三页榜单互相独立，并发读取（保持页序），避免串行等待三次网络往返。
+    const pages = await Promise.all(pageUrls.map((u) => fetchJson(u, { Referer: 'https://y.qq.com/' }).catch(() => null)));
+    const out = [];
+    for (const d of pages) {
       const list = (d && d.data && d.data.list) || [];
       for (const p of list) {
         out.push({
@@ -735,23 +745,27 @@ function createServer(options = {}) {
   async function fullState(force) {
     const ttl = currentStateTtlMs();
     if (!force && stateCache.data && Date.now() - stateCache.t < ttl) {
-      return withKaraoke(stateCache.data);
+      // 缓存里的进度采样于当时；把缓存年龄带回前端，播放中的歌词时钟才能对齐真实时间线。
+      const cachedAgeMs = Math.max(0, Date.now() - (stateCache.sampledAt || stateCache.t));
+      return withKaraoke({ ...stateCache.data, ageMs: cachedAgeMs });
     }
     if (statePending) return statePending;
+    const sampledAt = Date.now();
     statePending = (async () => {
       try {
         let pair = await readSourcePair();
         if (needsSourceReconcile(pair)) {
           pair = await runMediaOp(reconcileSourcesLocked);
         }
-        const data = { qq: pair.qq, ne: pair.ne, at: Date.now() };
-        stateCache = { t: Date.now(), data };
+        const completedAt = Date.now();
+        const data = { qq: pair.qq, ne: pair.ne, at: completedAt };
+        stateCache = { t: completedAt, sampledAt, data };
         logSourceStates(pair);
         lastSourcePlaying = {
           qq: Boolean(data.qq && data.qq.playing === true),
           ne: Boolean(data.ne && data.ne.playing === true)
         };
-        return withKaraoke(data);
+        return withKaraoke({ ...data, ageMs: Math.max(0, completedAt - sampledAt) });
       } finally {
         statePending = null;
       }
@@ -1507,7 +1521,12 @@ function createServer(options = {}) {
           let played;
           try {
             const actContext = officialPromptClick
-              ? { officialPromptClick: true, expectedMid: track.mid, originalQueue: Array.isArray(selectContext.queue) ? selectContext.queue : null }
+              ? {
+                officialPromptClick: true,
+                expectedMid: track.mid,
+                originalQueue: Array.isArray(selectContext.queue) ? selectContext.queue : null,
+                ...(account && !singleTrack ? { queueFromAccountPlaylist: true } : {})
+              }
               : {};
             played = await qqWeb.act('play', actContext);
           } finally {

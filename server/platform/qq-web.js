@@ -1112,27 +1112,28 @@ function pageAccountPlaylists() {
         let doc = null;
         try { doc = frame.contentDocument; } catch { doc = null; }
         if (doc) {
-          let text = '';
-          try { text = doc.body ? (doc.body.innerText || doc.body.textContent || '') : ''; } catch {}
-          if (/立即登录|请先登录|QQ登录|微信登录/.test(text) && !doc.querySelector('.profile__name')) {
-            finish({ ok: false, code: 'login-required', loggedIn: false });
-            return;
-          }
+          // 个人歌单列表通常在子文档解析阶段就已出现，不必等整页图片/脚本全部 complete。
+          const items = parseList(doc);
+          if (items.length) { finish({ ok: true, items }); return; }
           if (doc.readyState === 'complete') {
-            const items = parseList(doc);
-            if (items.length) { finish({ ok: true, items }); return; }
+            let text = '';
+            try { text = doc.body ? (doc.body.innerText || doc.body.textContent || '') : ''; } catch {}
+            if (/立即登录|请先登录|QQ登录|微信登录/.test(text) && !doc.querySelector('.profile__name')) {
+              finish({ ok: false, code: 'login-required', loggedIn: false });
+              return;
+            }
             if (/什么也没有|暂无歌单|还没有|空空如也|还没有创建/.test(text)) {
               finish({ ok: true, items: [] });
               return;
             }
             if (!readyAt) readyAt = Date.now();
-            if (readyAt && Date.now() - readyAt > 4000) {
+            if (readyAt && Date.now() - readyAt > 2500) {
               finish({ ok: true, items: [] });
               return;
             }
           }
         }
-        setTimeout(poll, 150);
+        setTimeout(poll, 50);
       };
       try {
         frame.src = path;
@@ -1141,7 +1142,7 @@ function pageAccountPlaylists() {
         finish({ ok: false, code: 'account-playlists-unavailable' });
         return;
       }
-      setTimeout(poll, 150);
+      setTimeout(poll, 50);
     });
     const [created, subscribed] = await Promise.all([
       loadFrame('/n/ryqq_v2/profile/create'),
@@ -1428,12 +1429,12 @@ function createQQWebAdapter(options = {}) {
     ? options.sleep
     : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const now = typeof options.now === 'function' ? options.now : () => Date.now();
-  const pollMs = Number.isFinite(Number(options.pollMs)) ? Math.max(0, Number(options.pollMs)) : 250;
-  const settleMs = Number.isFinite(Number(options.settleMs)) ? Math.max(0, Number(options.settleMs)) : 4500;
+  const pollMs = Number.isFinite(Number(options.pollMs)) ? Math.max(0, Number(options.pollMs)) : 120;
+  const settleMs = Number.isFinite(Number(options.settleMs)) ? Math.max(0, Number(options.settleMs)) : 900;
   const navigationTimeoutMs = Number.isFinite(Number(options.navigationTimeoutMs)) ? Math.max(50, Number(options.navigationTimeoutMs)) : 20000;
   const playVerifyTimeoutMs = Number.isFinite(Number(options.playVerifyTimeoutMs)) ? Math.max(50, Number(options.playVerifyTimeoutMs)) : 5000;
-  const progressSampleMs = Number.isFinite(Number(options.progressSampleMs)) ? Math.max(0, Number(options.progressSampleMs)) : 900;
-  const minProgress = Number.isFinite(Number(options.minProgress)) ? Math.max(0.01, Number(options.minProgress)) : 0.15;
+  const progressSampleMs = Number.isFinite(Number(options.progressSampleMs)) ? Math.max(0, Number(options.progressSampleMs)) : 320;
+  const minProgress = Number.isFinite(Number(options.minProgress)) ? Math.max(0.01, Number(options.minProgress)) : 0.08;
   const pauseObserveMs = Number.isFinite(Number(options.pauseObserveMs)) ? Math.max(0, Number(options.pauseObserveMs)) : 350;
   const trackSwitchTimeoutMs = Number.isFinite(Number(options.trackSwitchTimeoutMs)) ? Math.max(50, Number(options.trackSwitchTimeoutMs)) : 6000;
   const sameDocumentSwitchTimeoutMs = Number.isFinite(Number(options.sameDocumentSwitchTimeoutMs))
@@ -1446,7 +1447,7 @@ function createQQWebAdapter(options = {}) {
     return Math.max(base, Math.min(60000, 12000 + Math.ceil(count / 100) * 4000));
   };
   const volumeSettleMs = Number.isFinite(Number(options.volumeSettleMs)) ? Math.max(10, Number(options.volumeSettleMs)) : 900;
-  const blockedPlayProbeMs = Number.isFinite(Number(options.blockedPlayProbeMs)) ? Math.max(5, Number(options.blockedPlayProbeMs)) : 400;
+  const blockedPlayProbeMs = Number.isFinite(Number(options.blockedPlayProbeMs)) ? Math.max(5, Number(options.blockedPlayProbeMs)) : 260;
 
   let session = null;
   let sessionName = '';
@@ -1463,6 +1464,9 @@ function createQQWebAdapter(options = {}) {
   let playlistRepairTriedKey = '';
   let playlistRepairTriedAt = 0;
   let queue = Promise.resolve();
+  // 个人歌单读取只访问同源公开页面/接口，不操作播放器控件；放到独立队列，
+  // 避免几千首大歌单的网络读取阻塞播放/暂停/切歌和状态轮询。
+  let readQueue = Promise.resolve();
 
   const PLAYLIST_TRACKER_SOURCE = `(() => {
     if (window.top !== window) return;
@@ -1656,6 +1660,12 @@ function createQQWebAdapter(options = {}) {
   function enqueue(fn) {
     const p = queue.then(fn, fn);
     queue = p.then(() => {}, () => {});
+    return p;
+  }
+
+  function readEnqueue(fn) {
+    const p = readQueue.then(fn, fn);
+    readQueue = p.then(() => {}, () => {});
     return p;
   }
 
@@ -2011,7 +2021,7 @@ function createQQWebAdapter(options = {}) {
     if (!blockedPlaybackCandidate(next)) return next;
     const nextPos = snapTimelinePosition(next);
     const identityChanged = Boolean(hasExistingTrack(next) && trackIdentity(next) !== firstIdentity);
-    const positionAdvanced = Number.isFinite(firstPos) && Number.isFinite(nextPos) && nextPos >= firstPos + 0.12;
+    const positionAdvanced = Number.isFinite(firstPos) && Number.isFinite(nextPos) && nextPos >= firstPos + 0.08;
     if (!positionAdvanced && !identityChanged) return snap;
     // 页面确实在推进（或已顺序切歌）时，旧的自动播放提示只是残留遮罩；按实际播放事实放行状态与暂停。
     return { ...next, playbackObserved: true, flags: { ...next.flags, autoplayBlocked: false } };
@@ -2072,6 +2082,7 @@ function createQQWebAdapter(options = {}) {
         const mediaCount = Array.isArray(latest.media) ? latest.media.length : 0;
         const flags = latest.flags || {};
         if (mediaCount > 0 || flags.loginRequired || flags.autoplayBlocked || flags.restricted || flags.playbackError) break;
+        if (latest.pageReady && latest.mid === expectedMid && latest.controls && latest.controls.play) break;
         await sleep(Math.max(1, pollMs));
         try {
           const snap = await readSnapshotRaw();
@@ -2617,36 +2628,41 @@ function createQQWebAdapter(options = {}) {
       };
     }
     // 等页面读取到目标歌曲的媒体/提示，或者达到等待上限；不刷新页面。
+    // 普通选曲只需官网队列已切到目标曲，随后立即由受控 play 确认播放进度，
+    // 不再空等整个 settle 窗口（现代官网用 QMA Web Audio，页面根本没有 <audio> 节点）。
+    // 只有首次播放激活路径需要短暂等待官网自动播放提示/自动续播出现。
     let latest = changed;
-    const settleDeadline = now() + settleMs;
-    while (now() < settleDeadline) {
-      const mediaCount = Array.isArray(latest.media) ? latest.media.length : 0;
-      const flags = latest.flags || {};
-      if (mediaCount > 0 || flags.loginRequired || flags.autoplayBlocked || flags.restricted || flags.playbackError) break;
-      await sleep(Math.max(1, pollMs));
-      try {
-        const snap = await readSnapshotRaw();
-        if (snap && !snap.__wrongPage && snap.pageReady) {
-          if (expectedDoc && snap.documentId && snap.documentId !== expectedDoc) {
-            await abandonActivation();
-            return baseState({
-              action: 'select',
-              ok: false,
-              running: true,
-              known: true,
-              mid: snap.mid || '',
-              documentId: snap.documentId || null,
-              code: 'document-reloaded',
-              error: queueSelectErrorMessage('document-reloaded')
-            });
+    const activationSettle = reloadForActivation || Boolean(startingEmpty && officialClickContext);
+    if (activationSettle) {
+      const settleDeadline = now() + settleMs;
+      while (now() < settleDeadline) {
+        const mediaCount = Array.isArray(latest.media) ? latest.media.length : 0;
+        const flags = latest.flags || {};
+        if (mediaCount > 0 || flags.loginRequired || flags.autoplayBlocked || flags.restricted || flags.playbackError) break;
+        if (latest.pageReady && latest.mid === mid && snapPlaybackActive(latest)) break;
+        await sleep(Math.max(1, pollMs));
+        try {
+          const snap = await readSnapshotRaw();
+          if (snap && !snap.__wrongPage && snap.pageReady) {
+            if (expectedDoc && snap.documentId && snap.documentId !== expectedDoc) {
+              await abandonActivation();
+              return baseState({
+                action: 'select',
+                ok: false,
+                running: true,
+                known: true,
+                mid: snap.mid || '',
+                documentId: snap.documentId || null,
+                code: 'document-reloaded',
+                error: queueSelectErrorMessage('document-reloaded')
+              });
+            }
+            latest = snap;
+            if (snap.mid === mid && snapPlaybackActive(snap)) break;
           }
-          latest = snap;
-          // 官网已经切到目标曲并显示播放中时不必再空等整个 settle 窗口；
-          // 播放进度会由后续受控 play/状态校验继续确认。
-          if (snap.mid === mid && snapPlaybackActive(snap)) break;
+        } catch (error) {
+          if (isTransportError(error) || error.code === 'page-closed') throw error;
         }
-      } catch (error) {
-        if (isTransportError(error) || error.code === 'page-closed') throw error;
       }
     }
     if (latest.mid !== mid) {
@@ -2827,8 +2843,8 @@ function createQQWebAdapter(options = {}) {
     }
   }
 
-  async function waitForProgressLocked() {
-    const deadline = now() + playVerifyTimeoutMs;
+  async function waitForProgressLocked(timeoutMs = playVerifyTimeoutMs) {
+    const deadline = now() + timeoutMs;
     let firstPos = null;
     let firstAt = 0;
     let latestState = null;
@@ -3195,7 +3211,7 @@ function createQQWebAdapter(options = {}) {
           let verifiedState = latestState;
           let queueRestored = null;
           let originalQueue = Array.isArray(context.originalQueue) ? context.originalQueue : null;
-          if (originalQueue && originalQueue.length) {
+          if (originalQueue && originalQueue.length && context.queueFromAccountPlaylist !== true) {
             try {
               const refreshed = await refreshQueueForAccount(originalQueue);
               if (refreshed.ok) originalQueue = refreshed.queue;
@@ -3348,14 +3364,16 @@ function createQQWebAdapter(options = {}) {
     return isValidMid(mid) ? { index, mid } : null;
   }
 
-  async function restoreActivationQueueAfterSuccessLocked(originalQueue, expectedMid) {
+  async function restoreActivationQueueAfterSuccessLocked(originalQueue, expectedMid, skipRefresh = false) {
     if (!Array.isArray(originalQueue) || !originalQueue.length) return { restored: null, snapshot: null };
     let queue = originalQueue;
-    try {
-      const refreshed = await refreshQueueForAccount(queue);
-      if (refreshed.ok) queue = refreshed.queue;
-    } catch (error) {
-      if (isTransportError(error) || error.code === 'page-closed') throw error;
+    if (!skipRefresh) {
+      try {
+        const refreshed = await refreshQueueForAccount(queue);
+        if (refreshed.ok) queue = refreshed.queue;
+      } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed') throw error;
+      }
     }
     let response = null;
     try {
@@ -3425,6 +3443,7 @@ function createQQWebAdapter(options = {}) {
         lastUrl = basePlayerUrl();
         const direct = await actionOfficialPromptClickLocked(beforeSnap, {
           expectedMid: mid,
+          ...(options.queueFromAccountPlaylist === true ? { queueFromAccountPlaylist: true } : {}),
           ...(options.restoreQueue === true && stored && stored.queue.some(song => String(song.mid || song.songmid || '').trim() === mid)
             ? { originalQueue: stored.queue } : {})
         });
@@ -3441,11 +3460,13 @@ function createQQWebAdapter(options = {}) {
     if (!targetSong) {
       return { ...beforeState, ok: false, action, code: 'song-not-in-queue', error: '目标歌曲不在当前官网队列中' };
     }
-    try {
-      const refreshed = await refreshQueueForAccount(activationQueue);
-      if (refreshed.ok) activationQueue = refreshed.queue;
-    } catch (error) {
-      if (isTransportError(error) || error.code === 'page-closed') throw error;
+    if (options.queueFromAccountPlaylist !== true) {
+      try {
+        const refreshed = await refreshQueueForAccount(activationQueue);
+        if (refreshed.ok) activationQueue = refreshed.queue;
+      } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed') throw error;
+      }
     }
     let backup = null;
     try {
@@ -3518,7 +3539,7 @@ function createQQWebAdapter(options = {}) {
       let queueRestored = null;
       let finalSnap = verified.state || null;
       if (originalQueue && originalQueue.length) {
-        const restoredResult = await restoreActivationQueueAfterSuccessLocked(originalQueue, mid);
+        const restoredResult = await restoreActivationQueueAfterSuccessLocked(originalQueue, mid, options.queueFromAccountPlaylist === true);
         queueRestored = restoredResult.restored;
         if (restoredResult.snapshot) {
           finalSnap = normalizeState(restoredResult.snapshot, { action });
@@ -3580,6 +3601,7 @@ function createQQWebAdapter(options = {}) {
     if (promptSeen && promptSnap) {
       const clickedResult = await actionOfficialPromptClickLocked(promptSnap, {
         expectedMid: mid,
+        ...(options.queueFromAccountPlaylist === true ? { queueFromAccountPlaylist: true } : {}),
         ...(originalQueue ? { originalQueue } : {})
       });
       if (clickedResult.ok) {
@@ -3593,6 +3615,7 @@ function createQQWebAdapter(options = {}) {
     const currentSnap = promptSnap || await safeReadSnapshotDirect() || loaded;
     const clickedResult = await actionOfficialPromptClickLocked(currentSnap, {
       expectedMid: mid,
+      ...(options.queueFromAccountPlaylist === true ? { queueFromAccountPlaylist: true } : {}),
       ...(originalQueue ? { originalQueue } : {})
     });
     if (clickedResult.ok) {
@@ -3675,7 +3698,9 @@ function createQQWebAdapter(options = {}) {
       return { ...beforeState, ok: false, action: 'play', code: 'ambiguous-media', error: '页面中存在多个媒体播放器，无法安全控制' };
     }
     if (beforeState.playing) {
-      const verified = await waitForProgressLocked();
+      // 已经处于播放状态时只需确认仍在走；页面显示播放中但进度停滞时尽快如实报错，
+      // 避免用户按一次播放要等满 5 秒才得到反馈。
+      const verified = await waitForProgressLocked(Math.min(playVerifyTimeoutMs, 2500));
       if (!verified.ok) {
         return {
           ...(verified.state || beforeState),
@@ -4384,8 +4409,7 @@ function createQQWebAdapter(options = {}) {
       if (beforeSnap) {
         const beforeState = normalizeState(beforeSnap, { action: 'queue-play' });
         if (!beforeState.loginRequired && !beforeSnap.flags.restricted && !beforeSnap.flags.playbackError &&
-            !beforeState.playing && beforeSnap.userActivated !== true &&
-            (firstPlayBlocked(beforeSnap) || beforeSnap.userActivated === false)) {
+            !beforeState.playing && beforeSnap.userActivated !== true && firstPlayBlocked(beforeSnap)) {
           const queueInfo = await readStoredQueueLocked();
           const targetSong = queueInfo && queueInfo.queue[targetIndex];
           const targetMid = targetSong ? String(targetSong.mid || targetSong.songmid || '').trim() : '';
@@ -4795,8 +4819,7 @@ function createQQWebAdapter(options = {}) {
           if (snap) {
             const state = normalizeState(snap, { action: actionName });
             if (!state.loginRequired && !snap.flags.restricted && !snap.flags.playbackError &&
-                !state.playing && snap.userActivated !== true &&
-                (firstPlayBlocked(snap) || snap.userActivated === false)) {
+                !state.playing && snap.userActivated !== true && firstPlayBlocked(snap)) {
               const targetMid = isValidMid(snap.mid) ? snap.mid : lastMid;
               if (isValidMid(targetMid)) {
                 return await activateFirstPlayTargetLocked(targetMid, { action: actionName });
@@ -4816,8 +4839,7 @@ function createQQWebAdapter(options = {}) {
         const result = await actionPauseLocked();
         return { ...result, action: 'toggle', toggleDirection: 'pause' };
       }
-      if (canAutoClickOfficialPrompt() && snap.userActivated !== true &&
-          (firstPlayBlocked(snap) || snap.userActivated === false)) {
+      if (canAutoClickOfficialPrompt() && snap.userActivated !== true && firstPlayBlocked(snap)) {
         const targetMid = isValidMid(snap.mid) ? snap.mid : lastMid;
         if (isValidMid(targetMid)) {
           const result = await activateFirstPlayTargetLocked(targetMid, { action: 'toggle' });
@@ -4997,11 +5019,11 @@ function createQQWebAdapter(options = {}) {
     queuePlay: (index) => enqueue(() => queuePlayLocked(index)),
     queueAddNext: (song) => enqueue(() => queueMutationLocked('add-next', song)),
     queueMove: (from, to) => enqueue(() => queueMutationLocked('move', { from, to })),
-    accountPlaylists: () => enqueue(accountPlaylistsLocked),
-    accountPlaylist: (id) => enqueue(() => accountPlaylistLocked(id)),
+    accountPlaylists: () => readEnqueue(accountPlaylistsLocked),
+    accountPlaylist: (id) => readEnqueue(() => accountPlaylistLocked(id)),
     reconnect: () => enqueue(reconnectLocked),
     close: () => enqueue(closeLocked),
-    caps: () => enqueue(capsLocked),
+    caps: () => capsLocked(),
     diagnostics: () => diagnosticsLocked()
   };
 }
