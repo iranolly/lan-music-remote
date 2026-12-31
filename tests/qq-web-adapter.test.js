@@ -195,6 +195,13 @@ function createFakeWorld(overrides = {}) {
         return { ok: true, clicked: true, buttonText: '开始播放', x: 123.5, y: 456.5 };
       },
       async activateOfficialPrompt(expression) {
+        if (String(expression).includes('/* op:play */')) {
+          this.activationCalls.push({ expression, userActivatedBefore: Boolean(this.state.userActivated) });
+          if (!this.alive) throw new CdpError('browser-disconnected', '连接已断开');
+          this.state.userActivated = true;
+          this.state.playing = true;
+          return { ok: true, method: 'media' };
+        }
         if (!String(expression).includes('/* op:official-prompt-click */')) throw new Error('unexpected user gesture expression');
         this.activationCalls.push({ expression, userActivatedBefore: Boolean(this.state.userActivated) });
         if (!this.alive) throw new CdpError('browser-disconnected', '连接已断开');
@@ -2426,5 +2433,78 @@ test('QQ Chrome 首次提示点击：关闭受控点击时仍如实返回需手�
     assert.equal(session.queueSyncs.length, 0);
   } finally {
     await adapter.close();
+  }
+});
+
+test('QQ Chrome 伴唱重启声音：inPlace 原地续播当前曲，不走首播提示或重载页面', async () => {
+  const world = createFakeWorld({
+    pageState: {
+      mid: WARPATH,
+      playing: false,
+      position: 42,
+      userActivated: false,
+      flags: { autoplayBlocked: true },
+      queue: [WARPATH, NEXT_TRACK]
+    }
+  });
+  const opts = fastOptions({
+    enabled: true,
+    preserveDocument: true,
+    requireObservedAutoplayBlock: true,
+    allowOfficialPromptClick: true,
+    sessionFactory: world.factory
+  });
+  const adapter = createQQWebAdapter(opts);
+  try {
+    await adapter.start();
+    const initial = await adapter.status();
+    assert.equal(initial.mid, WARPATH, JSON.stringify(initial));
+    const session = world.sessions[0];
+    session.navigateCalls.length = 0;
+    const resumed = await adapter.act('play', { inPlace: true });
+    assert.equal(resumed.ok, true, JSON.stringify(resumed));
+    assert.equal(resumed.playing, true);
+    assert.equal(resumed.verified, true);
+    assert.equal(resumed.mid, WARPATH);
+    assert.ok(resumed.positionDelta > 0.1, '应确认进度继续推进');
+    assert.equal(session.activationCalls.length, 1, '未激活页面用一次带用户手势的页面内 play()');
+    assert.ok(session.activationCalls[0].expression.includes('/* op:play */'));
+    assert.equal(session.activationCalls[0].userActivatedBefore, false);
+    assert.equal(session.navigateCalls.length, 0, '原地续播不应重载或导航页面');
+    assert.equal(session.queueSyncs.length, 0, '原地续播不应改动播放队列');
+  } finally {
+    await adapter.close().catch(() => {});
+    cleanup(opts.profileDir);
+  }
+
+  // 已激活页面：直接调媒体 play()，不使用手势注入。
+  const activeWorld = createFakeWorld({
+    pageState: {
+      mid: WARPATH,
+      playing: false,
+      position: 60,
+      userActivated: true,
+      flags: {},
+      queue: [WARPATH, NEXT_TRACK]
+    }
+  });
+  const activeOpts = fastOptions({ enabled: true, preserveDocument: true, sessionFactory: activeWorld.factory });
+  const activeAdapter = createQQWebAdapter(activeOpts);
+  try {
+    await activeAdapter.start();
+    const initial = await activeAdapter.status();
+    assert.equal(initial.mid, WARPATH, JSON.stringify(initial));
+    const activeSession = activeWorld.sessions[0];
+    activeSession.navigateCalls.length = 0;
+    const resumed = await activeAdapter.act('play', { inPlace: true });
+    assert.equal(resumed.ok, true, JSON.stringify(resumed));
+    assert.equal(resumed.playing, true);
+    assert.equal(resumed.verified, true);
+    assert.equal(resumed.mid, WARPATH);
+    assert.equal(activeSession.activationCalls.length, 0);
+    assert.equal(activeSession.navigateCalls.length, 0);
+  } finally {
+    await activeAdapter.close().catch(() => {});
+    cleanup(activeOpts.profileDir);
   }
 });

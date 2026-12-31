@@ -334,13 +334,25 @@ function makeSession(options = {}) {
         return true;
       }
       if (operation === 'act') {
-        if (String(expression).includes('"pause"')) {
+        const actArg = expression.match(/\)\("act",\s*"([^"]+)"\)/)?.[1] || '';
+        if (actArg === 'pause') {
           calls.pause++;
           state.playing = false;
           state.blocked = false;
           return true;
         }
-        if (String(expression).includes('"next"') || String(expression).includes('"prev"')) {
+        if (actArg === 'play') {
+          if (options.actPlayBlockedWhenInactive && !state.activated) {
+            state.blocked = true;
+            return true;
+          }
+          state.playing = true;
+          state.blocked = false;
+          state.progress = true;
+          if (state.position < 1) state.position = 1;
+          return true;
+        }
+        if (actArg === 'next' || actArg === 'prev') {
           calls.switchAct++;
           state.id = options.nextTrack || '126';
           state.position = 0;
@@ -384,6 +396,17 @@ function makeSession(options = {}) {
     async activateOfficialPrompt(expression) {
       if (dead) throw Object.assign(new Error('closed'), { code: 'page-closed' });
       const operation = expression.match(/\)\("([\w-]+)"/)?.[1];
+      if (operation === 'act' && /\)\("act",\s*"play"\)/.test(expression)) {
+        calls.gestures++;
+        if (options.gesturePlayBlocked) return false;
+        calls.clicks++;
+        state.activated = true;
+        state.blocked = false;
+        state.playing = true;
+        state.progress = true;
+        if (state.position < 1) state.position = 1;
+        return true;
+      }
       if (operation !== 'play-button-click') throw new Error('unexpected gesture operation: ' + operation);
       const targetId = expression.match(/"id":"([^"]+)"/)?.[1] || '125';
       calls.gestures++;
@@ -509,6 +532,45 @@ test('网易云首播：重启后当前曲停在未激活状态时，手机按�
   assert.equal(result2.clickCount, 1);
   assert.equal(fresh.calls.gestures, 1);
   assert.equal(fresh.calls.clicks, 1);
+});
+
+test('网易云伴唱重启声音：原地续播当前曲，不走 playItem 重播', async () => {
+  // 未激活页面：暂停后用一次带手势的页面内播放点击续播，进度接着走。
+  const t = makeSession({ initialId: '125', playing: true, position: 42, progress: true, activated: false });
+  const web = createNeteaseWeb(() => t.session, { allowFirstPlayClick: true, pollMs: 1, verifyMs: 220 });
+  const before = await web.status();
+  assert.equal(before.playing, true);
+  assert.equal(before.activated, false);
+  assert.equal((await web.act('pause')).ok, true);
+  const resumed = await web.resumeInPlace();
+  assert.equal(resumed.ok, true, JSON.stringify(resumed));
+  assert.equal(resumed.playing, true);
+  assert.equal(resumed.id, '125');
+  assert.equal(resumed.verified, true);
+  assert.ok(resumed.position >= 43, `应从暂停位置继续而不是回到开头：${resumed.position}`);
+  assert.equal(t.calls.playItem, 0, '不得走 playItem 重新播放当前曲');
+  assert.equal(t.calls.gestures, 1, '未激活页面应使用一次带用户手势的页面内播放点击');
+  assert.equal(t.calls.pause, 1);
+
+  // 已激活页面：直接点官网播放栏控件，不需要手势点击。
+  const active = makeSession({ initialId: '999', playing: true, position: 30, progress: true, activated: true });
+  const web2 = createNeteaseWeb(() => active.session, { allowFirstPlayClick: true, pollMs: 1, verifyMs: 220 });
+  assert.equal((await web2.act('pause')).ok, true);
+  const resumed2 = await web2.resumeInPlace();
+  assert.equal(resumed2.ok, true, JSON.stringify(resumed2));
+  assert.equal(resumed2.id, '999');
+  assert.ok(resumed2.position >= 31, `已激活页面也应原地续播：${resumed2.position}`);
+  assert.equal(active.calls.playItem, 0);
+  assert.equal(active.calls.gestures, 0);
+
+  // 手势点击也未能点下控件：如实失败，不回退到 playItem 重播。
+  const blocked = makeSession({ initialId: '125', playing: true, position: 20, progress: true, activated: false, gesturePlayBlocked: true });
+  const web3 = createNeteaseWeb(() => blocked.session, { allowFirstPlayClick: true, pollMs: 1, verifyMs: 120 });
+  assert.equal((await web3.act('pause')).ok, true);
+  const failed = await web3.resumeInPlace();
+  assert.equal(failed.ok, false);
+  assert.equal(failed.playing, false);
+  assert.equal(blocked.calls.playItem, 0);
 });
 
 test('网易云首播边界：旧曲未切换、错曲、点击超时/断开/登录过期都不假成功且不重试', async () => {

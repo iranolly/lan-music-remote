@@ -3355,6 +3355,67 @@ function createQQWebAdapter(options = {}) {
     return clickedResult;
   }
 
+  // 伴唱采集重启声音输出时使用：原地续播当前曲（媒体元素 play 或官网播放控件），
+  // 不走首播提示点击或目标曲重播路径。页面未激活时用一次带用户手势的页面内 play()。
+  async function resumeInPlace() {
+    const beforeSnap = await readSnapshotResilientLocked();
+    const beforeState = normalizeState(beforeSnap, { action: 'play' });
+    if (beforeState.loginRequired || beforeSnap.flags.restricted || beforeSnap.flags.playbackError) {
+      return { ...beforeState, ok: false, action: 'play' };
+    }
+    if (beforeState.playing) {
+      const verified = await waitForProgressLocked();
+      if (verified.ok) {
+        return { ...verified.state, ok: true, action: 'play', verified: true, already: true, positionDelta: verified.delta };
+      }
+      return {
+        ...(verified.state || beforeState), ok: false, action: 'play',
+        code: verified.code || 'progress-not-verified',
+        error: (verified.state && verified.state.error) || '播放进度未推进'
+      };
+    }
+    const useGesture = beforeSnap.userActivated !== true && session && typeof session.activateOfficialPrompt === 'function';
+    let response;
+    try {
+      if (useGesture) {
+        response = await session.activateOfficialPrompt(actionExpression(origin, '/* op:play */', pagePlay), {
+          awaitPromise: true, timeout: evaluateTimeoutMs
+        });
+      } else {
+        response = await runPageAction('/* op:play */', pagePlay, { awaitPromise: true });
+      }
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+      response = { ok: false, code: (error && error.code) || 'playback-failed' };
+    }
+    if (!response || response.ok === false) {
+      const afterSnap = await safeReadSnapshotDirect();
+      const state = afterSnap ? normalizeState(afterSnap) : beforeState;
+      const code = (response && response.code) || 'playback-failed';
+      let error = '无法开始播放';
+      if (code === 'needs-user-gesture') error = '浏览器要求先在官网页面手动点一次播放';
+      else if (code === 'media-error') error = '媒体播放出错';
+      else if (code === 'ambiguous-media') error = '页面中存在多个媒体播放器，无法安全控制';
+      else if (state.error) error = state.error;
+      return { ...state, ok: false, action: 'play', code, error };
+    }
+    const verified = await waitForProgressLocked();
+    if (!verified.ok) {
+      const latest = await safeReadSnapshotDirect();
+      const state = latest ? normalizeState(latest) : (verified.state || beforeState);
+      if (latest && ((latest.flags.autoplayBlocked && latest.userActivated !== true) ||
+        (preserveDocument && latest.userActivated === false && firstPlayBlocked(latest)))) {
+        return { ...state, ok: false, action: 'play', code: 'needs-user-gesture', error: '浏览器要求先在官网页面手动点一次播放' };
+      }
+      return {
+        ...state, ok: false, action: 'play', verified: false,
+        code: (verified.state && verified.state.code) || state.code || 'playback-not-verified',
+        error: state.error || '播放已请求，但未观察到连续进度'
+      };
+    }
+    return { ...verified.state, ok: true, action: 'play', verified: true, already: false, positionDelta: verified.delta };
+  }
+
   async function actionPlayLocked(context = {}) {
     const beforeSnap = await readSnapshotResilientLocked();
     const beforeState = normalizeState(beforeSnap);
@@ -4471,6 +4532,7 @@ function createQQWebAdapter(options = {}) {
       }
       if (actionName === 'pause') return await actionPauseLocked();
       if (actionName === 'play') {
+        if (context && context.inPlace === true) return await resumeInPlace();
         // /api/play 的选曲首播自带 officialPromptClick 上下文，沿用原流程；
         // 播放坞“播放”等直接调用在这里补上同一套受控官方提示点击。
         if (!(context && context.officialPromptClick === true) && canAutoClickOfficialPrompt()) {
