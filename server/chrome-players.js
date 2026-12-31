@@ -83,10 +83,10 @@ async function openChromePlayer(source, options = {}) {
   if (!site || !Object.hasOwn(SITES, source)) throw new Error('不支持的音乐来源');
   const platform = options.platform || process.platform;
   if (!['win32', 'darwin'].includes(platform)) throw new Error('专用 Chrome 播放器支持 Windows 和 macOS');
-  const executablePath = browserCandidates({ ...options, platform }).find(candidate =>
+  const executableCandidates = browserCandidates({ ...options, platform }).filter(candidate =>
     /[/\\](chrome\.exe|Google Chrome|Google Chrome for Testing)$/i.test(candidate) &&
     (options.exists || fs.existsSync)(candidate));
-  if (!executablePath) {
+  if (!executableCandidates.length) {
     throw new Error(platform === 'darwin'
       ? '未找到 Google Chrome 或 Chrome for Testing，请确认已安装到“应用程序”文件夹'
       : '未找到 Google Chrome 或 Chrome for Testing，请确认电脑已安装 Chrome');
@@ -108,21 +108,53 @@ async function openChromePlayer(source, options = {}) {
     throw new Error('专用 Chrome 配置目录指向了其他位置，请恢复为项目目录');
   }
   const createSession = options.createSession || createBrowserSession;
-  const startSession = () => createSession({
-    executablePath, profileDir, platform, headed: true, muteAudio: false, observeAutoplay: true,
-    allowInputClick: options.allowInputClick === true,
-    nonActivating: options.nonActivating === true
-  });
-  let session;
-  try {
-    session = await startSession();
-  } catch (error) {
-    if (!error || error.code !== 'browser-start-failed') throw error;
-    // 首次启动偶发握手超时或浏览器还没就绪时重试一次；配置真的被占用会再次失败并如实提示。
-    const retryDelayMs = options.retryDelayMs !== undefined ? Math.max(0, Number(options.retryDelayMs) || 0) : 500;
-    await delay(retryDelayMs);
-    session = await startSession();
+  const retryDelayMs = options.retryDelayMs !== undefined ? Math.max(0, Number(options.retryDelayMs) || 0) : 500;
+  const fallbackCodes = new Set(['browser-start-failed', 'page-not-ready', 'browser-disconnected', 'browser-timeout']);
+  const candidateKind = candidate => (/Google Chrome for Testing$/i.test(candidate)
+    ? 'chrome-for-testing'
+    : /msedge\.exe$/i.test(candidate) ? 'edge' : 'chrome');
+  const candidatesToTry = [];
+  const seenKinds = new Set();
+  for (const candidate of executableCandidates) {
+    const kind = candidateKind(candidate);
+    if (seenKinds.has(kind)) continue;
+    seenKinds.add(kind);
+    candidatesToTry.push(candidate);
   }
+  let session = null;
+  let lastStartError = null;
+  for (let i = 0; i < candidatesToTry.length && !session; i++) {
+    const executablePath = candidatesToTry[i];
+    const hasNextCandidate = i < candidatesToTry.length - 1;
+    const startSession = () => createSession({
+      executablePath, profileDir, platform, headed: true, muteAudio: false, observeAutoplay: true,
+      allowInputClick: options.allowInputClick === true,
+      nonActivating: options.nonActivating === true
+    });
+    try {
+      session = await startSession();
+    } catch (error) {
+      if (!error || error.code !== 'browser-start-failed') {
+        if (hasNextCandidate && error && fallbackCodes.has(error.code)) {
+          lastStartError = error;
+          continue;
+        }
+        throw error;
+      }
+      // 首次启动偶发握手超时或浏览器还没就绪时重试一次；配置真的被占用会再次失败并如实提示。
+      await delay(retryDelayMs);
+      try {
+        session = await startSession();
+      } catch (retryError) {
+        if (hasNextCandidate && retryError && fallbackCodes.has(retryError.code)) {
+          lastStartError = retryError;
+          continue;
+        }
+        throw retryError;
+      }
+    }
+  }
+  if (!session) throw lastStartError || new Error('专用浏览器启动失败');
   let mediaHold = null;
   let failed = false;
   try {
