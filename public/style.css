@@ -381,7 +381,9 @@ body.is-reordering { user-select: none; -webkit-user-select: none; }
   grid-column: 3; grid-row: 1; justify-self: end; max-width: 100%; display: flex; align-items: center; justify-content: flex-end; gap: 6px; height: 16px; min-width: 0;
 }
 
-/* 原唱/伴唱切换：位于歌名与作者之间，只在歌词展开时滑出；收起时宽度归零并让出中间位置。 */
+/* 原唱/伴唱切换：图标按钮位于歌名与作者之间，只在歌词展开时滑出；收起时宽度归零并让出中间位置。
+   展开时歌名列略宽于作者列，避免歌曲名因中间控件而提前换行。 */
+.dock.lyrics-open .dock-info { grid-template-columns: minmax(0, 1fr) auto fit-content(35%); }
 .karaoke-toggle {
   grid-column: 2; grid-row: 1; position: relative; display: inline-flex; align-items: center; justify-content: center;
   width: 0; height: 28px; padding: 0; margin: 0; flex: 0 0 auto; min-width: 0; overflow: hidden;
@@ -390,43 +392,33 @@ body.is-reordering { user-select: none; -webkit-user-select: none; }
   font: inherit; cursor: pointer; opacity: 0; visibility: hidden; pointer-events: none;
   transform: translateY(4px) scale(.94); -webkit-tap-highlight-color: transparent; touch-action: manipulation;
   transition: width .28s cubic-bezier(.22, .8, .25, 1), opacity .16s ease, transform .24s cubic-bezier(.22, .8, .25, 1),
-    visibility 0s linear .28s, box-shadow .2s ease, background-color .2s ease;
+    visibility 0s linear .28s, box-shadow .2s ease, background-color .2s ease, color .2s ease;
 }
 .karaoke-toggle[hidden] { display: none; }
 .dock.lyrics-open .karaoke-toggle {
-  width: 96px; opacity: 1; visibility: visible; pointer-events: auto; transform: none;
+  width: 28px; opacity: 1; visibility: visible; pointer-events: auto; transform: none;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1); background: rgba(255, 255, 255, .055);
   transition: width .3s cubic-bezier(.22, .8, .25, 1), opacity .2s ease .04s, transform .3s cubic-bezier(.22, .8, .25, 1),
-    visibility 0s linear 0s, box-shadow .2s ease, background-color .2s ease;
+    visibility 0s linear 0s, box-shadow .2s ease, background-color .2s ease, color .2s ease;
 }
-.karaoke-track {
-  position: relative; display: grid; grid-template-columns: 1fr 1fr; align-items: center;
-  width: 100%; height: 100%; border-radius: inherit;
+.karaoke-icon {
+  position: absolute; inset: 0; margin: auto; width: 16px; height: 16px; display: block;
+  opacity: 0; transform: scale(.8);
+  transition: opacity .16s ease, transform .2s ease;
 }
-.karaoke-thumb {
-  position: absolute; top: 2px; left: 2px; width: calc(50% - 2px); height: calc(100% - 4px); border-radius: 999px;
-  background: #3d4550; box-shadow: 0 1px 4px rgba(0, 0, 0, .32);
-  transition: transform .26s cubic-bezier(.22, .8, .25, 1), background-color .2s ease, box-shadow .2s ease;
-}
-.karaoke-option {
-  position: relative; z-index: 1; text-align: center; font-size: 12px; font-weight: 600; line-height: 1;
-  color: var(--dim); user-select: none; transition: color .2s ease;
-}
-.karaoke-option-original { color: var(--fg); }
+.karaoke-icon-original { opacity: 1; transform: none; }
 .karaoke-toggle[aria-checked="true"] {
-  box-shadow: inset 0 0 0 1px rgba(30, 215, 96, .34); background: rgba(30, 215, 96, .12);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px rgba(30, 215, 96, .4); background: rgba(30, 215, 96, .14);
 }
-.karaoke-toggle[aria-checked="true"] .karaoke-thumb {
-  transform: translateX(100%); background: var(--accent); box-shadow: 0 2px 10px rgba(30, 215, 96, .32);
-}
-.karaoke-toggle[aria-checked="true"] .karaoke-option-original { color: var(--dim); }
-.karaoke-toggle[aria-checked="true"] .karaoke-option-accompaniment { color: #07160c; }
+.karaoke-toggle[aria-checked="true"] .karaoke-icon-original { opacity: 0; transform: scale(.8); }
+.karaoke-toggle[aria-checked="true"] .karaoke-icon-accompaniment { opacity: 1; transform: none; }
 .dock.lyrics-open .karaoke-toggle:active { transform: scale(.97); }
 .karaoke-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .karaoke-toggle:disabled, .karaoke-toggle.is-busy { cursor: default; }
 .karaoke-toggle:disabled { opacity: .5; }
 .dock.lyrics-open .karaoke-toggle.is-busy { opacity: 1; }
-.karaoke-toggle.is-busy .karaoke-thumb { animation: karaoke-breathe .8s ease-in-out infinite alternate; }
+.karaoke-toggle.is-busy .karaoke-icon { animation: karaoke-breathe .8s ease-in-out infinite alternate; }
 @keyframes karaoke-breathe { from { filter: brightness(.88); } to { filter: brightness(1.22); } }
 .dock .artist {
   flex: 0 1 auto; min-width: 0; color: var(--dim); font-size: 12px; line-height: 16px; height: 16px; margin: 0; min-height: 0;
@@ -574,7 +566,7 @@ body.is-reordering { user-select: none; -webkit-user-select: none; }
     font-size: 14px; line-height: 17px; height: 17px; -webkit-line-clamp: 1;
   }
   .dock.lyrics-open .dock-sub { height: 15px; max-width: 100%; gap: 5px; }
-  .dock.lyrics-open .karaoke-toggle { width: 88px; height: 26px; }
+  .dock.lyrics-open .karaoke-toggle { width: 26px; height: 26px; }
   .dock.lyrics-open .dock-sub .artist { font-size: 11px; line-height: 15px; height: 15px; }
   .dock.lyrics-open .lyrics-panel { margin-top: 0; }
   .dock.lyrics-open .lyrics-scroll { height: var(--lyrics-height); }
@@ -702,8 +694,8 @@ body.is-reordering { user-select: none; -webkit-user-select: none; }
 @media (max-width: 340px) {
   .dock { padding-left: 12px; padding-right: 12px; }
   .transport { column-gap: 6px; }
-  .dock.lyrics-open .karaoke-toggle { width: 82px; }
-  .karaoke-option { font-size: 11px; }
+  .dock.lyrics-open .karaoke-toggle { width: 26px; height: 26px; }
+  .karaoke-icon { width: 15px; height: 15px; }
 }
 @media (hover: hover) and (pointer: fine) {
   .dock.lyrics-open .karaoke-toggle:hover {
@@ -838,12 +830,13 @@ body.is-reordering { user-select: none; -webkit-user-select: none; }
   .dock-info { height: 69px; gap: 12px; justify-content: space-between; }
   .dock .song { font-size: 20px; line-height: 23px; height: auto; max-height: 46px; }
   .dock-sub { height: 18px; max-width: 100%; gap: 7px; }
-  .dock.lyrics-open .karaoke-toggle { width: 104px; height: 30px; }
+  .dock.lyrics-open .karaoke-toggle { width: 28px; height: 28px; }
+  .karaoke-icon { width: 16px; height: 16px; }
   .dock .artist { font-size: 13.5px; line-height: 18px; height: 18px; }
   .sound-source { height: 18px; gap: 3px; }
   .sound-source .brand { width: 18px; height: 18px; }
   .dock.lyrics-open .dock-main { height: 46px; flex-basis: 46px; }
-  .dock.lyrics-open .dock-info { height: 46px; gap: 10px; }
+  .dock.lyrics-open .dock-info { height: 46px; gap: 7px; }
 
   .lyrics-line { font-size: 17px; padding-inline: 12px; }
   .lyrics-head p { font-size: 12px; }

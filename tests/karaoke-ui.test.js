@@ -36,14 +36,18 @@ function readToggleExpr() {
     const song = document.getElementById('song');
     const sub = document.querySelector('.dock-sub');
     const artist = document.getElementById('artist');
-    const thumb = btn.querySelector('.karaoke-thumb');
     const br = btn.getBoundingClientRect();
     const sr = song.getBoundingClientRect();
     const subR = sub.getBoundingClientRect();
     const ar = artist.getBoundingClientRect();
     const dr = dock.getBoundingClientRect();
     const cs = getComputedStyle(btn);
-    const ts = getComputedStyle(thumb);
+    const icons = [...btn.querySelectorAll('.karaoke-icon')].map(el => ({
+      name: el.classList.contains('karaoke-icon-original') ? 'original' : 'accompaniment',
+      opacity: Number(getComputedStyle(el).opacity),
+      width: el.getBoundingClientRect().width,
+      height: el.getBoundingClientRect().height
+    }));
     return {
       hidden: btn.hidden,
       checked: btn.getAttribute('aria-checked'),
@@ -56,16 +60,17 @@ function readToggleExpr() {
       dockOpen: dock.classList.contains('lyrics-open'),
       dockHeight: dr.height,
       btn: { left: br.left, right: br.right, top: br.top, bottom: br.bottom, width: br.width, height: br.height, cx: br.left + br.width / 2, cy: br.top + br.height / 2 },
-      song: { left: sr.left, right: sr.right, top: sr.top, bottom: sr.bottom, cy: sr.top + sr.height / 2 },
+      song: { left: sr.left, right: sr.right, top: sr.top, bottom: sr.bottom, width: sr.width, height: sr.height, cy: sr.top + sr.height / 2 },
       sub: { left: subR.left, right: subR.right, top: subR.top, bottom: subR.bottom, cy: subR.top + subR.height / 2 },
       artist: { right: ar.right, top: ar.top, bottom: ar.bottom, cy: ar.top + ar.height / 2 },
       visibility: cs.visibility,
       opacity: Number(cs.opacity),
       display: cs.display,
       transitionProperty: cs.transitionProperty,
-      thumbBg: ts.backgroundColor,
-      thumbTransform: ts.transform,
-      labels: [...btn.querySelectorAll('.karaoke-option')].map(el => el.textContent),
+      color: cs.color,
+      background: cs.backgroundColor,
+      icons,
+      visibleIcons: icons.filter(icon => icon.opacity >= 0.99).map(icon => icon.name),
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       controlsInView: ['prev', 'toggle', 'next', 'seek'].every(id => {
         const r = document.getElementById(id).getBoundingClientRect();
@@ -96,7 +101,7 @@ test('伴唱切换：只在歌词展开时出现，点按真实接口并读回�
     assert.equal(closed.transitionProperty.includes('width'), true, '切换控件应有宽度过渡');
     const closedRightGap = await browser.evalJs("document.getElementById('playerDock').getBoundingClientRect().right - document.getElementById('artist').getBoundingClientRect().right");
     assert.ok(closedRightGap >= 12 && closedRightGap <= 20, `收起时作者仍应靠右：${closedRightGap}`);
-    assert.deepEqual(closed.labels, ['原唱', '伴唱']);
+    assert.equal(closed.icons.length, 2, '图标按钮包含原唱/伴唱两个状态图标');
 
     // 展开歌词，切换控件在歌名与作者之间滑出。
     await browser.evalJs("document.getElementById('lyricsHandle').click()");
@@ -105,8 +110,10 @@ test('伴唱切换：只在歌词展开时出现，点按真实接口并读回�
     const open = await browser.evalJs(readToggleExpr());
     assert.equal(open.visibility, 'visible');
     assert.ok(open.opacity >= 0.99);
-    assert.ok(Math.abs(open.btn.width - 96) <= 1, `手机展开后切换控件宽度应到位：${open.btn.width}`);
+    assert.ok(Math.abs(open.btn.width - 28) <= 1, `手机展开后切换控件宽度应到位：${open.btn.width}`);
     assert.ok(Math.abs(open.btn.height - 28) <= 1, `手机展开后切换控件高度应到位：${open.btn.height}`);
+    assert.deepEqual(open.visibleIcons, ['original'], '原唱状态只显示麦克风图标');
+    assert.ok(open.song.height <= 20, `普通歌名在图标按钮旁不应换行：${open.song.height}`);
     assert.equal(open.checked, 'false');
     assert.equal(open.disabled, false);
     assert.equal(open.ariaHidden, 'false');
@@ -140,10 +147,12 @@ test('伴唱切换：只在歌词展开时出现，点按真实接口并读回�
     const firstCalls = fx.calls.filter(c => c.path === '/api/karaoke');
     assert.equal(firstCalls.length, 1);
     assert.deepEqual(firstCalls[0].body, { platform: 'ne', on: true });
-    assert.equal(on.thumbBg, 'rgb(30, 215, 96)', '伴唱态滑块应以强调色显示');
-    const thumbMove = /matrix\(([^)]+)\)/.exec(on.thumbTransform);
-    const thumbTx = thumbMove ? Number(thumbMove[1].split(',')[4]) : NaN;
-    assert.ok(thumbTx >= 44 && thumbTx <= 48, `滑块应滑到右侧：${on.thumbTransform}`);
+    assert.equal(on.color, 'rgb(30, 215, 96)', '伴唱态图标应以强调色显示');
+    assert.deepEqual(on.visibleIcons, ['accompaniment'], '伴唱状态只显示音符图标');
+    const onOriginal = on.icons.find(icon => icon.name === 'original');
+    const onAccompaniment = on.icons.find(icon => icon.name === 'accompaniment');
+    assert.equal(onOriginal.opacity, 0);
+    assert.equal(onAccompaniment.opacity, 1);
 
     // 轮询到服务端真实状态后保持开启，不闪回原唱。
     await sleep(750);
@@ -205,7 +214,7 @@ test('伴唱切换：只在歌词展开时出现，点按真实接口并读回�
       }
       return out;
     })()`);
-    const collapsing = collapseSamples.filter(s => !s.open && s.w > 0.5 && s.w < 95.5);
+    const collapsing = collapseSamples.filter(s => !s.open && s.w > 0.5 && s.w < 27.5);
     assert.ok(collapsing.length >= 2, `收起时应能看到宽度过渡中的采样：${JSON.stringify(collapseSamples)}`);
     const finalClosed = await browser.evalJs(readToggleExpr());
     assert.equal(finalClosed.dockOpen, false);
@@ -236,7 +245,10 @@ test('伴唱切换：桌面宽屏与窄屏附近布局不挤压，展开/收起�
     await sleep(400);
     const wide = await browser.evalJs(readToggleExpr());
     assert.equal(wide.visibility, 'visible');
-    assert.ok(Math.abs(wide.btn.width - 104) <= 1, `宽屏展开后切换控件宽度：${wide.btn.width}`);
+    assert.ok(Math.abs(wide.btn.width - 28) <= 1, `宽屏展开后切换控件宽度：${wide.btn.width}`);
+    assert.deepEqual(wide.visibleIcons, ['original']);
+    assert.ok(wide.song.width > wide.btn.width * 4, `桌面歌名列应获得主要宽度：${JSON.stringify({ song: wide.song.width, btn: wide.btn.width })}`);
+    assert.ok(wide.song.height <= 26, `桌面普通歌名在图标按钮旁不应换行：${wide.song.height}`);
     assert.ok(wide.btn.left >= wide.song.right + 6);
     assert.ok(wide.sub.left >= wide.btn.right + 6);
     assert.ok(Math.abs(wide.btn.cy - wide.song.cy) <= 1.5);
@@ -266,12 +278,12 @@ test('伴唱切换：桌面宽屏与窄屏附近布局不挤压，展开/收起�
         out.push({ phase: 'open', ...read() });
         await wait(25);
         const last = out[out.length - 1];
-        if (last.open && !last.snapping && last.w >= 103.5) break;
+        if (last.open && !last.snapping && last.w >= 27.5) break;
       }
       return out;
     })()`);
-    const closeMid = samples.filter(s => s.phase === 'close' && !s.open && s.w > 0.5 && s.w < 103.5);
-    const openMid = samples.filter(s => s.phase === 'open' && s.open && s.w > 0.5 && s.w < 103.5);
+    const closeMid = samples.filter(s => s.phase === 'close' && !s.open && s.w > 0.5 && s.w < 27.5);
+    const openMid = samples.filter(s => s.phase === 'open' && s.open && s.w > 0.5 && s.w < 27.5);
     assert.ok(closeMid.length >= 2, `收起时应有宽度过渡采样：${JSON.stringify(samples.filter(s => s.phase === 'close'))}`);
     assert.ok(openMid.length >= 1, `展开时应有宽度过渡采样：${JSON.stringify(samples.filter(s => s.phase === 'open'))}`);
 
@@ -281,7 +293,7 @@ test('伴唱切换：桌面宽屏与窄屏附近布局不挤压，展开/收起�
     await sleep(380);
     const landscape = await browser.evalJs(readToggleExpr());
     assert.equal(landscape.visibility, 'visible');
-    assert.ok(Math.abs(landscape.btn.width - 88) <= 1, `横屏控件宽度：${landscape.btn.width}`);
+    assert.ok(Math.abs(landscape.btn.width - 26) <= 1, `横屏控件宽度：${landscape.btn.width}`);
     assert.ok(landscape.btn.top >= 0 && landscape.btn.bottom <= 320, '横屏控件应在视口内');
     assert.ok(landscape.dockHeight <= 270, `横屏歌词卡不应顶出屏幕：${landscape.dockHeight}`);
     assert.equal(landscape.controlsInView, true);
@@ -303,7 +315,7 @@ test('伴唱切换：桌面宽屏与窄屏附近布局不挤压，展开/收起�
     const narrow = await browser.evalJs(readToggleExpr());
     assert.equal(narrow.dockOpen, true, '窄屏应保持歌词展开');
     assert.equal(narrow.visibility, 'visible');
-    assert.ok(Math.abs(narrow.btn.width - 82) <= 1, `320px 下控件宽度：${narrow.btn.width}`);
+    assert.ok(Math.abs(narrow.btn.width - 26) <= 1, `320px 下控件宽度：${narrow.btn.width}`);
     assert.ok(narrow.btn.left >= narrow.song.right + 5, `长歌名不能压到控件：${JSON.stringify({ song: narrow.song, btn: narrow.btn })}`);
     assert.ok(narrow.sub.left >= narrow.btn.right + 5, `长作者不能压到控件：${JSON.stringify({ btn: narrow.btn, sub: narrow.sub })}`);
     assert.ok(narrow.sub.right <= 320 && narrow.btn.top >= 0 && narrow.btn.bottom <= 700);

@@ -163,7 +163,7 @@
 
 - 扩展：`extension/ktv/`（MV3，`tabCapture` + `offscreen` + `tabs`；无 `host_permissions`，不向播放页注入脚本）。service worker 只在本机服务经 CDP `Extensions.triggerAction` 触发后运行，按来源域名找到专用窗口标签页取流；offscreen 用 a2 参数和补偿增益 1.203 实时合成伴唱并输出到系统默认设备。
 - 服务端：`server/karaoke.js` 管理每来源的扩展加载/触发/采集/停止与状态；`server/platform/qq-web-cdp.js` 增加 `Extensions.loadUnpacked` / `triggerAction` / `evaluateInTarget` / `Page.enable` + `Page.frameNavigated` 订阅；`server/index.js` 新增 `POST /api/karaoke`、`/api/state.karaoke`、`/api/caps.karaoke`；`server/chrome-service.js` 负责官网暂停/续播重启和失败回滚。
-- 前端：`public/index.html` + `style.css` + `app.js` 在歌词栏上方（歌名与作者之间）加入「原唱 / 伴唱」开关；仅歌词展开时滑出，收起时宽度/透明度归零并让出布局；两站各自显示开关状态，失败提示并回到真实状态。
+- 前端：`public/index.html` + `style.css` + `app.js` 在歌词栏上方（歌名与作者之间）加入紧凑的原唱/伴唱图标按钮（麦克风/音符，伴唱态用强调色）；仅歌词展开时滑出，收起时宽度/透明度归零并让出布局；展开时歌名列获得主要宽度；两站各自显示开关状态，失败提示并回到真实状态。
 
 ### 7.1 真机联调记录（Windows 11 + Chrome 159 + 产品 `--remote-debugging-pipe` 会话）
 

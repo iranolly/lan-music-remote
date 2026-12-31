@@ -54,11 +54,8 @@
       <div class="dock-info">
         <div class="song" id="song">正在读取播放状态…</div>
         <button class="karaoke-toggle" id="karaokeToggle" type="button" role="switch" aria-checked="false" aria-label="伴唱模式" title="切换到伴唱" tabindex="-1" aria-hidden="true" hidden>
-          <span class="karaoke-track" aria-hidden="true">
-            <span class="karaoke-thumb"></span>
-            <span class="karaoke-option karaoke-option-original">原唱</span>
-            <span class="karaoke-option karaoke-option-accompaniment">伴唱</span>
-          </span>
+          <svg class="karaoke-icon karaoke-icon-original" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="11" rx="3" /><path d="M5 10a7 7 0 0 0 14 0" /><path d="M12 17v5" /><path d="M8 22h8" /></svg>
+          <svg class="karaoke-icon karaoke-icon-accompaniment" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></svg>
         </button>
         <div class="dock-sub">
           <div class="sound-source" id="soundSource" data-source="none" role="status" aria-live="polite" aria-label="正在读取电脑状态…">
