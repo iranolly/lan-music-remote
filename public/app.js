@@ -121,10 +121,16 @@ let queueFollowGuard = null;
 let localQueueActionAt = 0;
 let queueView = null;
 let queueWindowSyncRaf = 0;
+let playlistWindow = null;
+let playlistWindowSyncRaf = 0;
 // 长队列只渲染当前视口附近的行，滚动时按块替换；完整歌曲数据仍保留在 queueData.items 中。
 const QUEUE_ROW_HEIGHT = 60;
 const QUEUE_CHUNK = 60;
 const QUEUE_FULL_RENDER_LIMIT = 180;
+// 歌单详情同样只渲染视口附近的行，避免上千首时首次渲染、滚动和点击都卡顿。
+const PLAYLIST_ROW_HEIGHT = 60;
+const PLAYLIST_CHUNK = 60;
+const PLAYLIST_FULL_RENDER_LIMIT = 120;
 // 其他端切歌后给页面一点反应时间，再在不打扰用户操作的前提下跟随到新的当前歌曲。
 const QUEUE_FOLLOW_DELAY_MS = 400;
 const QUEUE_LOCAL_ACTION_MS = 2500;
@@ -3426,6 +3432,97 @@ async function playAll(id, index, button) {
   }
 }
 
+function playlistRowHtml(s, i, selectedPlatform, webQq, canPlayTrack) {
+  const missingMid = webQq && !s.mid;
+  const addId = String(s.mid || s.id || '');
+  const added = isQueueKeyKnown(selectedPlatform, s);
+  return `
+        <li data-index="${i}" data-track-key="${esc(queueKeyFor(selectedPlatform, s))}">
+          <button class="track-btn" data-index="${i}"${canPlayTrack && !missingMid ? '' : ' disabled'} aria-label="${missingMid ? '缺少官方歌曲标识，暂不能播放 ' : '播放 '}${esc(s.name)}"${missingMid ? ' title="缺少官方歌曲标识"' : ''}>
+            <span class="idx">${String(i + 1).padStart(2, '0')}</span>
+            <span class="t">
+              <div class="name">${esc(s.name)}</div>
+              <div class="a">${esc(s.artist || '')}${s.dur ? ' · ' + mmss(s.dur) : ''}${missingMid ? ' · 缺少官方歌曲标识' : ''}</div>
+            </span>
+          </button>
+          ${queueAddButtonHtml(addId, s.name, !addId, added)}
+        </li>`;
+}
+
+function bindPlaylistRows(selectedPlatform, playlistId, canPlayTrack) {
+  const detail = $('detail');
+  if (!detail) return;
+  bindQueueAddButtons(detail, selectedPlatform);
+  if (!canPlayTrack) return;
+  detail.querySelectorAll('.songlist .track-btn').forEach(el => {
+    el.onclick = () => playAll(playlistId, Number(el.dataset.index), el);
+  });
+}
+
+function playlistWindowRange(centerIndex, total) {
+  if (!total) return { start: 0, end: 0 };
+  if (total <= PLAYLIST_FULL_RENDER_LIMIT) return { start: 0, end: total };
+  const span = PLAYLIST_CHUNK * 3;
+  const center = Math.max(0, Math.min(total - 1, Number(centerIndex) || 0));
+  const centerChunk = Math.floor(center / PLAYLIST_CHUNK);
+  let start = Math.max(0, (centerChunk - 1) * PLAYLIST_CHUNK);
+  if (start + span > total) start = Math.max(0, total - span);
+  return { start, end: Math.min(total, start + span) };
+}
+
+function renderPlaylistWindowRange(start, end) {
+  const view = playlistWindow;
+  if (!view || !Array.isArray(view.songs)) return;
+  const list = $('detail').querySelector('.songlist');
+  if (!list) return;
+  const total = view.songs.length;
+  const from = Math.max(0, Math.min(total, Math.floor(start)));
+  const to = Math.max(from, Math.min(total, Math.floor(end)));
+  let html = '';
+  if (from > 0) html += `<li class="playlist-spacer" aria-hidden="true" style="height:${from * PLAYLIST_ROW_HEIGHT}px"></li>`;
+  for (let i = from; i < to; i++) {
+    html += playlistRowHtml(view.songs[i], i, view.platform, view.webQq, view.canPlayTrack);
+  }
+  if (to < total) html += `<li class="playlist-spacer" aria-hidden="true" style="height:${(total - to) * PLAYLIST_ROW_HEIGHT}px"></li>`;
+  list.innerHTML = html;
+  view.start = from;
+  view.end = to;
+  bindPlaylistRows(view.platform, view.id, view.canPlayTrack);
+  applyQueueMarkers(view.platform);
+}
+
+function syncPlaylistWindowToScroll(force = false) {
+  const view = playlistWindow;
+  if (!view || !Array.isArray(view.songs) || $('detail').hidden) return false;
+  const list = $('detail').querySelector('.songlist');
+  if (!list) return false;
+  const total = view.songs.length;
+  if (total <= PLAYLIST_FULL_RENDER_LIMIT) return false;
+  const scrollY = window.scrollY || 0;
+  const listTop = list.getBoundingClientRect().top + scrollY + 1;
+  const center = Math.floor(((scrollY + window.innerHeight / 2) - listTop) / PLAYLIST_ROW_HEIGHT);
+  const range = playlistWindowRange(center, total);
+  if (range.start === view.start && range.end === view.end) return false;
+  if (!force) {
+    const firstVisible = Math.floor((scrollY - listTop) / PLAYLIST_ROW_HEIGHT);
+    const lastVisible = Math.ceil((scrollY + window.innerHeight - listTop) / PLAYLIST_ROW_HEIGHT);
+    const margin = 8;
+    const coveredTop = firstVisible >= view.start + (view.start === 0 ? 0 : margin);
+    const coveredBottom = lastVisible <= view.end - (view.end === total ? 0 : margin);
+    if (coveredTop && coveredBottom) return false;
+  }
+  renderPlaylistWindowRange(range.start, range.end);
+  return true;
+}
+
+function schedulePlaylistWindowSync() {
+  if (playlistWindowSyncRaf) return;
+  playlistWindowSyncRaf = requestAnimationFrame(() => {
+    playlistWindowSyncRaf = 0;
+    syncPlaylistWindowToScroll();
+  });
+}
+
 async function openPlaylist(id, options = {}) {
   const detail = $('detail');
   const selectedPlatform = platform;
@@ -3436,6 +3533,7 @@ async function openPlaylist(id, options = {}) {
   clearResultsBusy();
   cancelWindowScroll();
   queueData = null;
+  playlistWindow = null;
   detail.hidden = false;
   $('results').hidden = true;
   detail.innerHTML = '<p class="play-status detail-loading" role="status">正在读取歌单…</p>';
@@ -3445,6 +3543,7 @@ async function openPlaylist(id, options = {}) {
     const btn = $('detailBack');
     if (!btn) return;
     btn.onclick = () => {
+      playlistWindow = null;
       detail.hidden = true;
       detail.innerHTML = '';
       $('results').hidden = false;
@@ -3479,36 +3578,30 @@ async function openPlaylist(id, options = {}) {
       : (songs.length ? '' : '歌单里还没有歌曲');
     const accountTag = account ? '<span class="tag-account">我的歌单</span>' : '';
 
+    const windowed = songs.length > PLAYLIST_FULL_RENDER_LIMIT;
+    const initialEnd = windowed ? Math.min(songs.length, PLAYLIST_CHUNK * 3) : songs.length;
     $('detail').innerHTML = `
       <button type="button" class="back-btn" id="detailBack" aria-label="返回">← 返回</button>
       <h2>${accountTag}${esc(p.name)}</h2>
       <div class="sub">${p.count} 首${p.creator ? ' · ' + esc(p.creator) : ''}</div>
       <p class="play-status" id="playStatus" role="status">${esc(initialStatus)}</p>
-      <ul class="songlist">${songs.map((s, i) => {
-        const missingMid = webQq && !s.mid;
-        const addId = String(s.mid || s.id || '');
-        return `
-        <li data-index="${i}" data-track-key="${esc(queueKeyFor(selectedPlatform, s))}">
-          <button class="track-btn" data-index="${i}"${canPlayTrack && !missingMid ? '' : ' disabled'} aria-label="${missingMid ? '缺少官方歌曲标识，暂不能播放 ' : '播放 '}${esc(s.name)}"${missingMid ? ' title="缺少官方歌曲标识"' : ''}>
-            <span class="idx">${String(i + 1).padStart(2, '0')}</span>
-            <span class="t">
-              <div class="name">${esc(s.name)}</div>
-              <div class="a">${esc(s.artist || '')}${s.dur ? ' · ' + mmss(s.dur) : ''}${missingMid ? ' · 缺少官方歌曲标识' : ''}</div>
-            </span>
-          </button>
-          ${queueAddButtonHtml(addId, s.name, !addId, isQueueKeyKnown(selectedPlatform, s))}
-        </li>`;
-      }).join('')}
-      </ul>`;
+      <ul class="songlist${windowed ? ' songlist--windowed' : ''}">${songs.slice(0, initialEnd).map((s, i) => playlistRowHtml(s, i, selectedPlatform, webQq, canPlayTrack)).join('')}</ul>`;
 
     applyQueueMarkers(selectedPlatform);
     bindBack();
-    bindQueueAddButtons($('detail'), selectedPlatform);
-    if (canPlayTrack) {
-      [...$('detail').querySelectorAll('.track-btn')].forEach(el => {
-        el.onclick = () => playAll(p.id, Number(el.dataset.index), el);
-      });
+    if (windowed) {
+      playlistWindow = {
+        id: p.id,
+        platform: selectedPlatform,
+        webQq,
+        canPlayTrack,
+        songs,
+        start: -1,
+        end: -1
+      };
+      syncPlaylistWindowToScroll(true);
     }
+    bindPlaylistRows(selectedPlatform, p.id, canPlayTrack);
   } catch (e) {
     if (detail.hidden || platform !== selectedPlatform) return;
     detail.innerHTML = '<button type="button" class="back-btn" id="detailBack" aria-label="返回">← 返回</button><p class="play-status has-error" role="status">读取失败，请稍后重试</p>';
@@ -3855,7 +3948,10 @@ window.addEventListener('touchend', () => { activeTouchCount = Math.max(0, activ
 window.addEventListener('touchcancel', () => { activeTouchCount = Math.max(0, activeTouchCount - 1); }, { capture: true, passive: true });
 window.addEventListener('touchmove', () => { lastTouchMoveAt = Date.now(); userScrollEpoch += 1; }, { passive: true });
 window.addEventListener('wheel', () => { lastWheelAt = Date.now(); userScrollEpoch += 1; cancelWindowScroll(); }, { passive: true });
-window.addEventListener('scroll', scheduleQueueWindowSync, { passive: true });
+window.addEventListener('scroll', () => {
+  scheduleQueueWindowSync();
+  schedulePlaylistWindowSync();
+}, { passive: true });
 document.addEventListener('keydown', (e) => {
   if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key)) {
     userScrollEpoch += 1;

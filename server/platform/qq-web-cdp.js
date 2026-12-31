@@ -407,11 +407,19 @@ async function createBrowserSession(options = {}) {
       new Promise((resolve) => setTimeout(() => resolve(false), 1800))
     ]);
     if (!exitedInTime) {
-      try { child.kill && child.kill(); } catch {}
-      await Promise.race([
+      try { child.kill && child.kill('SIGTERM'); } catch {}
+      const termExited = await Promise.race([
         exited.then(() => true),
-        new Promise((resolve) => setTimeout(() => resolve(false), 1500))
+        new Promise((resolve) => setTimeout(() => resolve(false), 1200))
       ]);
+      if (!termExited) {
+        // 浏览器忽略退出请求时强制结束，避免旧专用窗口继续播放声音或占住配置目录。
+        try { child.kill && child.kill('SIGKILL'); } catch {}
+        await Promise.race([
+          exited.then(() => true),
+          new Promise((resolve) => setTimeout(() => resolve(false), 800))
+        ]);
+      }
     }
     alive = false;
     if (!transportError) transportError = new QQWebError('browser-disconnected', '专用浏览器连接已关闭');

@@ -89,8 +89,11 @@ function pageSnapshot(waitForAccountHydration) {
     if (!el) return '';
     return (el.innerText || el.textContent || '').replace(label, '').trim();
   };
-  const bodyText = document.body ? (document.body.innerText || document.body.textContent || '') : '';
   const clockPattern = /\d{1,2}:\d{2}\s*\/\s*\d{1,2}:\d{2}/;
+  // 页脚正常就有时间时不要再读整页 body.innerText：队列有上千首时它会触发布局并明显拖慢轮询。
+  const bodyText = clockPattern.test(footerText)
+    ? ''
+    : (document.body ? (document.body.innerText || document.body.textContent || '') : '');
   const clockSource = clockPattern.test(footerText) ? footerText : bodyText;
   const clockMatch = clockSource.match(clockPattern);
   const clockText = clockMatch ? clockMatch[0] : null;
@@ -2413,11 +2416,13 @@ function createQQWebAdapter(options = {}) {
         error: queueSelectErrorMessage('song-not-in-queue')
       });
     }
-    try {
-      const refreshed = await refreshQueueForAccount(queue);
-      if (refreshed.ok) queue = refreshed.queue;
-    } catch (error) {
-      if (isTransportError(error) || error.code === 'page-closed') throw error;
+    if (!(context && context.queueFromAccountPlaylist === true)) {
+      try {
+        const refreshed = await refreshQueueForAccount(queue);
+        if (refreshed.ok) queue = refreshed.queue;
+      } catch (error) {
+        if (isTransportError(error) || error.code === 'page-closed') throw error;
+      }
     }
     const needsActivationBackup = firstPlayActionable || Boolean(startingEmpty && officialClickContext);
     if (needsActivationBackup && !activationBackupTaken) {
@@ -2628,6 +2633,9 @@ function createQQWebAdapter(options = {}) {
             });
           }
           latest = snap;
+          // 官网已经切到目标曲并显示播放中时不必再空等整个 settle 窗口；
+          // 播放进度会由后续受控 play/状态校验继续确认。
+          if (snap.mid === mid && snapPlaybackActive(snap)) break;
         }
       } catch (error) {
         if (isTransportError(error) || error.code === 'page-closed') throw error;

@@ -1461,6 +1461,7 @@ function createServer(options = {}) {
           const selectContext = {};
           if (officialPromptClick) selectContext.officialPromptClick = true;
           if (!singleTrack && /^[1-9]\d{0,15}$/.test(id)) selectContext.playlistId = id;
+          if (account && !singleTrack) selectContext.queueFromAccountPlaylist = true;
           if (Array.isArray(pl.rawSongs)) {
             try {
               const built = buildQQPlayerQueue(pl.rawSongs, track.mid);
@@ -1659,11 +1660,32 @@ function createServer(options = {}) {
         resolve();
         return;
       }
-      server.close(() => resolve());
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        if (typeof server.closeAllConnections === 'function') {
+          try { server.closeAllConnections(); } catch (_) {}
+        }
+        finish();
+      }, 1500);
+      if (typeof timer.unref === 'function') timer.unref();
+      server.close(finish);
+      if (typeof server.closeIdleConnections === 'function') {
+        try { server.closeIdleConnections(); } catch (_) {}
+      }
     });
     if (qqWeb && typeof qqWeb.close === 'function') {
       try {
-        await qqWeb.close();
+        const timeout = new Promise(resolve => {
+          const timer = setTimeout(resolve, 3000);
+          if (typeof timer.unref === 'function') timer.unref();
+        });
+        await Promise.race([Promise.resolve().then(() => qqWeb.close()), timeout]);
       } catch (_) {}
     }
   }

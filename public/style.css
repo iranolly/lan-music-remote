@@ -296,6 +296,9 @@ body.is-reordering { user-select: none; -webkit-user-select: none; }
 .songlist { list-style: none; margin: 0; padding: 0; }
 .songlist li { display: flex; align-items: center; gap: 8px; padding: 4px 2px; border-bottom: 1px solid #262a2f; font-size: 14px; min-width: 0; transition: background-color .18s ease; }
 .songlist li:last-child { border-bottom: 0; }
+.songlist--windowed li { height: 60px; box-sizing: border-box; overflow: hidden; }
+.songlist--windowed li.playlist-spacer { display: block; padding: 0; border: 0; pointer-events: none; }
+.songlist--windowed .track-btn { min-height: 0; }
 .songlist li.is-pending { background: rgba(245, 185, 66, .06); }
 .songlist .track-btn {
   flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 10px;

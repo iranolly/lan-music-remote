@@ -254,12 +254,35 @@ function createChromeService(options = {}) {
       : { source, ok: false, code: result.code || 'reopen-failed', error: result.error || '专用窗口重开失败，请稍后重试' };
   }
 
-  async function close() {
-    closed = true;
-    await Promise.allSettled([...openingSources.values()]);
-    await app.close();
-    karaoke.resetAll();
-    await Promise.allSettled(Object.values(sessions).map(session => session.close()));
+  function waitAtMost(ms) {
+    return new Promise(resolve => {
+      const timer = setTimeout(resolve, ms);
+      if (typeof timer.unref === 'function') timer.unref();
+    });
+  }
+  let closePromise = null;
+  function close() {
+    if (closePromise) return closePromise;
+    closePromise = (async () => {
+      closed = true;
+      await Promise.race([
+        Promise.allSettled([...openingSources.values()]),
+        waitAtMost(3000)
+      ]);
+      karaoke.resetAll();
+      const activeSessions = Object.entries(sessions);
+      for (const [source] of activeSessions) delete sessions[source];
+      // 先关闭专用浏览器，确保退出服务时不会留下旧窗口继续播放声音，也不占住专用配置目录。
+      await Promise.allSettled(activeSessions.map(async ([, session]) => {
+        try {
+          await Promise.race([Promise.resolve().then(() => session.close()), waitAtMost(7000)]);
+        } catch {}
+      }));
+      try {
+        await Promise.race([Promise.resolve().then(() => app.close()), waitAtMost(5000)]);
+      } catch {}
+    })();
+    return closePromise;
   }
 
   platform.reopenPlayer = reopenPlayer;
@@ -280,7 +303,12 @@ async function main() {
     await service.close();
   }
   function handleSignal() {
-    void shutdown().finally(() => process.exit(0));
+    const forceExit = setTimeout(() => process.exit(0), 12000);
+    if (typeof forceExit.unref === 'function') forceExit.unref();
+    void shutdown().catch(() => {}).finally(() => {
+      clearTimeout(forceExit);
+      process.exit(0);
+    });
   }
   async function open() {
     for (const result of await service.openPlayers()) {
@@ -294,7 +322,7 @@ async function main() {
   process.once('SIGHUP', handleSignal);
   terminal.on('line', line => {
     if (line.trim() === 'r') void open();
-    if (line.trim() === 'q') void shutdown();
+    if (line.trim() === 'q') handleSignal();
   });
   console.log('输入 r 后回车可重新打开已关闭的专用窗口，输入 q 后回车可退出。');
   void service.checkUpdate().then(info => {
