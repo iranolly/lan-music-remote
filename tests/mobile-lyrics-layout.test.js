@@ -166,7 +166,7 @@ test('歌词展开布局：大块歌词区、滚动查看时按钮不重叠、�
     assert.equal(browsing.jumpPointerEvents, 'none', '右侧时间只是提示，不单独承担点击');
     assert.equal(browsing.handle.hidden, false);
     assert.equal(browsing.handle.visibility, 'visible');
-    assert.ok(browsing.handle.w >= 44 && browsing.handle.h >= 44);
+    assert.ok(browsing.handle.w >= 44 && browsing.handle.h >= 16 && browsing.handle.h <= 16);
     assert.ok(browsing.selected.length > 0);
     assert.equal(browsing.selectedRole, 'button');
     assert.equal(browsing.selectedJumpable, true);
@@ -268,7 +268,7 @@ test('歌词卡横条：上下拖动可直接展开或收起歌词，歌词换�
     })()`);
     assert.equal(handleInfo.tag, 'BUTTON');
     assert.equal(handleInfo.hidden, false);
-    assert.ok(handleInfo.w >= 240 && handleInfo.h >= 44, `横条触控范围不足：${JSON.stringify(handleInfo)}`);
+    assert.ok(handleInfo.w >= 240 && handleInfo.h === 16, `横条拖动区域异常：${JSON.stringify(handleInfo)}`);
     assert.ok(handleInfo.w <= handleInfo.dockW - 24, `横条不应贴到卡片边缘：${JSON.stringify(handleInfo)}`);
     assert.ok(handleInfo.barW >= 32 && handleInfo.barH >= 2 && handleInfo.barH <= 6, `横条外观异常：${JSON.stringify(handleInfo)}`);
     assert.ok(handleInfo.centerDelta <= 2, `横条未居中：${JSON.stringify(handleInfo)}`);

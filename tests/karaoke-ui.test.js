@@ -127,6 +127,14 @@ test('伴唱切换：只在歌词展开时出现，点按真实接口并读回�
     assert.ok(open.btn.top >= 0 && open.btn.bottom <= 844);
     assert.equal(open.overflowX, 0);
     assert.equal(open.controlsInView, true);
+    const toggleHit = await browser.evalJs(`(() => {
+      const btn = document.getElementById('karaokeToggle');
+      const r = btn.getBoundingClientRect();
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      const pts = [[cx, cy], [cx, r.top + 3], [cx, r.bottom - 3], [r.left + 5, cy], [r.right - 5, cy]];
+      return pts.map(([x, y]) => Boolean(document.elementFromPoint(x, y)?.closest('#karaokeToggle')));
+    })()`);
+    assert.deepEqual(toggleHit, [true, true, true, true, true], '歌词展开后拖动条触发区域不应盖住伴唱按钮');
 
     // 点按切换：请求在途时立即给出目标状态和忙碌态，不等轮询。
     fx.setKaraokeHandler(async () => ({ delayMs: 200 }));
