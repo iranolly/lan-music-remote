@@ -95,16 +95,54 @@ test('个人歌单自动加载与缓存：首次打开显示网易云歌单，�
     assert.equal(await browser.evalJs('window.__mineFetches.length'), 3, '切回 QQ 时应后台重新请求最新歌单');
     await sleep(650);
 
-    // 回到网易云后，歌单按钮仍可收起并重新打开缓存歌单，同时后台刷新。
+    // 回到网易云后，已选中的“我的歌单”再次点击不取消选中也不清空列表，只在后台刷新。
     await browser.evalJs("document.querySelector('.tab[data-platform=\"ne\"]').click()");
     await browser.waitFor("document.querySelector('.tab.on')?.dataset.platform === 'ne' && document.getElementById('results').textContent.includes('网易云虚构歌单（模拟）')");
     assert.equal(await browser.evalJs('window.__mineFetches.length'), 4);
     await sleep(650);
     await browser.evalJs("document.getElementById('mine').click()");
-    await browser.waitFor("document.getElementById('results').innerHTML === '' && !document.getElementById('mine').classList.contains('on')");
-    await browser.evalJs("document.getElementById('mine').click()");
-    await browser.waitFor("document.getElementById('results').textContent.includes('网易云虚构歌单（模拟）') && document.getElementById('mine').classList.contains('on')");
-    assert.equal(await browser.evalJs('window.__mineFetches.length'), 5, '重新打开我的歌单应重新同步最新歌单');
+    const mineKept = await browser.evalJs(`(() => ({
+      on: document.getElementById('mine').classList.contains('on'),
+      expanded: document.getElementById('mine').getAttribute('aria-expanded'),
+      mineResults: document.getElementById('results').classList.contains('mine-results'),
+      cards: document.querySelectorAll('#results .card').length,
+      text: document.getElementById('results').textContent
+    }))()`);
+    assert.equal(mineKept.on, true, '再次点击“我的歌单”应保持选中');
+    assert.equal(mineKept.expanded, 'true');
+    assert.equal(mineKept.mineResults, true);
+    assert.equal(mineKept.cards, 1, '歌单列表不应消失');
+    assert.match(mineKept.text, /网易云虚构歌单（模拟）/);
+    await browser.waitFor('window.__mineFetches.length === 5');
+    await sleep(650);
+    assert.equal(await browser.evalJs("document.querySelectorAll('#results .card').length"), 1, '后台刷新后歌单列表仍在');
+    assert.equal(await browser.evalJs("document.getElementById('mine').classList.contains('on')"), true);
+
+    // “当前播放列表”已选中时再次点击也保持选中，列表保持显示。
+    await browser.evalJs(`(() => {
+      window.__queueFetches = 0;
+      const orig = window.fetch.bind(window);
+      window.fetch = (...args) => {
+        const u = String(args[0] || '');
+        if (u.startsWith('/api/queue')) window.__queueFetches += 1;
+        return orig(...args);
+      };
+    })()`);
+    await browser.evalJs("document.getElementById('queue').click()");
+    await browser.waitFor("document.querySelectorAll('#results .queue-item').length === 3 && document.getElementById('queue').classList.contains('on')");
+    await browser.evalJs("document.getElementById('queue').click()");
+    const queueKept = await browser.evalJs(`(() => ({
+      queueOn: document.getElementById('queue').classList.contains('on'),
+      mineOn: document.getElementById('mine').classList.contains('on'),
+      rows: document.querySelectorAll('#results .queue-item').length
+    }))()`);
+    assert.equal(queueKept.queueOn, true, '再次点击“当前播放列表”应保持选中');
+    assert.equal(queueKept.mineOn, false);
+    assert.equal(queueKept.rows, 3, '播放列表不应消失');
+    await browser.waitFor('window.__queueFetches === 2');
+    await sleep(150);
+    assert.equal(await browser.evalJs("document.querySelectorAll('#results .queue-item').length"), 3, '刷新后播放列表仍在');
+    assert.equal(await browser.evalJs("document.getElementById('queue').classList.contains('on')"), true);
     assert.deepEqual(browser.consoleErrors, []);
     assert.deepEqual(browser.pageErrors, []);
   } finally {

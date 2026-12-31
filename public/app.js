@@ -2598,8 +2598,8 @@ async function loadMine(options = {}) {
         currentDetailAccount = false;
         maybeRefreshMine(true);
       } else {
-        setToolbarActive('');
-        results.innerHTML = '';
+        // 已选中“我的歌单”时再次点击只刷新列表，不取消选中、不清空当前歌单。
+        maybeRefreshMine(true);
       }
       return;
     }
