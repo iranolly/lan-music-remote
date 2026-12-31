@@ -642,6 +642,8 @@ let volumePanelOpen = false;
 let volumeAdjusting = false;
 let volumeTouchId = null;
 let volumeTouchActive = false;
+let volumePointerId = null;
+let volumePointerActive = false;
 let volumeSource = '';
 let volumeAvailable = false;
 let volumeActual = null;
@@ -680,6 +682,8 @@ function setVolumeDisplay(value, options = {}) {
     if (options.updateInput !== false && range.value !== String(pct)) range.value = String(pct);
     range.style.setProperty('--vol-fill', pct.toFixed(2) + '%');
   }
+  const slider = $('volumeSlider');
+  if (slider) slider.style.setProperty('--vol-fill', pct.toFixed(2) + '%');
   const label = $('volumeValue');
   if (label && label.textContent !== pct + '%') label.textContent = pct + '%';
   const btn = $('volume');
@@ -704,6 +708,8 @@ function renderVolume(source, d) {
     volumeAdjusting = false;
     volumeTouchActive = false;
     volumeTouchId = null;
+    volumePointerActive = false;
+    volumePointerId = null;
     volumeCommitPending = null;
     volumeActual = null;
   }
@@ -716,6 +722,8 @@ function renderVolume(source, d) {
     range.disabled = true;
     if (range.value !== '0') range.value = '0';
     range.style.setProperty('--vol-fill', '0%');
+    const slider = $('volumeSlider');
+    if (slider) slider.style.setProperty('--vol-fill', '0%');
     if (valueEl && valueEl.textContent !== '--') valueEl.textContent = '--';
     return;
   }
@@ -789,6 +797,8 @@ function setVolumePanelOpen(open, options = {}) {
   }
   volumeTouchActive = false;
   volumeTouchId = null;
+  volumePointerActive = false;
+  volumePointerId = null;
   if (volumeAdjusting) {
     volumeAdjusting = false;
     restoreActualVolume();
@@ -3297,8 +3307,14 @@ seekEl.addEventListener('change', () => {
 });
 
 const volumeRangeEl = $('volumeRange');
+const volumeSliderEl = $('volumeSlider');
+function isDesktopVolumeLayout() {
+  return Boolean(window.matchMedia && window.matchMedia('(min-width: 900px)').matches);
+}
 function volumePercentAtY(clientY) {
-  const rect = volumeRangeEl.getBoundingClientRect();
+  const rail = $('volumeRail');
+  const desktopRail = isDesktopVolumeLayout() && rail ? rail.getBoundingClientRect() : null;
+  const rect = desktopRail && desktopRail.height > 0 ? desktopRail : volumeRangeEl.getBoundingClientRect();
   if (!(rect.height > 0)) return Number(volumeRangeEl.value) || 0;
   const ratio = Math.max(0, Math.min(1, (rect.bottom - clientY) / rect.height));
   return Math.round(ratio * 100);
@@ -3352,6 +3368,43 @@ volumeRangeEl.addEventListener('touchend', (e) => {
   finishTouchVolume(true);
 }, { passive: false });
 volumeRangeEl.addEventListener('touchcancel', () => { finishTouchVolume(false); });
+// 桌面宽屏：整条竖向音量轨道接收指针拖动，不再依赖原生 range 的竖排渲染。
+function finishPointerVolume(commit, pointerId) {
+  if (!volumePointerActive || pointerId !== volumePointerId) return;
+  volumePointerActive = false;
+  volumePointerId = null;
+  if (volumeSliderEl) {
+    try { volumeSliderEl.releasePointerCapture(pointerId); } catch (_) {}
+  }
+  if (commit && !volumeRangeEl.disabled) {
+    volumeAdjusting = false;
+    commitVolume(Number(volumeRangeEl.value) / 100);
+  } else {
+    volumeAdjusting = false;
+    restoreActualVolume();
+  }
+}
+if (volumeSliderEl) {
+  volumeSliderEl.addEventListener('pointerdown', (e) => {
+    if (!isDesktopVolumeLayout() || volumeRangeEl.disabled) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    volumePointerId = e.pointerId;
+    volumePointerActive = true;
+    volumeAdjusting = true;
+    try { volumeSliderEl.setPointerCapture(e.pointerId); } catch (_) {}
+    previewVolumePercent(volumePercentAtY(Number(e.clientY)));
+    try { volumeRangeEl.focus({ preventScroll: true }); } catch (_) { try { volumeRangeEl.focus(); } catch (_) {} }
+  });
+  volumeSliderEl.addEventListener('pointermove', (e) => {
+    if (!volumePointerActive || e.pointerId !== volumePointerId || volumeRangeEl.disabled) return;
+    e.preventDefault();
+    previewVolumePercent(volumePercentAtY(Number(e.clientY)));
+  });
+  volumeSliderEl.addEventListener('pointerup', (e) => { finishPointerVolume(true, e.pointerId); });
+  volumeSliderEl.addEventListener('pointercancel', (e) => { finishPointerVolume(false, e.pointerId); });
+  volumeSliderEl.addEventListener('lostpointercapture', (e) => { finishPointerVolume(false, e.pointerId); });
+}
 ['pointerup', 'pointercancel'].forEach(ev => {
   volumeRangeEl.addEventListener(ev, () => {
     setTimeout(() => {

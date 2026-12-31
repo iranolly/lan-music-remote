@@ -107,7 +107,10 @@
 
 <div class="volume-panel" id="volumePanel" role="group" aria-label="音量调节" hidden>
   <span class="volume-value" id="volumeValue">--</span>
-  <input type="range" id="volumeRange" min="0" max="100" value="0" step="1" disabled aria-label="音量" aria-orientation="vertical">
+  <div class="volume-slider" id="volumeSlider">
+    <span class="volume-rail" id="volumeRail" aria-hidden="true"><span class="volume-level" id="volumeLevel"></span></span>
+    <input type="range" id="volumeRange" min="0" max="100" value="0" step="1" disabled aria-label="音量" aria-orientation="vertical">
+  </div>
 </div>
 
 <div class="sheet-backdrop" id="sheetBackdrop" hidden></div>

@@ -259,6 +259,101 @@ test('播放坞音量：与模式键对称，点击/触屏调真实音量并读�
   }
 });
 
+test('桌面端音量：竖向无圆点音量条，只随上下拖动与上下键变化；手机保留带圆点的原生滑条', { timeout: 60000 }, async (t) => {
+  if (!findEdgeBinary()) { t.skip('Edge/Chrome not found on this host'); return; }
+  const fixture = await createFixture().start();
+  let browser = null;
+  try {
+    browser = await launchEdgeCdp(fixture.url, { touch: true });
+    await browser.setViewport(1280, 900, false);
+    await pair(browser);
+    await browser.waitFor("document.getElementById('volume').disabled === false");
+    await browser.evalJs("document.getElementById('volume').click()");
+    await browser.waitFor("!document.getElementById('volumePanel').hidden");
+    await sleep(220);
+
+    const desktopUi = await browser.evalJs(`(() => {
+      const rect = id => { const r = document.getElementById(id).getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }; };
+      return {
+        range: rect('volumeRange'), slider: rect('volumeSlider'), rail: rect('volumeRail'), level: rect('volumeLevel'),
+        rangeOpacity: getComputedStyle(document.getElementById('volumeRange')).opacity,
+        railDisplay: getComputedStyle(document.getElementById('volumeRail')).display,
+        value: document.getElementById('volumeRange').value,
+        valueText: document.getElementById('volumeValue').textContent,
+        thumbNodes: document.querySelectorAll('#volumePanel .volume-thumb').length
+      };
+    })()`);
+    assert.ok(desktopUi.slider.height > desktopUi.slider.width * 2, '桌面音量轨道应为竖向');
+    assert.ok(desktopUi.rail.height > desktopUi.rail.width * 5, '桌面音量条应为细长竖条');
+    assert.equal(desktopUi.railDisplay, 'block');
+    assert.equal(desktopUi.rangeOpacity, '0', '桌面隐藏原生滑条，不显示圆形滑块');
+    assert.equal(desktopUi.thumbNodes, 0, '桌面音量条不使用圆点滑块');
+    assert.equal(desktopUi.value, '60');
+    assert.equal(desktopUi.valueText, '60%');
+    assert.ok(Math.abs(desktopUi.level.bottom - desktopUi.rail.bottom) <= 1, '桌面音量填充条从底部向上生长');
+    assert.ok(Math.abs(desktopUi.level.height - desktopUi.rail.height * 0.6) <= 2, '桌面音量填充高度应匹配当前音量');
+
+    // 鼠标上下拖动：向上调大、向下调小；横向移动不改变音量。
+    const box = desktopUi.rail;
+    const x = Math.round((box.left + box.right) / 2);
+    const yAt = ratio => Math.round(box.top + box.height * (1 - ratio));
+    const mouse = (type, mx, my, buttons) => browser.send('Input.dispatchMouseEvent', { type, x: mx, y: my, button: 'left', buttons, clickCount: 1 });
+    await mouse('mousePressed', x, yAt(0.2), 1);
+    await mouse('mouseMoved', x, yAt(0.8), 1);
+    await mouse('mouseReleased', x, yAt(0.8), 0);
+    await waitUntil(() => Math.abs(fixture.model.ne.volume - 0.8) < 0.001, 4000, '桌面向上拖动音量到 80%');
+    await browser.waitFor("document.getElementById('volumeRange').value === '80' && document.getElementById('volumeValue').textContent === '80%'");
+
+    await mouse('mousePressed', box.left - 10, yAt(0.5), 1);
+    await mouse('mouseMoved', box.right + 10, yAt(0.5), 1);
+    await mouse('mouseReleased', box.right + 10, yAt(0.5), 0);
+    await waitUntil(() => Math.abs(fixture.model.ne.volume - 0.5) < 0.001, 4000, '横向拖动只按所在高度取值，不随左右位移变化');
+    await browser.waitFor("document.getElementById('volumeRange').value === '50' && document.getElementById('volumeValue').textContent === '50%'");
+
+    await mouse('mousePressed', x, yAt(0.5), 1);
+    await mouse('mouseMoved', x, yAt(0.25), 1);
+    await mouse('mouseReleased', x, yAt(0.25), 0);
+    await waitUntil(() => Math.abs(fixture.model.ne.volume - 0.25) < 0.001, 4000, '桌面向下拖动音量到 25%');
+    await browser.waitFor("document.getElementById('volumeRange').value === '25' && document.getElementById('volumeValue').textContent === '25%'");
+
+    // 桌面键盘：上/下方向键按竖向语义增减。
+    const pressKey = async (key, code, keyCode) => {
+      const params = { key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
+      await browser.send('Input.dispatchKeyEvent', { type: 'keyDown', ...params });
+      await browser.send('Input.dispatchKeyEvent', { type: 'keyUp', ...params });
+    };
+    await pressKey('ArrowUp', 'ArrowUp', 38);
+    await waitUntil(() => Math.abs(fixture.model.ne.volume - 0.26) < 0.001, 4000, '方向上键增加音量');
+    await pressKey('ArrowDown', 'ArrowDown', 40);
+    await waitUntil(() => Math.abs(fixture.model.ne.volume - 0.25) < 0.001, 4000, '方向下键降低音量');
+
+    // 手机窄屏仍使用原生竖向滑条和圆形滑块。
+    await browser.setViewport(390, 844, true);
+    await sleep(160);
+    const mobileUi = await browser.evalJs(`(() => {
+      const range = document.getElementById('volumeRange');
+      const r = range.getBoundingClientRect();
+      return {
+        hidden: document.getElementById('volumePanel').hidden,
+        rangeOpacity: getComputedStyle(range).opacity,
+        railDisplay: getComputedStyle(document.getElementById('volumeRail')).display,
+        width: r.width, height: r.height,
+        writingMode: getComputedStyle(range).writingMode
+      };
+    })()`);
+    assert.equal(mobileUi.hidden, false, '切换视口后面板保持打开');
+    assert.equal(mobileUi.rangeOpacity, '1', '手机显示原生滑条和圆形滑块');
+    assert.equal(mobileUi.railDisplay, 'none', '手机不显示桌面专用无圆点轨道');
+    assert.ok(mobileUi.height > mobileUi.width * 2, '手机原生滑条仍为竖向');
+    assert.match(mobileUi.writingMode, /vertical/);
+    assert.deepEqual(browser.consoleErrors, []);
+    assert.deepEqual(browser.pageErrors, []);
+  } finally {
+    if (browser) await browser.close();
+    await fixture.close();
+  }
+});
+
 test('音量面板键盘焦点与 568×320 矮横屏歌词+音量布局', async (t) => {
   if (!findEdgeBinary()) { t.skip('Edge/Chrome not found on this host'); return; }
   const fixture = await createFixture().start();
