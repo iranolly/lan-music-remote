@@ -196,6 +196,57 @@ function createKaraoke(options = {}) {
     }
   }
 
+  async function wakeServiceWorker(session, extId) {
+    // 扩展 service worker 空闲约 30 秒后会被 Chrome 终止；triggerAction 不能可靠唤醒它。
+    // 浏览器支持时先经页面会话的 ServiceWorker.startWorker 直接启动，否则退回轮询等待。
+    if (typeof session.startServiceWorker !== 'function') return false;
+    try {
+      await session.startServiceWorker(extId);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function offscreenUrl(extId) {
+    return `chrome-extension://${extId}/offscreen.html`;
+  }
+
+  // 直接停止持有采集流的 offscreen 文档：伴唱期间它始终存活，不随 service worker 休眠而消失。
+  // 返回 'stopped' 已停止并尽量关闭文档；'none' 文档不存在（采集流已随之结束）；'failed' 无法确认或停止失败。
+  async function stopViaOffscreen(session, extId) {
+    const wanted = offscreenUrl(extId);
+    const findTarget = async () => {
+      let list;
+      try {
+        list = await session.listTargets();
+      } catch (_) {
+        return undefined;
+      }
+      if (!Array.isArray(list)) return undefined;
+      return list.find(t => t && t.targetId && String(t.url || '').split(/[?#]/)[0] === wanted) || null;
+    };
+    const target = await findTarget();
+    if (target === undefined) return 'failed';
+    if (!target) return 'none';
+    let result = null;
+    try {
+      result = await session.evaluateInTarget(target.targetId, 'self.lmrStopCapture()', { awaitPromise: true, timeout: 4000 });
+    } catch (_) {
+      result = null;
+    }
+    if (result && result.ok === true) {
+      if (typeof session.closeTarget === 'function') {
+        try { await session.closeTarget(target.targetId); } catch (_) {}
+      }
+      return 'stopped';
+    }
+    // 目标可能在调用瞬间被关闭或刷新：文档已不在，采集流也随之结束。
+    const again = await findTarget();
+    if (again === null) return 'stopped';
+    return 'failed';
+  }
+
   async function resolveTab(session, source) {
     const tabs = await session.listTargets([{ type: 'tab' }]);
     // 扩展 offscreen 文档也会出现在 tab 列表里；只考虑网页标签页。
@@ -250,6 +301,8 @@ function createKaraoke(options = {}) {
     } catch (_) {
       throw codedError('start-failed');
     }
+    // triggerAction 只负责授予 activeTab；service worker 空闲休眠后由页面会话的 startWorker 启动。
+    await wakeServiceWorker(session, extId);
     const sw = await waitForServiceWorker(session, extId, swTimeoutMs);
     if (!sw) throw codedError('start-failed');
     let result;
@@ -273,16 +326,11 @@ function createKaraoke(options = {}) {
     const ext = extBySource[source];
     if (!ext || ext.session !== session || !ext.id) return;
     const extId = ext.id;
-    let tab = null;
-    try { tab = await resolveTab(session, source); } catch (_) { tab = null; }
-    if (!tab) {
-      // 标签页已不存在，采集流也随之结束。
-      return;
-    }
-    // 扩展 service worker 可能已休眠，借一次受控 triggerAction 唤醒；activeTab 权限只用于该标签页。
-    try {
-      if (typeof session.triggerAction === 'function') await session.triggerAction(extId, tab.targetId);
-    } catch (_) {}
+    // 优先直接停止并关闭 offscreen 文档（采集流的实际持有者），不依赖可能已休眠的 service worker。
+    const direct = await stopViaOffscreen(session, extId);
+    if (direct === 'stopped' || direct === 'none') return;
+    // 兜底：offscreen 文档仍在但直接停止失败时，唤醒 service worker 走原 stopCapture 再试。
+    await wakeServiceWorker(session, extId);
     const sw = await waitForServiceWorker(session, extId, Math.min(swTimeoutMs, 2000));
     if (!sw) throw codedError('stop-failed');
     let result;

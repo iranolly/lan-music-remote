@@ -187,3 +187,23 @@
 - 开启伴唱时若正在播放，会通过官网暂停/续播短暂重启一次声音（约零点几秒），可能听到一次短暂停顿；这是绕过 Chrome 上述 tabCapture 静音行为所必需。切换歌曲/重载后同理。
 - 长时间开启伴唱的 CPU/内存占用未单独测量；扩展只在伴唱开启期间运行。
 
+## 八、Service Worker 休眠导致切不回原唱（2026-12-31 修复）
+
+### 1. 根因（真实 Chrome 探针已确认）
+
+- MV3 扩展 service worker 空闲约 30 秒后被 Chrome 终止；开启伴唱后 offscreen 文档继续持有 tabCapture 采集流，但 SW 会休眠。
+- 原关闭逻辑先 `Extensions.triggerAction` 尝试唤醒，再轮询 SW target（上限 2 秒）。实测 `Extensions.triggerAction` 不能唤醒休眠的 SW（加不加 `chrome.action.onClicked` 监听都一样），2 秒超时后返回 `stop-failed`，状态保留 `on: true`。
+- 同一原因也会让 SW 休眠后的下一次「开启伴唱」在等待 SW 时超时。
+
+### 2. 修复
+
+- `server/karaoke.js`：关闭时不再依赖 SW。先按 `chrome-extension://<id>/offscreen.html` 在 target 列表里找到 offscreen 文档（伴唱期间它一直存活），直接在该文档调用 `self.lmrStopCapture()` 停止采集流并关闭 AudioContext，再用 `Target.closeTarget` 关闭文档；文档不存在视为采集流已随之结束。只有直接停止失败时，才唤醒 SW 走原 `self.stopCapture()` 兜底；两条路径都失败才返回 `stop-failed` 并保持 `on: true`（不假成功）。
+- `server/platform/qq-web-cdp.js`：新增 `startServiceWorker`：在当前播放器页面会话发 `ServiceWorker.startWorker`（浏览器会话上该命令报 `wasn't found`，页面会话可用）。另新增 `closeTarget`。开启伴唱仍先 `triggerAction` 授予 activeTab，再 `startWorker` 唤醒休眠的 SW；失败则退回原轮询。
+- `extension/ktv/offscreen.js`：暴露 `self.lmrStopCapture()` 作为直接停止入口；`sw.js` 的 `stopCapture()` 保留作兜底。
+
+### 3. 验证
+
+- 自动化：`tests/karaoke.test.js` 新增用例覆盖「SW 休眠后直接停 offscreen 并关闭文档」「开启时 SW 已休眠经 startWorker 唤醒」「直接停止失败唤醒 SW 兜底 / 均失败保留 on:true」「offscreen 不存在视为已停止」。
+- 真实 Chrome 159（Windows 11，临时隔离配置）回归：`LMR_REAL_CHROME_IDLE=1 node --test tests/karaoke-idle-real.test.js`，网易云与 QQ 均通过：开启 → 等 40 秒（确认 SW target 已消失）→ 关闭耗时约 4ms、返回 ok、offscreen 文档关闭、页面测试音仍 running、再次开启（约 77ms）与关闭正常、`chrome.tabCapture.getCapturedTabs()` 无 active 采集。旧逻辑在该状态下会等待 2 秒超时，探针确认 `triggerAction` 在 SW 休眠后不会产生 SW target。
+- 仍未验证：iMac（macOS 12.6，Chrome 150）真机与扬声器听感复验；需同步本次改动后在 iMac 运行同一 opt-in 测试，或手动「开启伴唱 → 等 40 秒以上 → 切回原唱」。
+

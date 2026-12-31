@@ -162,9 +162,9 @@ function mapCdpError(error) {
     return new QQWebError('page-closed', '播放器页面已关闭', { cdpCode: error && error.code });
   }
   if (/Inspected target navigated or closed|Cannot find context|Execution context was destroyed|No frame with given id/i.test(text)) {
-    return new QQWebError('page-navigating', '播放器页面正在导航或刷新', { cdpCode: error && error.code });
+    return new QQWebError('page-navigating', '播放器页面正在导航或刷新', { cdpCode: error && error.code, detail: text });
   }
-  return new QQWebError('cdp-error', '浏览器控制命令失败', { cdpCode: error && error.code });
+  return new QQWebError('cdp-error', '浏览器控制命令失败', { cdpCode: error && error.code, detail: text });
 }
 
 async function createBrowserSession(options = {}) {
@@ -580,6 +580,23 @@ async function createBrowserSession(options = {}) {
     return { ok: true };
   }
 
+  // MV3 扩展的 service worker 空闲约 30 秒会被 Chrome 终止；Extensions.triggerAction 不能可靠唤醒它。
+  // ServiceWorker.startWorker 只在页面会话上可用（浏览器会话报 wasn't found），由当前播放器页面启动该扩展的
+  // service worker；已在 Chrome 159 实测有效。
+  async function startServiceWorker(extensionId) {
+    if (!sessionId) await recoverPage();
+    const scopeURL = `chrome-extension://${extensionId}/`;
+    try { await send('ServiceWorker.enable', {}, sessionId, 3000); } catch (_) {}
+    await send('ServiceWorker.startWorker', { scopeURL }, sessionId, 5000);
+    return { ok: true };
+  }
+
+  // 关闭指定 target（用于关闭扩展的 offscreen 文档，不依赖可能已休眠的 service worker）。
+  async function closeTarget(targetIdValue) {
+    const closed = await send('Target.closeTarget', { targetId: targetIdValue }, undefined, 5000);
+    return { ok: Boolean(!closed || closed.success !== false) };
+  }
+
   async function evaluateInTarget(targetIdValue, expression, evalOptions = {}) {
     let attached;
     try {
@@ -648,6 +665,8 @@ async function createBrowserSession(options = {}) {
     listTargets,
     loadExtension,
     triggerAction,
+    startServiceWorker,
+    closeTarget,
     evaluateInTarget,
     onPageNavigation,
     enablePageEvents,

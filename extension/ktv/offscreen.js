@@ -90,6 +90,13 @@ async function startCapture(streamId) {
   }
 }
 
+// 供服务端在本页仍存活时直接停止采集：伴唱期间本页一直持有采集流，
+// 停止不应依赖空闲约 30 秒后可能已被 Chrome 终止的 service worker。
+self.lmrStopCapture = () => {
+  stopActive();
+  return { ok: true };
+};
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== 'object') return;
   if (msg.type === 'start') {

@@ -16,44 +16,95 @@ function makeSession(opts = {}) {
   const calls = [];
   let extId = '';
   let triggered = false;
+  // 真实 Chrome 里扩展 service worker 空闲约 30 秒会被终止；triggerAction 不会可靠唤醒它，
+  // 只有页面会话的 startServiceWorker 能重新启动。默认按真实行为建模。
+  let swAlive = opts.swAlive === true;
+  let offscreenAlive = false;
+  const ext = () => extId || opts.extId || 'ext-karaoke-1';
   const session = {
     alive: opts.alive !== false,
     calls,
     isAlive() { return session.alive; },
     async close() { session.alive = false; },
+    sleepSw() { swAlive = false; },
+    get swAlive() { return swAlive; },
+    get offscreenAlive() { return offscreenAlive; },
+    setOffscreenAlive(value) { offscreenAlive = Boolean(value); },
     async loadExtension(extensionPath) {
       calls.push({ op: 'loadExtension', extensionPath });
       if (opts.loadExtension) return opts.loadExtension(extensionPath, calls);
       extId = opts.extId || 'ext-karaoke-1';
+      if (opts.swAsleepOnLoad !== true) swAlive = true;
       return extId;
     },
     async listTargets(filter) {
       calls.push({ op: 'listTargets', filter });
       const type = filter && filter[0] && filter[0].type;
-      if (type === 'tab') {
-        if (opts.tabs) return opts.tabs;
-        return opts.noTabs ? [] : [{ targetId: opts.tabTargetId || 'TAB1', type: 'tab', url: opts.tabUrl || 'https://music.163.com/#/discover' }];
-      }
+      const tabs = opts.tabs !== undefined ? opts.tabs
+        : (opts.noTabs ? [] : [{ targetId: opts.tabTargetId || 'TAB1', type: 'tab', url: opts.tabUrl || 'https://music.163.com/#/discover' }]);
+      if (type === 'tab') return tabs;
       if (type === 'service_worker') {
-        if (!triggered || opts.noSw) return [];
-        return [{ targetId: 'SW1', type: 'service_worker', url: `chrome-extension://${extId}/sw.js` }];
+        if (!swAlive || opts.noSw) return [];
+        return [{ targetId: 'SW1', type: 'service_worker', url: `chrome-extension://${ext()}/sw.js` }];
       }
-      return [];
+      const all = [...tabs];
+      if (swAlive && !opts.noSw) all.push({ targetId: 'SW1', type: 'service_worker', url: `chrome-extension://${ext()}/sw.js` });
+      if (offscreenAlive) all.push({ targetId: 'OFFSCREEN1', type: 'background_page', url: `chrome-extension://${ext()}/offscreen.html` });
+      return all;
     },
     async triggerAction(extensionId, targetId) {
       calls.push({ op: 'triggerAction', extensionId, targetId });
       if (opts.triggerAction) return opts.triggerAction(extensionId, targetId, calls);
       triggered = true;
+      if (opts.triggerWakesSw === true) swAlive = true;
+      return { ok: true };
+    },
+    async startServiceWorker(extensionId) {
+      calls.push({ op: 'startServiceWorker', extensionId });
+      if (opts.startServiceWorker) return opts.startServiceWorker(extensionId, calls, session);
+      if (opts.startWorkerFails) throw new Error('ServiceWorker.startWorker unavailable');
+      swAlive = true;
+      return { ok: true };
+    },
+    async closeTarget(targetId) {
+      calls.push({ op: 'closeTarget', targetId });
+      if (opts.closeTarget) return opts.closeTarget(targetId, calls, session);
+      if (targetId === 'OFFSCREEN1') offscreenAlive = false;
       return { ok: true };
     },
     async evaluateInTarget(targetId, expression, evalOptions) {
       calls.push({ op: 'evaluateInTarget', targetId, expression, evalOptions });
-      if (opts.evaluateInTarget) return opts.evaluateInTarget(targetId, expression, evalOptions, calls);
-      if (expression === 'self.stopCapture()') return { ok: true, stopped: true };
+      if (opts.evaluateInTarget) {
+        const handled = await opts.evaluateInTarget(targetId, expression, evalOptions, calls, session);
+        if (handled !== undefined) return handled;
+      }
+      if (targetId === 'OFFSCREEN1') {
+        if (expression === 'self.lmrStopCapture()') {
+          if (opts.offscreenStopFails) return { ok: false, error: 'offscreen-failed' };
+          offscreenAlive = false;
+          return { ok: true };
+        }
+        return { ok: true };
+      }
+      if (expression === 'self.stopCapture()') {
+        if (opts.stopCaptureFails) return { ok: false, error: 'failed' };
+        offscreenAlive = false;
+        return { ok: true, stopped: true };
+      }
+      if (expression.startsWith('self.startForHost')) {
+        offscreenAlive = true;
+        swAlive = true;
+        return { ok: true };
+      }
       return { ok: true };
     }
   };
   return session;
+}
+
+function assertCaptureStopped(session, message) {
+  assert.ok(session.calls.some(c => c.op === 'evaluateInTarget' &&
+    (c.expression === 'self.lmrStopCapture()' || c.expression === 'self.stopCapture()')), message);
 }
 
 test('伴唱管理器：按来源加载扩展、启动采集、保持幂等并可关闭恢复原唱', async () => {
@@ -112,9 +163,12 @@ test('伴唱管理器：按来源加载扩展、启动采集、保持幂等并�
   assert.equal(stopped.karaoke.ne.on, false);
   assert.equal(stopped.karaoke.qq.on, true, '关闭网易云伴唱不应影响 QQ');
   const stopCall = ne.calls.filter(c => c.op === 'evaluateInTarget').at(-1);
-  assert.equal(stopCall.expression, 'self.stopCapture()');
+  assert.equal(stopCall.targetId, 'OFFSCREEN1');
+  assert.equal(stopCall.expression, 'self.lmrStopCapture()');
   assert.equal(stopCall.evalOptions.awaitPromise, true);
-  assert.equal(ne.calls.filter(c => c.op === 'triggerAction').length, 2, '关闭前应再次触发扩展以唤醒可能休眠的 service worker');
+  assert.ok(ne.calls.some(c => c.op === 'closeTarget' && c.targetId === 'OFFSCREEN1'), '停止后应关闭 offscreen 文档');
+  assert.equal(ne.calls.filter(c => c.op === 'triggerAction').length, 1, '关闭不应再依赖 triggerAction');
+  assert.equal(ne.calls.filter(c => c.op === 'startServiceWorker').length, 1, '关闭不依赖 service worker，无需再启动它');
 
   const stoppedAgain = await mgr.set('ne', false);
   assert.equal(stoppedAgain.ok, true);
@@ -134,6 +188,84 @@ test('伴唱管理器：按来源加载扩展、启动采集、保持幂等并�
   assert.equal(freshQq.ok, true, JSON.stringify(freshQq));
   assert.equal(qq2.calls.filter(c => c.op === 'loadExtension').length, 1);
   assert.equal(qq2.calls.filter(c => c.op === 'triggerAction')[0].targetId, 'TAB-QQ2');
+});
+
+test('伴唱管理器：service worker 空闲休眠后仍能直接停止 offscreen 采集并关闭文档', async () => {
+  const session = makeSession();
+  const mgr = createKaraoke({
+    getSession: () => session, extensionDir: EXT_DIR,
+    wait: async () => {}, swTimeoutMs: 100, swPollMs: 10
+  });
+  assert.equal((await mgr.set('ne', true)).ok, true);
+  assert.equal(session.offscreenAlive, true);
+  // 模拟空闲超过 30 秒：Chrome 终止了扩展的 service worker，triggerAction 唤不醒。
+  session.sleepSw();
+  assert.equal(session.swAlive, false);
+  const triggerBefore = session.calls.filter(c => c.op === 'triggerAction').length;
+  const stopped = await mgr.set('ne', false);
+  assert.equal(stopped.ok, true, JSON.stringify(stopped));
+  assert.equal(stopped.on, false);
+  assert.equal(mgr.status().ne.on, false);
+  assert.equal(mgr.status().ne.error, null);
+  assert.equal(session.calls.filter(c => c.op === 'triggerAction').length, triggerBefore, '休眠后关闭不应再依赖 triggerAction 唤醒');
+  assert.ok(session.calls.some(c => c.op === 'evaluateInTarget' && c.targetId === 'OFFSCREEN1' && c.expression === 'self.lmrStopCapture()'));
+  assert.ok(session.calls.some(c => c.op === 'closeTarget' && c.targetId === 'OFFSCREEN1'));
+  assert.equal(session.offscreenAlive, false);
+  assert.equal(session.calls.filter(c => c.op === 'evaluateInTarget' && c.expression === 'self.stopCapture()').length, 0, 'SW 休眠时不应走需要 SW 的兜底');
+  assert.equal(session.swAlive, false, '关闭过程不需要也不应重新启动 SW');
+});
+
+test('伴唱管理器：开启时 service worker 已休眠，经 startWorker 唤醒后仍可开启', async () => {
+  const session = makeSession({ swAsleepOnLoad: true, triggerWakesSw: false });
+  const mgr = createKaraoke({
+    getSession: () => session, extensionDir: EXT_DIR,
+    wait: async () => {}, swTimeoutMs: 100, swPollMs: 10
+  });
+  const started = await mgr.set('ne', true);
+  assert.equal(started.ok, true, JSON.stringify(started));
+  assert.equal(started.on, true);
+  assert.equal(session.calls.filter(c => c.op === 'startServiceWorker').length, 1, '休眠的 SW 应经 ServiceWorker.startWorker 启动');
+  assert.equal(session.swAlive, true);
+
+  // 不支持 startWorker 时退回轮询：只要 triggerAction 能唤醒仍可开启。
+  const legacy = makeSession({ swAsleepOnLoad: true, triggerWakesSw: true, startWorkerFails: true });
+  const sessions = { ne: legacy, qq: makeSession() };
+  const mgrLegacy = createKaraoke({
+    getSession: s => sessions[s], extensionDir: EXT_DIR,
+    wait: async () => {}, swTimeoutMs: 100, swPollMs: 10
+  });
+  const legacyStarted = await mgrLegacy.set('ne', true);
+  assert.equal(legacyStarted.ok, true, JSON.stringify(legacyStarted));
+});
+
+test('伴唱管理器：offscreen 直接停止失败时唤醒休眠的 SW 兜底；offscreen 不存在视为已停止', async () => {
+  const opts = { offscreenStopFails: true };
+  const session = makeSession(opts);
+  const mgr = createKaraoke({
+    getSession: () => session, extensionDir: EXT_DIR,
+    wait: async () => {}, swTimeoutMs: 100, swPollMs: 10
+  });
+  assert.equal((await mgr.set('ne', true)).ok, true);
+  session.sleepSw();
+  const stopped = await mgr.set('ne', false);
+  assert.equal(stopped.ok, true, JSON.stringify(stopped));
+  assert.equal(stopped.on, false);
+  assert.ok(session.calls.some(c => c.op === 'startServiceWorker'), '直接停止失败后应唤醒 SW 兜底');
+  assert.ok(session.calls.some(c => c.op === 'evaluateInTarget' && c.expression === 'self.stopCapture()'));
+  assert.equal(session.swAlive, true);
+
+  // offscreen 文档已不在（例如被浏览器关闭）：采集流已随之结束，关闭应成功且不需要 SW。
+  opts.offscreenStopFails = false;
+  assert.equal((await mgr.set('ne', true)).ok, true);
+  session.setOffscreenAlive(false);
+  session.sleepSw();
+  const before = session.calls.length;
+  const stopped2 = await mgr.set('ne', false);
+  assert.equal(stopped2.ok, true, JSON.stringify(stopped2));
+  assert.equal(stopped2.on, false);
+  const after = session.calls.slice(before);
+  assert.equal(after.some(c => c.op === 'evaluateInTarget'), false, '没有 offscreen 时不应再调用扩展脚本');
+  assert.equal(after.some(c => c.op === 'startServiceWorker'), false);
 });
 
 test('伴唱管理器：失败如实返回且不假成功，关闭失败保留开启状态待重试', async () => {
@@ -187,21 +319,23 @@ test('伴唱管理器：失败如实返回且不假成功，关闭失败保留�
   assert.equal(notRunning.on, false);
   assert.equal(dead.calls.length, 0, '窗口未运行时不应尝试加载扩展');
 
-  // 停止失败：保持 on:true，不谎称恢复原唱。
-  let stopOk = false;
-  const stopFailSession = makeSession({
-    evaluateInTarget: async (target, expression) => expression === 'self.stopCapture()' ? (stopOk ? { ok: true } : { ok: false, error: 'failed' }) : { ok: true }
-  });
+  // 停止失败：唯一路径（offscreen 直接停止与唤醒 service worker 兜底）都失败时保持 on:true，不谎称恢复原唱。
+  const stopOpts = { offscreenStopFails: true, stopCaptureFails: true };
+  const stopFailSession = makeSession(stopOpts);
   sessions.qq = stopFailSession;
   const mgrStop = createKaraoke({ getSession: s => sessions[s], extensionDir, wait: async () => {}, swTimeoutMs: 100, swPollMs: 10 });
   assert.equal((await mgrStop.set('qq', true)).ok, true);
+  stopFailSession.sleepSw();
   const stopFail = await mgrStop.set('qq', false);
   assert.equal(stopFail.ok, false);
   assert.equal(stopFail.code, 'stop-failed');
   assert.equal(stopFail.on, true, '恢复原唱失败时实际处理仍在，应如实保持开启');
   assert.match(stopFail.error, /恢复原唱失败/);
   assert.equal(mgrStop.status().qq.on, true);
-  stopOk = true;
+  assert.ok(stopFailSession.calls.some(c => c.op === 'startServiceWorker'), 'offscreen 直接停止失败后应唤醒 service worker 兜底');
+  assert.ok(stopFailSession.calls.some(c => c.op === 'evaluateInTarget' && c.expression === 'self.stopCapture()'), '兜底路径应调用 stopCapture');
+  stopOpts.offscreenStopFails = false;
+  stopOpts.stopCaptureFails = false;
   const stopRecovered = await mgrStop.set('qq', false);
   assert.equal(stopRecovered.ok, true, JSON.stringify(stopRecovered));
   assert.equal(stopRecovered.on, false);
@@ -417,7 +551,7 @@ test('专用 Chrome 服务接线：打开窗口后能力声明、伴唱接口与
     const stop = await api('/api/karaoke', { method: 'POST', body: { platform: 'ne', on: false } });
     assert.equal(stop.json.ok, true, JSON.stringify(stop.json));
     assert.equal(stop.json.karaoke.ne.on, false);
-    assert.ok(session.calls.some(c => c.op === 'evaluateInTarget' && c.expression === 'self.stopCapture()'));
+    assertCaptureStopped(session, '关闭伴唱应停止采集');
   } finally {
     await service.close();
     try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {}
@@ -481,7 +615,7 @@ test('伴唱管理器：检测页面重载后自动重新采集，并在恢复�
   await sleep(80);
   const afterNavStarts = failSession.calls.filter(c => c.op === 'evaluateInTarget' && c.expression.startsWith('self.startForHost')).length;
   assert.equal(afterNavStarts, 2, '重载后应先重新采集');
-  assert.ok(failSession.calls.some(c => c.op === 'evaluateInTarget' && c.expression === 'self.stopCapture()'), '续播失败后应撤掉采集恢复直通原声');
+  assertCaptureStopped(failSession, '续播失败后应撤掉采集恢复直通原声');
   assert.equal(recovered, 1, '续播失败后应尝试恢复原播放');
   assert.deepEqual(calls, ['ne']);
   const status = mgr2.status().ne;
@@ -510,7 +644,7 @@ test('伴唱管理器：检测页面重载后自动重新采集，并在恢复�
   assert.equal(recovered, 1);
   assert.equal(mgr3.status().ne.on, false);
   assert.equal(mgr3.status().ne.error, '伴唱没能开启，播放已暂停，请点播放后再试');
-  assert.ok(failSession.calls.filter(c => c.op === 'evaluateInTarget' && c.expression === 'self.stopCapture()').length >= 1);
+  assertCaptureStopped(failSession, '续播失败后应撤掉采集恢复直通原声');
 });
 
 test('伴唱管理器：开启时声音重启失败会撤掉采集并恢复原播放，不留下静音管线', async () => {
@@ -538,7 +672,7 @@ test('伴唱管理器：开启时声音重启失败会撤掉采集并恢复原�
   assert.equal(failed.error, '伴唱没能开启，已恢复原播放');
   assert.equal(after, 1);
   assert.equal(recover, 1);
-  assert.ok(session.calls.some(c => c.op === 'evaluateInTarget' && c.expression === 'self.stopCapture()'), '失败后必须停止采集，恢复原声直通');
+  assertCaptureStopped(session, '失败后必须停止采集，恢复原声直通');
   assert.equal(mgr.status().ne.on, false);
   assert.equal(mgr.status().ne.error, '伴唱没能开启，已恢复原播放');
 

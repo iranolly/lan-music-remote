@@ -372,3 +372,13 @@ Android 14（API 34，x86_64）模拟器。服务仍只绑一个回环/局域网
 - **修复**：桌面宽屏改为独立的竖向音量条（8px 细轨道、从底部向上填充、无圆点滑块）；原生 `#volumeRange` 仍保留用于无障碍/键盘调节但隐藏外观。整条轨道监听 Pointer Events，只按指针的纵向位置换算音量（上大下小），松手后提交并读回实际值，失败仍回退；键盘上下方向键沿用原生 range。手机窄屏继续使用带圆形滑块的原生竖向滑条和触屏上下拖动。
 - **自动化验证**：新增 `tests/volume-playlist-controls.test.js` 用例覆盖桌面竖向无圆点轨道、上下拖动、横向移动不改变音量、上下方向键，以及手机仍保留原生竖向圆点滑条；`npm test` 共 206 项全部通过（Windows，隔离假后端 + 无头浏览器）。
 - **未验证/未发布**：未在真实 Mac / Chrome 116 上复测，未重启正式服务、未提升版本号、未提交推送或发布。
+
+## 16. 伴唱切不回原唱修复（2026-12-31）
+
+- **问题**：开启伴唱并播放超过约 30 秒后切回原唱失败（`stop-failed`，约 2 秒超时），界面与声音停在伴唱；网易云与 QQ 均可复现（iMac / macOS 12.6 / Chrome 150 实机发现）。
+- **根因（Chrome 159 实机探针确认）**：MV3 service worker 空闲约 30 秒后被终止，offscreen 文档仍持有 tabCapture 采集流；关闭逻辑依赖 `Extensions.triggerAction` 唤醒 SW，但实测它不能唤醒休眠 SW（加 `chrome.action.onClicked` 监听也一样），等待 SW 超时后返回 `stop-failed`。开启侧在 SW 休眠时也会同样超时。
+- **修复**：关闭改为直接找到存活的 offscreen 文档调用 `self.lmrStopCapture()` 停止采集并 `Target.closeTarget` 关闭文档，不依赖 SW；直接停止失败才唤醒 SW 走原 `stopCapture()` 兜底，仍失败才保持 `on:true` + `stop-failed`。开启侧用页面会话 `ServiceWorker.startWorker` 唤醒休眠 SW（`server/karaoke.js`、`server/platform/qq-web-cdp.js`、`extension/ktv/offscreen.js`）。
+- **自动化**：`tests/karaoke.test.js` 新增 SW 休眠关闭、休眠开启、兜底及双失败用例；`tests/karaoke-idle-real.test.js` 为 opt-in 真机回归（默认跳过）。`npm test` 跑全量 210 项：208 通过、1 跳过（新的 opt-in 真机用例）、1 项 `mobile-lyrics-layout` 颜色断言在并行高负载下偶发失败、单跑通过（与本次改动无关）。
+- **真实 Chrome 159（Windows 11，隔离配置）**：`LMR_REAL_CHROME_IDLE=1 node --test tests/karaoke-idle-real.test.js` 网易云与 QQ 均通过：开启 → 等 40 秒确认 SW 已终止 → 关闭约 4ms 成功、offscreen 关闭、页面测试音仍 running、再次开启约 77ms 成功；`tabCapture.getCapturedTabs()` 停止后无 active 采集。
+- **仍未验证/未发布**：iMac（macOS 12.6 / Chrome 150）真机与扬声器听感复验（同步后运行同一 opt-in 测试或手动等待 40 秒切回原唱）；临时调试日志与 `chrome.action.onClicked` 监听若仍存在于 iMac 工作副本需清理；未提升版本号、未提交推送或发布。
+
