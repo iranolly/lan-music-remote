@@ -97,6 +97,12 @@ let queueMoveBusy = false;
 let queueFollowTimer = null;
 let queueFollowGuard = null;
 let localQueueActionAt = 0;
+let queueView = null;
+let queueWindowSyncRaf = 0;
+// 长队列只渲染当前视口附近的行，滚动时按块替换；完整歌曲数据仍保留在 queueData.items 中。
+const QUEUE_ROW_HEIGHT = 60;
+const QUEUE_CHUNK = 60;
+const QUEUE_FULL_RENDER_LIMIT = 180;
 // 其他端切歌后给页面一点反应时间，再在不打扰用户操作的前提下跟随到新的当前歌曲。
 const QUEUE_FOLLOW_DELAY_MS = 400;
 const QUEUE_LOCAL_ACTION_MS = 2500;
@@ -112,6 +118,57 @@ let lastTouchMoveAt = 0;
 let activePointerCount = 0;
 let activeTouchCount = 0;
 let userScrollEpoch = 0;
+let windowScrollAnim = null;
+const SMOOTH_SCROLL_MIN_MS = 280;
+const SMOOTH_SCROLL_MAX_MS = 720;
+
+function prefersReducedMotion() {
+  return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+
+function cancelWindowScroll() {
+  if (!windowScrollAnim) return;
+  if (windowScrollAnim.raf) cancelAnimationFrame(windowScrollAnim.raf);
+  windowScrollAnim = null;
+}
+
+// 页面级自动定位统一走可被用户操作打断的平滑滚动；跳转距离越长用时略增，但不会瞬移。
+function animateWindowScrollTo(targetY, options = {}) {
+  const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+  const to = Math.max(0, Math.min(maxY, Number(targetY) || 0));
+  const from = window.scrollY || document.documentElement.scrollTop || 0;
+  cancelWindowScroll();
+  if (Math.abs(to - from) < 1) {
+    if (Math.abs(to - from) > 0.01) window.scrollTo(0, to);
+    if (typeof options.onScroll === 'function') options.onScroll();
+    return;
+  }
+  if (options.instant || prefersReducedMotion()) {
+    window.scrollTo(0, to);
+    if (typeof options.onScroll === 'function') options.onScroll();
+    return;
+  }
+  const distance = Math.abs(to - from);
+  const duration = Math.min(SMOOTH_SCROLL_MAX_MS, Math.max(SMOOTH_SCROLL_MIN_MS, 260 + distance * 0.13));
+  const startedAt = performance.now();
+  const anim = { raf: 0 };
+  windowScrollAnim = anim;
+  const ease = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+  const step = now => {
+    if (windowScrollAnim !== anim) return;
+    const progress = Math.min(1, Math.max(0, (now - startedAt) / duration));
+    if (progress >= 1) {
+      windowScrollAnim = null;
+      window.scrollTo(0, to);
+      if (typeof options.onScroll === 'function') options.onScroll();
+      return;
+    }
+    window.scrollTo(0, from + (to - from) * ease(progress));
+    if (typeof options.onScroll === 'function') options.onScroll();
+    anim.raf = requestAnimationFrame(step);
+  };
+  anim.raf = requestAnimationFrame(step);
+}
 
 const QQ_PLAY_MODES = {
   0: '列表循环',
@@ -153,7 +210,10 @@ function hidePair() { $('pair').hidden = true; }
 
 
 function setToolbarActive(view) {
-  if (view !== 'queue') cancelQueueFollow();
+  if (view !== 'queue') {
+    cancelQueueFollow();
+    cancelWindowScroll();
+  }
   if (view !== 'mine' && mineRequest) {
     try { mineRequest.abort(); } catch (_) {}
     mineRequest = null;
@@ -2119,7 +2179,7 @@ function revealLatestSearch(seq, source, query, guard) {
   if (r.top < headerBottom || r.top > Math.max(headerBottom + 80, visibleBottom - 90)) {
     const targetTop = Math.max(72, headerBottom + 8);
     const delta = r.top - targetTop;
-    if (Math.abs(delta) > 2) window.scrollBy(0, delta);
+    if (Math.abs(delta) > 2) animateWindowScrollTo(Math.max(0, window.scrollY + delta));
   }
 }
 
@@ -2659,17 +2719,18 @@ function updateQueueHighlightFromState(s) {
   if (!items.length) return;
   const prevIdx = queueData.currentIndex;
   const rawIdx = queueCurrentIndexForState(s || lastState, queueData);
-  const idx = rawIdx >= 0 && rawIdx < items.length ? rawIdx : -1;
+  const total = Array.isArray(queueData.items) ? queueData.items.length : items.length;
+  const idx = rawIdx >= 0 && rawIdx < total ? rawIdx : -1;
   queueData.currentIndex = idx;
-  for (let i = 0; i < items.length; i++) {
-    const li = items[i];
-    const current = i === idx;
+  for (const li of items) {
+    const gi = Number(li.dataset.index);
+    const current = gi === idx;
     if (li.classList.contains('current') !== current) li.classList.toggle('current', current);
     if (current) li.setAttribute('aria-current', 'true');
     else li.removeAttribute('aria-current');
     const idxEl = li.querySelector('.q-idx');
     if (idxEl) {
-      const want = current ? '▶' : String(i + 1).padStart(2, '0');
+      const want = current ? '▶' : String(gi + 1).padStart(2, '0');
       if (idxEl.textContent !== want) idxEl.textContent = want;
     }
   }
@@ -2679,6 +2740,7 @@ function updateQueueHighlightFromState(s) {
     if (localAction) {
       localQueueActionAt = 0;
       cancelQueueFollow();
+      cancelWindowScroll();
     } else {
       scheduleQueueFollow();
     }
@@ -2689,6 +2751,7 @@ function updateQueueHighlightFromState(s) {
 
 async function loadQueue() {
   cancelQueueFollow();
+  cancelWindowScroll();
   const loadSeq = ++queueLoadSeq;
   const requestPlatform = platform;
   const isQQ = requestPlatform === 'qq';
@@ -2724,6 +2787,7 @@ async function loadQueue() {
     queueKeys[requestPlatform] = new Set(list.map(t => queueKeyFor(requestPlatform, t)).filter(Boolean));
     if (!list.length) {
       queueData = null;
+      queueView = null;
       $('results').innerHTML = `<div class="sec-title">${isQQ ? 'QQ 播放队列' : '播放队列'} · 0 首</div><div class="empty-hint">播放队列为空</div>`;
       return;
     }
@@ -2731,28 +2795,22 @@ async function loadQueue() {
     if (Number.isInteger(Number(r.currentIndex))) curIdx = Number(r.currentIndex);
     else if (Number.isInteger(Number(r.index))) curIdx = Number(r.index);
     if (curIdx < 0) curIdx = list.findIndex((t) => t && t.current);
+    cancelWindowScroll();
     queueData = { platform: requestPlatform, items: list, total, currentIndex: curIdx };
     const stateIdx = queueCurrentIndexForState(lastState, queueData);
     if (stateIdx >= 0) {
       queueData.currentIndex = stateIdx;
       curIdx = stateIdx;
     }
+    queueView = null;
     $('results').innerHTML = `
       <div class="sec-title">${isQQ ? 'QQ 播放队列' : '播放队列'} · ${total} 首</div>
-      <ul class="queuelist">${list.map((t, i) => `
-        <li class="queue-item${i === curIdx ? ' current' : ''}" data-index="${i}" data-track-id="${esc(t.id || '')}" data-mid="${esc(t.mid || '')}"${i === curIdx ? ' aria-current="true"' : ''}>
-          <button class="queue-play" data-index="${i}" aria-label="播放 ${esc(t.name)}">
-            <span class="q-idx">${i === curIdx ? '▶' : String(i + 1).padStart(2, '0')}</span>
-            <span class="q-meta">
-              <div class="q-name">${esc(t.name)}</div>
-              <div class="q-art">${esc(t.artist || '')}${t.duration ? ' · ' + mmss(t.duration) : ''}</div>
-            </span>
-          </button>
-          <button class="queue-drag" type="button" data-drag-index="${i}" aria-label="拖动调整 ${esc(t.name)} 的顺序" title="拖动调整顺序"${list.length < 2 ? ' disabled aria-disabled="true"' : ''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="12" r="1" /><circle cx="9" cy="5" r="1" /><circle cx="9" cy="19" r="1" /><circle cx="15" cy="12" r="1" /><circle cx="15" cy="5" r="1" /><circle cx="15" cy="19" r="1" /></svg></button>
-        </li>`).join('')}
-      </ul>`;
-
-    bindQueueInteractions();
+      <ul class="queuelist"></ul>`;
+    const listEl = $('results').querySelector('.queuelist');
+    const listTopDoc = listEl.getBoundingClientRect().top + (window.scrollY || 0) + 1;
+    const initialCenter = Math.floor((((window.scrollY || 0) + window.innerHeight / 2) - listTopDoc) / QUEUE_ROW_HEIGHT);
+    const initialRange = queueWindowRange(initialCenter);
+    renderQueueWindowRange(initialRange.start, initialRange.end);
     revealCurrentQueueRow();
   } catch (e) {
     if (loadSeq === queueLoadSeq && platform === requestPlatform && searchSeq === viewSeq && activeView === 'queue') {
@@ -2776,6 +2834,7 @@ function queueAutoFollowBlocked() {
 
 function scheduleQueueFollow() {
   cancelQueueFollow();
+  cancelWindowScroll();
   if (activeView !== 'queue' || !queueData) return;
   if (queueData.platform !== playTarget) return;
   if (queueAutoFollowBlocked()) return;
@@ -2807,13 +2866,105 @@ function stickyHeaderBottom() {
   return bottom;
 }
 
-// 切入播放列表时把当前播放歌曲滚到可见区域中间（避开冻结的顶栏、搜索框和底部固定播放坞），
+function queueRowHtml(t, i, total, currentIdx) {
+  const current = i === currentIdx;
+  return `
+        <li class="queue-item${current ? ' current' : ''}" data-index="${i}" data-track-id="${esc(t.id || '')}" data-mid="${esc(t.mid || '')}"${current ? ' aria-current="true"' : ''}>
+          <button class="queue-play" data-index="${i}" aria-label="播放 ${esc(t.name)}">
+            <span class="q-idx">${current ? '▶' : String(i + 1).padStart(2, '0')}</span>
+            <span class="q-meta">
+              <div class="q-name">${esc(t.name)}</div>
+              <div class="q-art">${esc(t.artist || '')}${t.duration ? ' · ' + mmss(t.duration) : ''}</div>
+            </span>
+          </button>
+          <button class="queue-drag" type="button" data-drag-index="${i}" aria-label="拖动调整 ${esc(t.name)} 的顺序" title="拖动调整顺序"${total < 2 ? ' disabled aria-disabled="true"' : ''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="12" r="1" /><circle cx="9" cy="5" r="1" /><circle cx="9" cy="19" r="1" /><circle cx="15" cy="12" r="1" /><circle cx="15" cy="5" r="1" /><circle cx="15" cy="19" r="1" /></svg></button>
+        </li>`;
+}
+
+function queueWindowRange(centerIndex) {
+  const total = queueData && Array.isArray(queueData.items) ? queueData.items.length : 0;
+  if (!total) return { start: 0, end: 0 };
+  if (total <= QUEUE_FULL_RENDER_LIMIT) return { start: 0, end: total };
+  const span = QUEUE_CHUNK * 3;
+  const center = Math.max(0, Math.min(total - 1, Number(centerIndex) || 0));
+  const centerChunk = Math.floor(center / QUEUE_CHUNK);
+  let start = Math.max(0, (centerChunk - 1) * QUEUE_CHUNK);
+  if (start + span > total) start = Math.max(0, total - span);
+  return { start, end: Math.min(total, start + span) };
+}
+
+function renderQueueWindowRange(start, end) {
+  if (!queueData || !Array.isArray(queueData.items)) return;
+  const list = $('results').querySelector('.queuelist');
+  if (!list) return;
+  const items = queueData.items;
+  const total = items.length;
+  const from = Math.max(0, Math.min(total, Math.floor(start)));
+  const to = Math.max(from, Math.min(total, Math.floor(end)));
+  const currentIdx = Number.isInteger(queueData.currentIndex) ? queueData.currentIndex : -1;
+  let html = '';
+  if (from > 0) html += `<li class="queue-spacer" aria-hidden="true" style="height:${from * QUEUE_ROW_HEIGHT}px"></li>`;
+  for (let i = from; i < to; i++) html += queueRowHtml(items[i], i, total, currentIdx);
+  if (to < total) html += `<li class="queue-spacer" aria-hidden="true" style="height:${(total - to) * QUEUE_ROW_HEIGHT}px"></li>`;
+  list.innerHTML = html;
+  queueView = { start: from, end: to };
+  bindQueueInteractions();
+}
+
+function syncQueueWindowToScroll() {
+  if (activeView !== 'queue' || !queueData || !queueView || queueReorder) return false;
+  const list = $('results').querySelector('.queuelist');
+  const items = queueData.items;
+  if (!list || !Array.isArray(items) || !items.length) return false;
+  const total = items.length;
+  const scrollY = window.scrollY || 0;
+  const listRect = list.getBoundingClientRect();
+  const contentTop = listRect.top + scrollY + 1;
+  const firstVisible = Math.floor((scrollY - contentTop) / QUEUE_ROW_HEIGHT);
+  const lastVisible = Math.ceil((scrollY + window.innerHeight - contentTop) / QUEUE_ROW_HEIGHT);
+  const { start, end } = queueView;
+  const margin = 8;
+  const coveredTop = firstVisible >= start + (start === 0 ? 0 : margin);
+  const coveredBottom = lastVisible <= end - (end === total ? 0 : margin);
+  if (coveredTop && coveredBottom) return false;
+  const centerIndex = Math.floor(((scrollY + window.innerHeight / 2) - contentTop) / QUEUE_ROW_HEIGHT);
+  const range = queueWindowRange(centerIndex);
+  if (range.start === start && range.end === end) return false;
+  renderQueueWindowRange(range.start, range.end);
+  return true;
+}
+
+function scheduleQueueWindowSync() {
+  if (queueWindowSyncRaf || activeView !== 'queue' || !queueData || !queueView || queueReorder) return;
+  queueWindowSyncRaf = requestAnimationFrame(() => {
+    queueWindowSyncRaf = 0;
+    syncQueueWindowToScroll();
+  });
+}
+
+function queueRowViewportRect(index) {
+  const results = $('results');
+  const list = results.querySelector('.queuelist');
+  if (!list) return null;
+  const row = results.querySelector(`.queue-item[data-index="${index}"]`);
+  if (row) {
+    const rect = row.getBoundingClientRect();
+    return { top: rect.top, bottom: rect.bottom, height: rect.height || QUEUE_ROW_HEIGHT };
+  }
+  const listRect = list.getBoundingClientRect();
+  const height = QUEUE_ROW_HEIGHT;
+  const top = listRect.top + 1 + index * height;
+  return { top, bottom: top + height, height };
+}
+
+// 切入播放列表时把当前播放歌曲平滑滚到可见区域中间（避开冻结的顶栏、搜索框和底部固定播放坞），
 // 队列很长时不用手动翻找；已在可见范围内则保持原滚动位置。
 function revealCurrentQueueRow() {
-  if (activeView !== 'queue') return;
-  const row = $('results').querySelector('.queue-item.current');
-  if (!row) return;
-  const rect = row.getBoundingClientRect();
+  if (activeView !== 'queue' || !queueData) return;
+  const idx = Number.isInteger(queueData.currentIndex) ? queueData.currentIndex : -1;
+  if (idx < 0) return;
+  const rect = queueRowViewportRect(idx);
+  if (!rect) return;
   const topBound = stickyHeaderBottom();
   const dockEl = $('playerDock');
   const dockRect = dockEl ? dockEl.getBoundingClientRect() : null;
@@ -2822,22 +2973,27 @@ function revealCurrentQueueRow() {
     ? Math.max(topBound, Math.min(window.innerHeight, dockRect.top - 8))
     : window.innerHeight;
   const margin = 6;
-  if (rect.top >= topBound + margin && rect.bottom <= bottomBound - margin) return;
+  if (rect.top >= topBound + margin && rect.bottom <= bottomBound - margin) {
+    cancelWindowScroll();
+    return;
+  }
   const targetCenter = topBound + (bottomBound - topBound) / 2;
   const rowCenter = rect.top + rect.height / 2;
-  window.scrollTo(0, Math.max(0, window.scrollY + rowCenter - targetCenter));
+  animateWindowScrollTo(Math.max(0, window.scrollY + rowCenter - targetCenter), { onScroll: syncQueueWindowToScroll });
 }
 
 function setQueueIndices() {
   const rows = [...$('results').querySelectorAll('.queue-item')];
+  const base = queueView ? queueView.start : 0;
   rows.forEach((li, i) => {
-    li.dataset.index = String(i);
+    const globalIndex = base + i;
+    li.dataset.index = String(globalIndex);
     const play = li.querySelector('.queue-play');
-    if (play) play.dataset.index = String(i);
+    if (play) play.dataset.index = String(globalIndex);
     const drag = li.querySelector('.queue-drag');
-    if (drag) drag.dataset.dragIndex = String(i);
+    if (drag) drag.dataset.dragIndex = String(globalIndex);
     const idxEl = li.querySelector('.q-idx');
-    if (idxEl) idxEl.textContent = li.classList.contains('current') ? '▶' : String(i + 1).padStart(2, '0');
+    if (idxEl) idxEl.textContent = li.classList.contains('current') ? '▶' : String(globalIndex + 1).padStart(2, '0');
   });
 }
 
@@ -2854,10 +3010,10 @@ function bindQueueInteractions() {
       if (queueMoveBusy || activeView !== 'queue' || !queueData) return;
       const row = handle.closest('.queue-item');
       if (!row) return;
-      const rows = [...results.querySelectorAll('.queue-item')];
-      const from = rows.indexOf(row);
+      const from = Number(row.dataset.index);
+      const total = Array.isArray(queueData.items) ? queueData.items.length : 0;
       const to = from + (e.key === 'ArrowUp' ? -1 : 1);
-      if (from < 0 || to < 0 || to >= rows.length) return;
+      if (!Number.isInteger(from) || from < 0 || to < 0 || to >= total) return;
       void moveQueueRow(from, to, { focusHandle: true });
     };
   });
@@ -2870,13 +3026,21 @@ function startQueueDrag(e, handle) {
   if (!row) return;
   const results = $('results');
   const rows = [...results.querySelectorAll('.queue-item')];
-  if (rows.length < 2) return;
-  const from = rows.indexOf(row);
-  if (from < 0) return;
+  const items = queueData.items;
+  if (!Array.isArray(items) || items.length < 2) return;
+  const fromLocal = rows.indexOf(row);
+  const base = queueView ? queueView.start : 0;
+  const from = Number(row.dataset.index);
+  if (fromLocal < 0 || !Number.isInteger(from)) return;
   e.preventDefault();
+  rows.forEach(r => {
+    r.__reorderToken = (r.__reorderToken || 0) + 1;
+    r.style.transition = 'none';
+    r.style.transform = '';
+  });
   const rects = rows.map(r => r.getBoundingClientRect());
   const state = {
-    pointerId: e.pointerId, handle, row, rows, from, to: from,
+    pointerId: e.pointerId, handle, row, rows, from, fromLocal, base, to: from,
     startY: e.clientY, lastClientY: e.clientY, startScrollY: window.scrollY || 0,
     rects, active: true, moved: false
   };
@@ -2885,14 +3049,15 @@ function startQueueDrag(e, handle) {
     const pointerDelta = state.lastClientY - state.startY;
     const dy = pointerDelta + scrollDelta;
     row.style.transform = `translateY(${dy}px)`;
-    const own = rects[from];
+    const own = rects[fromLocal];
     const center = own.top + own.height / 2 + pointerDelta;
     let target = from;
     for (let j = 0; j < rows.length; j++) {
-      if (j === from) continue;
+      if (j === fromLocal) continue;
+      const globalIndex = base + j;
       const mid = rects[j].top - scrollDelta + rects[j].height / 2;
-      if (j < from && center < mid) target = Math.min(target, j);
-      else if (j > from && center > mid) target = Math.max(target, j);
+      if (globalIndex < from && center < mid) target = Math.min(target, globalIndex);
+      else if (globalIndex > from && center > mid) target = Math.max(target, globalIndex);
     }
     if (target !== state.to) {
       state.to = target;
@@ -2901,10 +3066,11 @@ function startQueueDrag(e, handle) {
   };
   state.updateShifts = () => {
     rows.forEach((r, j) => {
-      if (j === from) return;
+      if (j === fromLocal) return;
+      const globalIndex = base + j;
       let shift = 0;
-      if (state.to > from && j > from && j <= state.to) shift = -rects[from].height;
-      else if (state.to < from && j >= state.to && j < from) shift = rects[from].height;
+      if (state.to > from && globalIndex > from && globalIndex <= state.to) shift = -rects[fromLocal].height;
+      else if (state.to < from && globalIndex >= state.to && globalIndex < from) shift = rects[fromLocal].height;
       r.style.transition = 'transform 130ms ease';
       r.style.transform = shift ? `translateY(${shift}px)` : '';
     });
@@ -2968,7 +3134,7 @@ function finishQueueDrag(commit) {
     cancelAnimationFrame(queueDragRaf);
     queueDragRaf = null;
   }
-  const { handle, row, rows, from, to, pointerId } = state;
+  const { handle, row, rows, from, to, pointerId, base } = state;
   handle.removeEventListener('pointermove', state.onMove);
   handle.removeEventListener('pointerup', state.onUp);
   handle.removeEventListener('pointercancel', state.onCancel);
@@ -2980,11 +3146,74 @@ function finishQueueDrag(commit) {
   const list = $('results').querySelector('.queuelist');
   if (list) list.classList.remove('is-sorting');
   row.classList.remove('is-dragging');
-  rows.forEach(r => {
-    r.style.transition = '';
+  const firstRects = rows.map(r => r.getBoundingClientRect());
+  clearQueueRowMotion(rows);
+  if (commit && state.moved && to !== from) {
+    void moveQueueRow(from, to, { firstRects, base });
+  } else {
+    playReorderTransition(rows, firstRects);
+  }
+}
+
+function clearQueueRowMotion(rows) {
+  for (const r of rows) {
+    r.__reorderToken = (r.__reorderToken || 0) + 1;
+    r.style.transition = 'none';
     r.style.transform = '';
+  }
+}
+
+// 调序后按前后矩形差做 FLIP：被移动行从松手位置/旧位置滑到新槽位，其余行连续补位，避免瞬间跳行。
+function playReorderTransition(rows, firstRects) {
+  if (!rows.length || !Array.isArray(firstRects) || prefersReducedMotion()) {
+    for (const r of rows) {
+      r.style.transition = '';
+      r.style.transform = '';
+    }
+    return;
+  }
+  const items = rows.map((row, i) => {
+    const before = firstRects[i];
+    const after = row.getBoundingClientRect();
+    return { row, dx: before ? before.left - after.left : 0, dy: before ? before.top - after.top : 0 };
   });
-  if (commit && state.moved && to !== from) void moveQueueRow(from, to);
+  let moving = false;
+  for (const item of items) {
+    item.row.__reorderToken = (item.row.__reorderToken || 0) + 1;
+    item.row.style.transition = 'none';
+    if (Math.abs(item.dx) > 0.5 || Math.abs(item.dy) > 0.5) {
+      moving = true;
+      item.row.style.transform = `translate(${item.dx}px, ${item.dy}px)`;
+    } else {
+      item.row.style.transform = '';
+    }
+  }
+  if (!moving) {
+    for (const item of items) {
+      item.row.style.transition = '';
+      item.row.style.transform = '';
+    }
+    return;
+  }
+  void document.body.offsetHeight;
+  const movingRows = [];
+  for (const item of items) {
+    if (Math.abs(item.dx) <= 0.5 && Math.abs(item.dy) <= 0.5) {
+      item.row.style.transition = '';
+      item.row.style.transform = '';
+      continue;
+    }
+    item.row.style.transition = 'transform 220ms cubic-bezier(.22, .8, .25, 1)';
+    item.row.style.transform = '';
+    movingRows.push({ row: item.row, token: item.row.__reorderToken });
+  }
+  setTimeout(() => {
+    for (const { row, token } of movingRows) {
+      if (row.__reorderToken !== token) continue;
+      row.style.transition = '';
+      row.style.transform = '';
+    }
+  }, 260);
 }
 
 async function moveQueueRow(from, to, options = {}) {
@@ -2992,22 +3221,39 @@ async function moveQueueRow(from, to, options = {}) {
   const results = $('results');
   const list = results.querySelector('.queuelist');
   const rows = [...results.querySelectorAll('.queue-item')];
-  if (!list || from === to || from < 0 || to < 0 || from >= rows.length || to >= rows.length) return;
+  const items = Array.isArray(queueData.items) ? queueData.items : null;
+  if (!list || !items || from === to || from < 0 || to < 0 || from >= items.length || to >= items.length) return;
   const source = platform;
   const isQQ = source === 'qq';
-  const row = rows[from];
+  const base = Number.isInteger(options.base) ? options.base : (queueView ? queueView.start : 0);
+  const localFrom = from - base;
+  const localTo = to - base;
+  const row = localFrom >= 0 ? rows[localFrom] : null;
+  const canUseDom = Boolean(row && row.dataset.index === String(from) && localTo >= 0 && localTo < rows.length);
+  const firstRects = canUseDom ? (options.firstRects || rows.map(r => r.getBoundingClientRect())) : null;
   queueMoveBusy = true;
-  if (to > from) list.insertBefore(row, rows[to].nextSibling);
-  else list.insertBefore(row, rows[to]);
-  if (Array.isArray(queueData.items) && queueData.items.length === rows.length) {
-    const moved = queueData.items.splice(from, 1)[0];
-    queueData.items.splice(to, 0, moved);
+  if (canUseDom) {
+    clearQueueRowMotion(rows);
+    if (to > from) list.insertBefore(row, rows[localTo].nextSibling);
+    else list.insertBefore(row, rows[localTo]);
+    playReorderTransition(rows, firstRects);
   }
-  const currentRow = list.querySelector('.queue-item.current');
-  queueData.currentIndex = currentRow ? [...list.querySelectorAll('.queue-item')].indexOf(currentRow) : -1;
-  setQueueIndices();
+  const moved = items.splice(from, 1)[0];
+  items.splice(to, 0, moved);
+  let currentIndex = Number.isInteger(queueData.currentIndex) ? queueData.currentIndex : -1;
+  if (currentIndex === from) currentIndex = to;
+  else if (from < to && currentIndex > from && currentIndex <= to) currentIndex -= 1;
+  else if (from > to && currentIndex >= to && currentIndex < from) currentIndex += 1;
+  queueData.currentIndex = currentIndex;
+  if (canUseDom) {
+    setQueueIndices();
+  } else {
+    const range = queueWindowRange(to);
+    renderQueueWindowRange(range.start, range.end);
+  }
   if (options.focusHandle) {
-    const nextHandle = row.querySelector('.queue-drag');
+    const nextHandle = row && row.isConnected ? row.querySelector('.queue-drag')
+      : results.querySelector(`.queue-item[data-index="${to}"] .queue-drag`);
     if (nextHandle) { try { nextHandle.focus({ preventScroll: true }); } catch (_) { nextHandle.focus(); } }
   }
   try {
@@ -3153,6 +3399,7 @@ async function openPlaylist(id, options = {}) {
   void loadQueueKeys(selectedPlatform);
   cancelPendingSearch();
   clearResultsBusy();
+  cancelWindowScroll();
   queueData = null;
   detail.hidden = false;
   $('results').hidden = true;
@@ -3565,16 +3812,20 @@ document.addEventListener('keydown', (e) => {
   if (e.shiftKey && active === first) { e.preventDefault(); last.focus(); }
   else if (!e.shiftKey && active === last) { e.preventDefault(); first.focus(); }
 });
-window.addEventListener('pointerdown', () => { activePointerCount += 1; userScrollEpoch += 1; }, true);
+window.addEventListener('pointerdown', () => { activePointerCount += 1; userScrollEpoch += 1; cancelWindowScroll(); }, true);
 window.addEventListener('pointerup', () => { activePointerCount = Math.max(0, activePointerCount - 1); }, true);
 window.addEventListener('pointercancel', () => { activePointerCount = Math.max(0, activePointerCount - 1); }, true);
-window.addEventListener('touchstart', () => { activeTouchCount += 1; userScrollEpoch += 1; }, { capture: true, passive: true });
+window.addEventListener('touchstart', () => { activeTouchCount += 1; userScrollEpoch += 1; cancelWindowScroll(); }, { capture: true, passive: true });
 window.addEventListener('touchend', () => { activeTouchCount = Math.max(0, activeTouchCount - 1); }, { capture: true, passive: true });
 window.addEventListener('touchcancel', () => { activeTouchCount = Math.max(0, activeTouchCount - 1); }, { capture: true, passive: true });
 window.addEventListener('touchmove', () => { lastTouchMoveAt = Date.now(); userScrollEpoch += 1; }, { passive: true });
-window.addEventListener('wheel', () => { lastWheelAt = Date.now(); userScrollEpoch += 1; }, { passive: true });
+window.addEventListener('wheel', () => { lastWheelAt = Date.now(); userScrollEpoch += 1; cancelWindowScroll(); }, { passive: true });
+window.addEventListener('scroll', scheduleQueueWindowSync, { passive: true });
 document.addEventListener('keydown', (e) => {
-  if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key)) userScrollEpoch += 1;
+  if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key)) {
+    userScrollEpoch += 1;
+    cancelWindowScroll();
+  }
 });
 
 window.addEventListener('focus', () => {
@@ -3587,6 +3838,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     clearTimeout(timer);
     timer = null;
+    cancelWindowScroll();
   } else if (store.token) {
     void checkServerVersion();
     void checkServerUpdate();

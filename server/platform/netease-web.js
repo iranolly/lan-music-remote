@@ -300,7 +300,7 @@ function pageOperation(operation, input) {
     }
     return {
       total: rows.length, currentIndex: rows.findIndex(row => row.classList.contains('z-sel')),
-      list: rows.slice(0, 1000).map(row => ({
+      list: rows.map(row => ({
         id: row.dataset.id, name: text(row.querySelector('.col-2')), artist: text(row.querySelector('.col-4')),
         duration: time(text(row.querySelector('.col-5')))
       }))

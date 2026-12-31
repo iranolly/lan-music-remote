@@ -761,8 +761,9 @@ function pageQueue() {
       };
     }).filter((item) => /^[0-9A-Za-z]{14}$/.test(item.mid));
   } catch {}
-  const items = domItems.length ? domItems : storedItems;
-  return { ok: true, items: items.slice(0, 500), pageIndex, count: items.length };
+  // 队列页 DOM 可能只渲染可见窗口；官网保存的 playSongData 才是完整队列，优先读它。
+  const items = storedItems.length ? storedItems : domItems;
+  return { ok: true, items, pageIndex, count: items.length };
 }
 
 function pageQueueMutation(kind, input) {
@@ -915,33 +916,44 @@ function pageFetchTrackInfo(mids, types) {
     if (!list.length) return { ok: true, tracks: [] };
     const typeList = list.map((_, i) => (Array.isArray(types) && Number.isFinite(Number(types[i])) ? Number(types[i]) : 0));
     try {
-      const tracks = [];
-      // 歌单队列最多 200 首；分批查询避免 GET 查询串过长被官网/CDN 截断或拒绝。
+      // 整张歌单可能有上千首；按 100 首分批并发查询，避免 GET 查询串过长和串行等待。
+      const chunks = [];
       for (let start = 0; start < list.length; start += 100) {
-        const chunkMids = list.slice(start, start + 100);
-        const chunkTypes = typeList.slice(start, start + 100);
-        const payload = encodeURIComponent(JSON.stringify({
-          comm: { ct: 24, cv: 0 },
-          req_1: {
-            module: 'music.trackInfo.UniformRuleCtrl',
-            method: 'CgiGetTrackInfo',
-            param: { types: chunkTypes, mids: chunkMids }
-          }
-        }));
-        const res = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg?data=' + payload, {
-          credentials: 'include',
-          headers: { Accept: 'application/json' }
-        });
-        if (!res || !res.ok) return { ok: false, code: 'track-info-unavailable' };
-        const data = await res.json();
-        const chunkTracks = data && data.code === 0 && data.req_1 && data.req_1.code === 0 &&
-          data.req_1.data && Array.isArray(data.req_1.data.tracks)
-          ? data.req_1.data.tracks
-          : null;
-        if (!chunkTracks) return { ok: false, code: 'track-info-unavailable' };
-        tracks.push(...chunkTracks);
+        chunks.push({ mids: list.slice(start, start + 100), types: typeList.slice(start, start + 100) });
       }
-      return { ok: true, tracks };
+      const tracksByChunk = new Array(chunks.length);
+      let nextChunk = 0;
+      let failed = false;
+      const worker = async () => {
+        while (!failed) {
+          const index = nextChunk++;
+          if (index >= chunks.length) return;
+          const chunk = chunks[index];
+          const payload = encodeURIComponent(JSON.stringify({
+            comm: { ct: 24, cv: 0 },
+            req_1: {
+              module: 'music.trackInfo.UniformRuleCtrl',
+              method: 'CgiGetTrackInfo',
+              param: { types: chunk.types, mids: chunk.mids }
+            }
+          }));
+          const res = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg?data=' + payload, {
+            credentials: 'include',
+            headers: { Accept: 'application/json' }
+          });
+          if (!res || !res.ok) { failed = true; return; }
+          const data = await res.json();
+          const chunkTracks = data && data.code === 0 && data.req_1 && data.req_1.code === 0 &&
+            data.req_1.data && Array.isArray(data.req_1.data.tracks)
+            ? data.req_1.data.tracks
+            : null;
+          if (!chunkTracks) { failed = true; return; }
+          tracksByChunk[index] = chunkTracks;
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, chunks.length) }, () => worker().catch(() => { failed = true; })));
+      if (failed) return { ok: false, code: 'track-info-unavailable' };
+      return { ok: true, tracks: tracksByChunk.flat() };
     } catch {
       return { ok: false, code: 'track-info-unavailable' };
     }
@@ -1349,6 +1361,11 @@ function createQQWebAdapter(options = {}) {
     ? Math.max(50, Number(options.sameDocumentSwitchTimeoutMs))
     : Math.max(trackSwitchTimeoutMs, 8000);
   const evaluateTimeoutMs = Number.isFinite(Number(options.evaluateTimeoutMs)) ? Math.max(100, Number(options.evaluateTimeoutMs)) : 12000;
+  const queueEvaluateTimeout = (queue, base = evaluateTimeoutMs) => {
+    const count = Array.isArray(queue) ? queue.length : 0;
+    if (count <= 300) return base;
+    return Math.max(base, Math.min(60000, 12000 + Math.ceil(count / 100) * 4000));
+  };
   const volumeSettleMs = Number.isFinite(Number(options.volumeSettleMs)) ? Math.max(10, Number(options.volumeSettleMs)) : 900;
   const blockedPlayProbeMs = Number.isFinite(Number(options.blockedPlayProbeMs)) ? Math.max(5, Number(options.blockedPlayProbeMs)) : 400;
 
@@ -1534,7 +1551,7 @@ function createQQWebAdapter(options = {}) {
     try {
       response = await session.evaluate(trackInfoExpression(origin, mids, types), {
         awaitPromise: true,
-        timeout: evaluateTimeoutMs
+        timeout: queueEvaluateTimeout(mids)
       });
     } catch (error) {
       if (isTransportError(error) || error.code === 'page-closed') throw error;
@@ -2234,7 +2251,7 @@ function createQQWebAdapter(options = {}) {
     try {
       response = await session.evaluate(selectQueueExpression(origin, activationQueue, mid), {
         awaitPromise: false,
-        timeout: evaluateTimeoutMs
+        timeout: queueEvaluateTimeout(activationQueue)
       });
     } catch (error) {
       if (isTransportError(error) || error.code === 'page-closed') throw error;
@@ -2961,7 +2978,7 @@ function createQQWebAdapter(options = {}) {
             try {
               restoreResponse = await session.evaluate(selectQueueExpression(origin, originalQueue, expectedMid), {
                 awaitPromise: false,
-                timeout: evaluateTimeoutMs
+                timeout: queueEvaluateTimeout(originalQueue)
               });
             } catch (restoreError) {
               if (isTransportError(restoreError) || restoreError.code === 'page-closed') throw restoreError;
@@ -3070,7 +3087,7 @@ function createQQWebAdapter(options = {}) {
     try {
       const stored = await session.evaluate(storedQueueExpression(origin), {
         awaitPromise: false,
-        timeout: evaluateTimeoutMs
+        timeout: Math.max(evaluateTimeoutMs, 30000)
       });
       if (stored && stored.ok === true && Array.isArray(stored.queue) && stored.queue.length) {
         const queue = stored.queue.filter(song => song && isValidMid(String(song.mid || song.songmid || '').trim()));
@@ -3112,7 +3129,7 @@ function createQQWebAdapter(options = {}) {
     try {
       response = await session.evaluate(selectQueueExpression(origin, queue, expectedMid), {
         awaitPromise: false,
-        timeout: evaluateTimeoutMs
+        timeout: queueEvaluateTimeout(queue)
       });
     } catch (error) {
       if (isTransportError(error) || error.code === 'page-closed') throw error;
@@ -3218,7 +3235,7 @@ function createQQWebAdapter(options = {}) {
     try {
       written = await session.evaluate(selectQueueExpression(origin, targetFirst, mid), {
         awaitPromise: false,
-        timeout: evaluateTimeoutMs
+        timeout: queueEvaluateTimeout(targetFirst)
       });
     } catch (error) {
       if (isTransportError(error) || error.code === 'page-closed') throw error;
@@ -3555,7 +3572,7 @@ function createQQWebAdapter(options = {}) {
       try {
         queueResponse = await session.evaluate(queueExpression(origin), {
           awaitPromise: false,
-          timeout: evaluateTimeoutMs
+          timeout: Math.max(evaluateTimeoutMs, 30000)
         });
       } catch (error) {
         if (isTransportError(error) || error.code === 'page-closed') throw error;
@@ -3914,7 +3931,7 @@ function createQQWebAdapter(options = {}) {
     try {
       response = await session.evaluate(queueExpression(origin), {
         awaitPromise: false,
-        timeout: evaluateTimeoutMs
+        timeout: Math.max(evaluateTimeoutMs, 30000)
       });
     } catch (error) {
       if (isTransportError(error) || error.code === 'page-closed') throw error;
@@ -3941,8 +3958,7 @@ function createQQWebAdapter(options = {}) {
           disabled: Boolean(item.disabled)
         };
       })
-      .filter(Boolean)
-      .slice(0, 500);
+      .filter(Boolean);
     const currentMid = state.mid || snap.mid || '';
     let currentIndex = -1;
     if (Number.isInteger(response.pageIndex) && items[response.pageIndex] && (!currentMid || items[response.pageIndex].mid === currentMid)) {
@@ -4039,7 +4055,7 @@ function createQQWebAdapter(options = {}) {
     try {
       const stored = await session.evaluate(storedQueueExpression(origin), {
         awaitPromise: false,
-        timeout: evaluateTimeoutMs
+        timeout: Math.max(evaluateTimeoutMs, 30000)
       });
       if (stored && stored.ok === true && Array.isArray(stored.queue) && stored.queue[targetIndex]) {
         const refreshed = await refreshQueueForAccount(stored.queue);
@@ -4052,7 +4068,7 @@ function createQQWebAdapter(options = {}) {
     try {
       response = await session.evaluate(selectQueueIndexExpression(origin, targetIndex, refreshedQueue), {
         awaitPromise: false,
-        timeout: evaluateTimeoutMs
+        timeout: queueEvaluateTimeout(refreshedQueue)
       });
     } catch (error) {
       if (isTransportError(error) || error.code === 'page-closed') throw error;
