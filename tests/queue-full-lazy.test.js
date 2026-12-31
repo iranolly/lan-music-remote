@@ -5,7 +5,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const { buildQQPlayerQueue } = require('../server/platform/qq-web-queue');
-const { pageFetchTrackInfo, pageQueue, pageSelectQueue } = require('../server/platform/qq-web');
+const vm = require('node:vm');
+const { pageFetchTrackInfo, pageQueue, pageSelectQueue, pageExpandStoredQueue } = require('../server/platform/qq-web');
 const { pageOperation } = require('../server/platform/netease-web');
 const { createFixture, PAIR_CODE } = require('./mobile-remote-ux-fixture');
 const { findEdgeBinary, launchEdgeCdp } = require('./edge-cdp-helper');
@@ -179,6 +180,75 @@ test('网易云队列读取：不再只返回前 1000 首', () => {
   }
 });
 
+
+test('QQ 超长歌单：约 5000 首队列瘦身后仍可写入 localStorage 容量上限', () => {
+  const bulkyRaw = (index) => ({
+    ...rawSong(index),
+    action: { switch: 16889603, icons: '8535932' },
+    pay: { payalbum: 0, paydownload: 1, payplay: 0, timefree: 0, payinfo: 0, paytrackprice: 0 },
+    file: { media_mid: 'MID' + String(index).padStart(11, '0'), size_try: 0, try_begin: 0, try_end: 0, size_24aac: 0, size_48aac: 0, size_96aac: 0, size_192aac: 0 },
+    vs: Array.from({ length: 40 }, (_, j) => j % 4 ? '' : 'v' + String(index) + '_' + String(j)),
+    volume: { gain: -7.619, peak: 0.991, lra: 3.335 },
+    mv: { id: 2483251, vid: '000B9rIz11TnsC', vt: 0 },
+    title_hilight: '整单歌曲 ' + (index + 1)
+  });
+  const rawSongs = Array.from({ length: 4989 }, (_, i) => bulkyRaw(i));
+  const targetMid = rawSongs[2500].mid;
+  const built = buildQQPlayerQueue(rawSongs, targetMid);
+  assert.ok(built);
+  assert.equal(built.queue.length, 4989);
+  const text = JSON.stringify(built.queue);
+  assert.ok(text.length < 3_000_000, `5000 首队列应控制在 localStorage 容量内：${text.length}`);
+  assert.equal(built.queue[2500].mid, targetMid);
+  assert.equal(built.queue[2500].action.play, 1);
+  assert.equal(built.queue[2500].file, undefined, '普通歌曲不携带大块 file 字段');
+  assert.equal(built.queue[2500].vs, undefined, '普通歌曲不携带 vs 字段');
+});
+
+test('QQ 官网歌单页点击播放全部后的截断队列：补齐全曲目且不重播当前曲', () => {
+  const full = Array.from({ length: 1482 }, (_, i) => ({
+    mid: 'MID' + String(i).padStart(11, '0'),
+    name: '歌曲 ' + (i + 1),
+    title: '歌曲 ' + (i + 1)
+  }));
+  const partial = full.slice(0, 10);
+  const targetMid = partial[0].mid;
+  let stored = JSON.stringify({ value: { songList: partial, index: 0, isAdd: false, isPlay: true, time: 1 }, expire: 0 });
+  const sessionStore = new Map([['__lmrQQPendingPlaylist', '1009364917']]);
+  const storage = {
+    getItem(key) { return key === 'playSongData' ? stored : null; },
+    setItem(key, value) { if (key === 'playSongData') stored = String(value); }
+  };
+  const frame = { id: 'lmr-qq-queue-sync-frame', style: {}, tabIndex: -1, setAttribute() {}, contentWindow: { localStorage: storage }, remove() {} };
+  const context = {
+    location: { href: 'https://y.qq.com/n/ryqq_v2/player' },
+    localStorage: storage,
+    sessionStorage: {
+      getItem(key) { return sessionStore.has(key) ? sessionStore.get(key) : null; },
+      removeItem(key) { sessionStore.delete(key); }
+    },
+    document: {
+      getElementById() { return null; },
+      createElement() { return frame; },
+      body: { appendChild() {} },
+      documentElement: { appendChild() {} }
+    },
+    JSON,
+    Array,
+    Date,
+    String,
+    Number
+  };
+  const result = vm.runInNewContext(`(${pageExpandStoredQueue.toString()})(${JSON.stringify(full)}, ${JSON.stringify(targetMid)})`, context);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.method, 'playlist-expand');
+  assert.equal(result.queueLength, full.length);
+  const saved = JSON.parse(stored);
+  assert.equal(saved.value.songList.length, 1482);
+  assert.equal(saved.value.index, 0, '当前曲目位置保持不变');
+  assert.equal(saved.value.isPlay, false, '补齐队列不应触发重新播放');
+  assert.equal(sessionStore.has('__lmrQQPendingPlaylist'), false, '补齐成功后清除待处理歌单标记');
+});
 
 test('QQ 队列存储：1400 首队列写入 localStorage 后可完整读回（本地模拟页）', async (t) => {
   if (!findEdgeBinary()) { t.skip('Edge/Chrome unavailable'); return; }

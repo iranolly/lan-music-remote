@@ -84,11 +84,12 @@ async function openChromePlayer(source, options = {}) {
   const platform = options.platform || process.platform;
   if (!['win32', 'darwin'].includes(platform)) throw new Error('专用 Chrome 播放器支持 Windows 和 macOS');
   const executablePath = browserCandidates({ ...options, platform }).find(candidate =>
-    /[/\\](chrome\.exe|Google Chrome)$/i.test(candidate) && (options.exists || fs.existsSync)(candidate));
+    /[/\\](chrome\.exe|Google Chrome|Google Chrome for Testing)$/i.test(candidate) &&
+    (options.exists || fs.existsSync)(candidate));
   if (!executablePath) {
     throw new Error(platform === 'darwin'
-      ? '未找到 Google Chrome，请确认已安装到“应用程序”文件夹（Intel 与 Apple Silicon 均使用同一 Google Chrome.app）'
-      : '未找到 Google Chrome，请确认电脑已安装 Chrome');
+      ? '未找到 Google Chrome 或 Chrome for Testing，请确认已安装到“应用程序”文件夹'
+      : '未找到 Google Chrome 或 Chrome for Testing，请确认电脑已安装 Chrome');
   }
   const profileDir = chromeProfiles({ ...options, platform })[source];
   for (const directory of [path.dirname(profileDir), profileDir]) {
