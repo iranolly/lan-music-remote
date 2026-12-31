@@ -71,6 +71,28 @@ let seekCommitSeq = 0;
 let currentDuration = 0;
 let activeView = '';
 let mineRequest = null;
+// 各查看视图（我的歌单 / 播放列表）分别记住窗口滚动位置，切换时互不继承；同一平台内独立保存。
+const viewScrollPositions = new Map();
+function viewScrollKey(view = activeView, p = platform) {
+  return p + ':' + (view || 'search');
+}
+function rememberViewScroll(view = activeView) {
+  if (view !== 'mine' && view !== 'queue') return;
+  if (!$('detail').hidden) return;
+  viewScrollPositions.set(viewScrollKey(view), Math.max(0, window.scrollY || 0));
+}
+function savedViewScroll(view) {
+  const key = viewScrollKey(view);
+  return viewScrollPositions.has(key) ? viewScrollPositions.get(key) : 0;
+}
+function restoreViewScroll(view) {
+  if (view !== 'mine' && view !== 'queue') return;
+  if (!$('detail').hidden) return;
+  const maxY = Math.max(0, (document.documentElement.scrollHeight || 0) - window.innerHeight);
+  const target = Math.max(0, Math.min(maxY, savedViewScroll(view)));
+  cancelWindowScroll();
+  if (Math.abs((window.scrollY || 0) - target) > 0.5) window.scrollTo(0, target);
+}
 // 个人歌单缓存只用于切换时立即显示；每次进入、切换、回到前台和停留查看时都在后台重新同步。
 const MINE_REFRESH_MS = 5000;
 const mineCache = { ne: null, qq: null };
@@ -594,6 +616,7 @@ function autoMineAllowed(p = platform) {
 
 function setPlatform(p, options = {}) {
   if (p !== 'ne' && p !== 'qq') p = 'ne';
+  rememberViewScroll(activeView);
   const autoMine = options.autoMine !== false;
   let autoMineStarted = false;
   const startAutoMine = () => {
@@ -2417,6 +2440,7 @@ async function loadMoreSearchTracks() {
 async function search() {
   const q = ($('q').value || '').trim();
   if (!q) return;
+  rememberViewScroll(activeView);
   cancelPendingSearch();
   const seq = searchSeq;
   const short = window.ShareLink && window.ShareLink.parseOfficialShortLink(q);
@@ -2562,7 +2586,7 @@ function showMineData(entry) {
   const subscribed = entry.account ? entry.subscribed.map((x) => ({ ...x, account: true })) : entry.subscribed;
   if (!created.length && !subscribed.length) {
     results.innerHTML = `<div class="empty-hint">${entry.isQQ ? '还没有个人歌单，可在电脑 QQ 音乐官网创建或收藏' : '暂无歌单'}</div>`;
-    results.scrollTop = 0;
+    restoreViewScroll('mine');
     return;
   }
   let html = '';
@@ -2575,7 +2599,7 @@ function showMineData(entry) {
     html += `<div class="sec-title">${titleSubscribed} · ${subscribed.length}</div>${renderPlaylistCards(subscribed)}`;
   }
   results.innerHTML = html;
-  results.scrollTop = 0;
+  restoreViewScroll('mine');
   bindCardClicks(results, { account: entry.account });
 }
 
@@ -2607,6 +2631,7 @@ async function loadMine(options = {}) {
       toast('QQ 个人歌单需要在电脑专用 QQ 音乐窗口登录后使用');
       return;
     }
+    rememberViewScroll(activeView);
     cancelPendingSearch();
     cancelSearchMore();
     clearResultsBusy();
@@ -2622,7 +2647,10 @@ async function loadMine(options = {}) {
   const cached = mineCache[cacheKey];
   if (!refresh) {
     if (cached) showMineData(cached);
-    else results.innerHTML = '<div class="empty-hint" role="status">正在读取歌单…</div>';
+    else {
+      results.innerHTML = '<div class="empty-hint" role="status">正在读取歌单…</div>';
+      restoreViewScroll('mine');
+    }
   }
   const request = new AbortController();
   mineRequest = request;
@@ -2663,7 +2691,10 @@ async function loadMine(options = {}) {
     };
     mineCache[cacheKey] = entry;
     if (platform === requestPlatform && activeView === 'mine') {
-      if (!cached || cached.sig !== sig) showMineData(entry);
+      if (!cached || cached.sig !== sig) {
+        if (detail.hidden) rememberViewScroll('mine');
+        showMineData(entry);
+      }
     }
   } catch (e) {
     if (request.signal.aborted) return;
@@ -2763,6 +2794,7 @@ async function loadQueue() {
   cancelSearchMore();
   const viewSeq = searchSeq;
   const previousView = activeView;
+  rememberViewScroll(previousView);
   // 点击开队列即记录视图意图：等待期间整张歌单成功时可触发刷新，离开或换来源后旧响应自动失效。
   setToolbarActive('queue');
   clearResultsBusy();
@@ -2789,6 +2821,7 @@ async function loadQueue() {
       queueData = null;
       queueView = null;
       $('results').innerHTML = `<div class="sec-title">${isQQ ? 'QQ 播放队列' : '播放队列'} · 0 首</div><div class="empty-hint">播放队列为空</div>`;
+      restoreViewScroll('queue');
       return;
     }
     let curIdx = -1;
@@ -2808,9 +2841,11 @@ async function loadQueue() {
       <ul class="queuelist"></ul>`;
     const listEl = $('results').querySelector('.queuelist');
     const listTopDoc = listEl.getBoundingClientRect().top + (window.scrollY || 0) + 1;
-    const initialCenter = Math.floor((((window.scrollY || 0) + window.innerHeight / 2) - listTopDoc) / QUEUE_ROW_HEIGHT);
+    const targetScrollY = Math.max(0, savedViewScroll('queue'));
+    const initialCenter = Math.floor(((targetScrollY + window.innerHeight / 2) - listTopDoc) / QUEUE_ROW_HEIGHT);
     const initialRange = queueWindowRange(initialCenter);
     renderQueueWindowRange(initialRange.start, initialRange.end);
+    restoreViewScroll('queue');
     revealCurrentQueueRow();
   } catch (e) {
     if (loadSeq === queueLoadSeq && platform === requestPlatform && searchSeq === viewSeq && activeView === 'queue') {
