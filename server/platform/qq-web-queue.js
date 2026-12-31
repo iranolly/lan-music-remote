@@ -130,9 +130,10 @@ function buildQQPlayerQueue(rawSongs, targetMid, options = {}) {
   const wanted = String(targetMid || '').trim();
   if (!MID_RE.test(wanted)) return null;
   const all = Array.isArray(rawSongs) ? rawSongs : [];
+  // 默认把整张歌单都写进官网队列；调用方仍可显式传 maxSongs 截取目标曲附近的窗口。
   const maxSongs = Number.isFinite(Number(options.maxSongs))
-    ? Math.max(1, Math.min(500, Math.trunc(Number(options.maxSongs))))
-    : 200;
+    ? Math.max(1, Math.trunc(Number(options.maxSongs)))
+    : all.length;
   const targetRawIndex = all.findIndex((raw) => rawSongMid(raw) === wanted);
   if (targetRawIndex < 0) return null;
   let list = all;
