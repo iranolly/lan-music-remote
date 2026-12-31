@@ -90,12 +90,11 @@ function pageSnapshot(waitForAccountHydration) {
     return (el.innerText || el.textContent || '').replace(label, '').trim();
   };
   const clockPattern = /\d{1,2}:\d{2}\s*\/\s*\d{1,2}:\d{2}/;
-  // 页脚正常就有时间时不要再读整页 body.innerText：队列有上千首时它会触发布局并明显拖慢轮询。
-  const bodyText = clockPattern.test(footerText)
-    ? ''
-    : (document.body ? (document.body.innerText || document.body.textContent || '') : '');
-  const clockSource = clockPattern.test(footerText) ? footerText : bodyText;
-  const clockMatch = clockSource.match(clockPattern);
+  // 只读播放器时间节点/页脚，绝不读取整页 body.innerText：歌单页 DOM 很大时每次轮询都会触发布局，
+  // 曾导致 QQ 状态读取耗时数秒甚至超时，拖慢整个遥控界面。
+  const timeEl = document.querySelector('.player_music__time');
+  const timeText = timeEl ? (timeEl.innerText || timeEl.textContent || '') : '';
+  const clockMatch = timeText.match(clockPattern) || footerText.match(clockPattern);
   const clockText = clockMatch ? clockMatch[0] : null;
   const toSeconds = (text) => {
     const parts = text.split(':').map(Number);
@@ -1541,6 +1540,13 @@ function createQQWebAdapter(options = {}) {
       return false;
     }
     if (!stored || stored.ok !== true || !Array.isArray(stored.queue) || !stored.queue.length) return false;
+    // 没有待处理歌单标记时，只有 10~100 首才可能是官网截断队列；
+    // 先按长度短路，避免单曲/完整队列每次状态轮询都去拉取整个大歌单。
+    if (!pendingId && (stored.queue.length < 10 || stored.queue.length > 100)) {
+      playlistRepairTriedKey = key;
+      playlistRepairTriedAt = now();
+      return false;
+    }
     let detail;
     try {
       detail = await session.evaluate(accountPlaylistExpression(origin, playlistId), {
@@ -1559,6 +1565,8 @@ function createQQWebAdapter(options = {}) {
       return false;
     }
     if (stored.queue.length >= detail.songlist.length) {
+      playlistRepairTriedKey = key;
+      playlistRepairTriedAt = now();
       if (pendingId) {
         try {
           await session.evaluate("sessionStorage.removeItem('__lmrQQPendingPlaylist')", { timeout: 3000 });
