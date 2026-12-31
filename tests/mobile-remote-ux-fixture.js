@@ -113,6 +113,7 @@ function createFixture() {
   let searchHandler = null;
   let playHandler = null;
   let queuePlayHandler = null;
+  let queueGetDelayMs = 0;
   let actHandler = null;
   let volumeHandler = null;
   let capsOverride = null;
@@ -338,6 +339,7 @@ function createFixture() {
       }
       if (p === '/api/queue' && req.method === 'GET') {
         const platform = url.searchParams.get('platform') === 'qq' ? 'qq' : 'ne';
+        if (queueGetDelayMs > 0) await sleep(queueGetDelayMs);
         const list = currentQueueList(platform);
         const ci = queueIndex(platform);
         return json(res, {
@@ -510,6 +512,7 @@ function createFixture() {
     setSearchHandler(fn) { searchHandler = fn; },
     setPlayHandler(fn) { playHandler = fn; },
     setQueuePlayHandler(fn) { queuePlayHandler = fn; },
+    setQueueDelay(ms) { queueGetDelayMs = Math.max(0, Number(ms) || 0); },
     setActHandler(fn) { actHandler = fn; },
     setVolumeHandler(fn) { volumeHandler = fn; },
     setState(source, patch) { Object.assign(model[source], patch); },

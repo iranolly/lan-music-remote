@@ -284,6 +284,7 @@ async function pair() {
     store.token = j.token;
     mineCache.ne = null;
     mineCache.qq = null;
+    clearQueueCache();
     $('pairErr').textContent = '';
     $('code').value = '';
     stateEpoch += 1;
@@ -1919,8 +1920,14 @@ function renderState(s) {
   if (dock) dock.setAttribute('aria-busy', 'false');
   const ne = s && s.ne;
   const qq = s && s.qq;
-  if (ne && (ne.loginRequired === true || ne.loggedIn === false)) mineCache.ne = null;
-  if (qq && (qq.loginRequired === true || qq.loggedIn === false || qq.code === 'login-required')) mineCache.qq = null;
+  if (ne && (ne.loginRequired === true || ne.loggedIn === false)) {
+    mineCache.ne = null;
+    clearQueueCache('ne');
+  }
+  if (qq && (qq.loginRequired === true || qq.loggedIn === false || qq.code === 'login-required')) {
+    mineCache.qq = null;
+    clearQueueCache('qq');
+  }
   const nePlaying = Boolean(ne && ne.playing === true);
   const qqPlaying = Boolean(qq && qq.playing === true);
   dualActive = nePlaying && qqPlaying;
@@ -2296,14 +2303,128 @@ function applyQueueMarkers(source = platform) {
   });
 }
 
+// 播放列表缓存：进入队列页先秒开上次列表，再后台校验；未变化时不重绘。
+// 数据保存在 localStorage，手机刷新页面后也能立即显示，之后由后台请求纠正。
+const QUEUE_CACHE_STORAGE_PREFIX = 'lmr.queueCache.v1.';
+const queueCache = { ne: null, qq: null };
+const QUEUE_KEYS_FRESH_MS = 30000;
+
+function compactQueueList(list) {
+  return (Array.isArray(list) ? list : []).map((t) => {
+    if (!t || typeof t !== 'object') return null;
+    return {
+      id: String(t.id || ''),
+      mid: String(t.mid || ''),
+      name: String(t.name || ''),
+      artist: String(t.artist || ''),
+      duration: Number.isFinite(Number(t.duration ?? t.dur)) ? Number(t.duration ?? t.dur) : 0,
+      disabled: Boolean(t.disabled)
+    };
+  }).filter(Boolean);
+}
+
+function queueListSignature(source, list) {
+  let h1 = 2166136261 >>> 0;
+  let h2 = 5381 >>> 0;
+  const feed = (text) => {
+    const str = String(text || '');
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i);
+      h1 ^= c;
+      h1 = Math.imul(h1, 16777619) >>> 0;
+      h2 = (Math.imul(h2, 33) + c) >>> 0;
+    }
+    h1 ^= 124; h1 = Math.imul(h1, 16777619) >>> 0;
+    h2 = (Math.imul(h2, 33) + 124) >>> 0;
+  };
+  for (const t of (Array.isArray(list) ? list : [])) {
+    feed(queueKeyFor(source, t));
+    feed(t && t.name);
+    feed(t && t.artist);
+    feed(t && (t.duration ?? t.dur));
+    feed(t && t.disabled ? '1' : '0');
+  }
+  return (Array.isArray(list) ? list.length : 0) + ':' + h1.toString(36) + ':' + h2.toString(36);
+}
+
+function readQueueCache(source) {
+  if (source !== 'ne' && source !== 'qq') return null;
+  if (queueCache[source]) return queueCache[source];
+  try {
+    const raw = localStorage.getItem(QUEUE_CACHE_STORAGE_PREFIX + source);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.list) || !parsed.list.length) return null;
+    const entry = {
+      list: parsed.list,
+      total: Number(parsed.total) || parsed.list.length,
+      currentIndex: Number.isInteger(Number(parsed.currentIndex)) ? Number(parsed.currentIndex) : -1,
+      sig: typeof parsed.sig === 'string' ? parsed.sig : queueListSignature(source, parsed.list),
+      at: Number(parsed.at) || 0
+    };
+    queueCache[source] = entry;
+    return entry;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeQueueCache(source, data) {
+  if (source !== 'ne' && source !== 'qq') return null;
+  const list = compactQueueList(data && data.list);
+  if (!list.length) {
+    clearQueueCache(source);
+    return null;
+  }
+  const entry = {
+    list,
+    total: Number(data && data.total) || list.length,
+    currentIndex: Number.isInteger(Number(data && (data.currentIndex ?? data.index)))
+      ? Number(data.currentIndex ?? data.index)
+      : -1,
+    sig: queueListSignature(source, list),
+    at: Date.now()
+  };
+  queueCache[source] = entry;
+  try {
+    localStorage.setItem(QUEUE_CACHE_STORAGE_PREFIX + source, JSON.stringify(entry));
+  } catch (_) {}
+  return entry;
+}
+
+function clearQueueCache(source) {
+  if (!source) {
+    for (const s of ['ne', 'qq']) {
+      queueCache[s] = null;
+      try { localStorage.removeItem(QUEUE_CACHE_STORAGE_PREFIX + s); } catch (_) {}
+    }
+    return;
+  }
+  if (source !== 'ne' && source !== 'qq') return;
+  queueCache[source] = null;
+  try { localStorage.removeItem(QUEUE_CACHE_STORAGE_PREFIX + source); } catch (_) {}
+}
+
 async function loadQueueKeys(source = platform) {
   if (source !== 'ne' && source !== 'qq') return;
+  const cached = readQueueCache(source);
+  if (cached && cached.list.length) {
+    const keys = new Set();
+    for (const t of cached.list) {
+      const k = queueKeyFor(source, t);
+      if (k) keys.add(k);
+    }
+    queueKeys[source] = keys;
+    if (platform === source) applyQueueMarkers(source);
+    if (Date.now() - cached.at < QUEUE_KEYS_FRESH_MS) return;
+  }
   const seq = (queueKeySeq[source] || 0) + 1;
   queueKeySeq[source] = seq;
   try {
     const r = await api(source === 'qq' ? '/api/queue?platform=qq' : '/api/queue');
     if (queueKeySeq[source] !== seq) return;
     if (!r || !r.ok || !Array.isArray(r.list)) return;
+    writeQueueCache(source, r);
     const keys = new Set();
     for (const t of r.list) {
       const k = queueKeyFor(source, t);
@@ -2353,6 +2474,7 @@ async function addTrackNext(button, source) {
     const body = source === 'qq' ? { platform: 'qq', action: 'add-next', id } : { action: 'add-next', id };
     const r = await api('/api/queue', { method: 'POST', body: JSON.stringify(body) });
     if (r && r.ok) {
+      clearQueueCache(source);
       rememberQueueKey(source, id);
       toast(r.already ? '已经在下一首' : '已添加到下一首');
     } else toast(source === 'qq' ? qqWebControlError(r, '添加失败') : ((r && r.error) || '添加失败'));
@@ -2786,6 +2908,47 @@ function updateQueueHighlightFromState(s) {
   }
 }
 
+function renderQueueResponse(r, source) {
+  const isQQ = source === 'qq';
+  $('detail').hidden = true;
+  $('results').hidden = false;
+  currentDetailAccount = false;
+  setToolbarActive('queue');
+  const list = Array.isArray(r.list) ? r.list : [];
+  const total = Number(r.total || list.length);
+  queueKeys[source] = new Set(list.map(t => queueKeyFor(source, t)).filter(Boolean));
+  if (!list.length) {
+    queueData = null;
+    queueView = null;
+    $('results').innerHTML = `<div class="sec-title">${isQQ ? 'QQ 播放队列' : '播放队列'} · 0 首</div><div class="empty-hint">播放队列为空</div>`;
+    restoreViewScroll('queue');
+    return;
+  }
+  let curIdx = -1;
+  if (Number.isInteger(Number(r.currentIndex))) curIdx = Number(r.currentIndex);
+  else if (Number.isInteger(Number(r.index))) curIdx = Number(r.index);
+  if (curIdx < 0) curIdx = list.findIndex((t) => t && t.current);
+  cancelWindowScroll();
+  queueData = { platform: source, items: list, total, currentIndex: curIdx };
+  const stateIdx = queueCurrentIndexForState(lastState, queueData);
+  if (stateIdx >= 0) {
+    queueData.currentIndex = stateIdx;
+    curIdx = stateIdx;
+  }
+  queueView = null;
+  $('results').innerHTML = `
+    <div class="sec-title">${isQQ ? 'QQ 播放队列' : '播放队列'} · ${total} 首</div>
+    <ul class="queuelist"></ul>`;
+  const listEl = $('results').querySelector('.queuelist');
+  const listTopDoc = listEl.getBoundingClientRect().top + (window.scrollY || 0) + 1;
+  const targetScrollY = Math.max(0, savedViewScroll('queue'));
+  const initialCenter = Math.floor(((targetScrollY + window.innerHeight / 2) - listTopDoc) / QUEUE_ROW_HEIGHT);
+  const initialRange = queueWindowRange(initialCenter);
+  renderQueueWindowRange(initialRange.start, initialRange.end);
+  restoreViewScroll('queue');
+  revealCurrentQueueRow();
+}
+
 async function loadQueue() {
   cancelQueueFollow();
   cancelWindowScroll();
@@ -2804,10 +2967,32 @@ async function loadQueue() {
   // 点击开队列即记录视图意图：等待期间整张歌单成功时可触发刷新，离开或换来源后旧响应自动失效。
   setToolbarActive('queue');
   clearResultsBusy();
+  let renderedFromCache = false;
+  let cachedSig = '';
+  const cached = isQQ && lastState && lastState.qq && (lastState.qq.loginRequired || lastState.qq.loggedIn === false)
+    ? null
+    : readQueueCache(requestPlatform);
+  if (cached && cached.list.length) {
+    cachedSig = cached.sig;
+    renderQueueResponse(cached, requestPlatform);
+    renderedFromCache = true;
+  }
   try {
     const r = await api(isQQ ? '/api/queue?platform=qq' : '/api/queue');
     if (loadSeq !== queueLoadSeq || platform !== requestPlatform || searchSeq !== viewSeq || activeView !== 'queue') return;
     if (!r || !r.ok) {
+      if (renderedFromCache) {
+        if (isQQ && r && r.code === 'login-required') {
+          clearQueueCache('qq');
+          setToolbarActive(previousView);
+          await tick(true);
+        } else if (isQQ) {
+          toast(qqWebControlError(r, '播放队列不可用'));
+        } else {
+          toast(r?.error || '播放队列不可用');
+        }
+        return;
+      }
       setToolbarActive(previousView);
       if (isQQ) {
         const msg = qqWebControlError(r, '播放队列不可用');
@@ -2816,45 +3001,20 @@ async function loadQueue() {
       } else toast(r?.error || '播放队列不可用');
       return;
     }
-    $('detail').hidden = true;
-    $('results').hidden = false;
-    currentDetailAccount = false;
-    setToolbarActive('queue');
-    const list = Array.isArray(r.list) ? r.list : [];
-    const total = Number(r.total || list.length);
-    queueKeys[requestPlatform] = new Set(list.map(t => queueKeyFor(requestPlatform, t)).filter(Boolean));
-    if (!list.length) {
-      queueData = null;
-      queueView = null;
-      $('results').innerHTML = `<div class="sec-title">${isQQ ? 'QQ 播放队列' : '播放队列'} · 0 首</div><div class="empty-hint">播放队列为空</div>`;
-      restoreViewScroll('queue');
+    const entry = writeQueueCache(requestPlatform, r);
+    if (!renderedFromCache) {
+      renderQueueResponse(r, requestPlatform);
       return;
     }
-    let curIdx = -1;
-    if (Number.isInteger(Number(r.currentIndex))) curIdx = Number(r.currentIndex);
-    else if (Number.isInteger(Number(r.index))) curIdx = Number(r.index);
-    if (curIdx < 0) curIdx = list.findIndex((t) => t && t.current);
-    cancelWindowScroll();
-    queueData = { platform: requestPlatform, items: list, total, currentIndex: curIdx };
-    const stateIdx = queueCurrentIndexForState(lastState, queueData);
-    if (stateIdx >= 0) {
-      queueData.currentIndex = stateIdx;
-      curIdx = stateIdx;
+    if (entry && entry.sig !== cachedSig) {
+      rememberViewScroll('queue');
+      renderQueueResponse(r, requestPlatform);
+    } else {
+      queueKeys[requestPlatform] = new Set((r.list || []).map(t => queueKeyFor(requestPlatform, t)).filter(Boolean));
+      if (lastState) updateQueueHighlightFromState(lastState);
     }
-    queueView = null;
-    $('results').innerHTML = `
-      <div class="sec-title">${isQQ ? 'QQ 播放队列' : '播放队列'} · ${total} 首</div>
-      <ul class="queuelist"></ul>`;
-    const listEl = $('results').querySelector('.queuelist');
-    const listTopDoc = listEl.getBoundingClientRect().top + (window.scrollY || 0) + 1;
-    const targetScrollY = Math.max(0, savedViewScroll('queue'));
-    const initialCenter = Math.floor(((targetScrollY + window.innerHeight / 2) - listTopDoc) / QUEUE_ROW_HEIGHT);
-    const initialRange = queueWindowRange(initialCenter);
-    renderQueueWindowRange(initialRange.start, initialRange.end);
-    restoreViewScroll('queue');
-    revealCurrentQueueRow();
   } catch (e) {
-    if (loadSeq === queueLoadSeq && platform === requestPlatform && searchSeq === viewSeq && activeView === 'queue') {
+    if (loadSeq === queueLoadSeq && platform === requestPlatform && searchSeq === viewSeq && activeView === 'queue' && !renderedFromCache) {
       setToolbarActive(previousView);
       if (e && e.message !== '需要配对') toast('播放队列不可用');
     }
@@ -3303,9 +3463,13 @@ async function moveQueueRow(from, to, options = {}) {
       : { action: 'move', from, to };
     const r = await api('/api/queue', { method: 'POST', body: JSON.stringify(body) });
     if (!r || !r.ok) {
+      clearQueueCache(source);
       toast(isQQ ? qqWebControlError(r, '调整顺序失败') : ((r && r.error) || '调整顺序失败'));
       if (activeView === 'queue' && platform === source) await loadQueue();
     } else {
+      if (queueData && queueData.platform === source) {
+        writeQueueCache(source, { list: queueData.items, total: queueData.total, currentIndex: queueData.currentIndex });
+      }
       try { await tick(true); } catch (_) {}
     }
   } catch (e) {
@@ -3349,6 +3513,10 @@ async function queuePlay(index) {
     finishRowError(row, button, line, failMsg, () => { void queuePlay(index); }, '重试播放队列中的这首歌');
   } else {
     finishRowOk(row, button, line);
+    if (queueData && queueData.platform === requestPlatform && Number.isInteger(Number(index))) {
+      queueData.currentIndex = Number(index);
+      writeQueueCache(requestPlatform, { list: queueData.items, total: queueData.total, currentIndex: queueData.currentIndex });
+    }
     if (isQQ) toast(qqPlaySuccessText(r, '已在电脑 QQ 播放所选歌曲'));
   }
   playRequestBusy = false;
@@ -3414,7 +3582,8 @@ async function playAll(id, index, button) {
       if (statusEl) statusEl.textContent = '';
       toast(r.mode === 'play' ? '已开始播放' : '已在电脑打开');
     }
-    // 请求期间用户已切到队列页时，成功后刷新实际列表内容，不能只靠状态轮询改高亮。
+    // 点歌成功可能已替换整条播放队列，清掉对应缓存；仍在队列页时重新读取实际列表。
+    clearQueueCache(source);
     if (activeView === 'queue' && platform === source) await loadQueue();
   } catch (e) {
     let msg = '发送失败';
