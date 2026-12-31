@@ -12,6 +12,11 @@ tmp/
 .playwright-mcp/
 *.log
 
+# HarmoChrono 本机产物
+.DS_Store
+extension/vendor/
+extension/models/*.onnx
+
 # 构建产物/安装包/签名
 release/
 android/build/
