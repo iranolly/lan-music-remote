@@ -84,7 +84,6 @@ let playerReopenSignature = '';
 let playTarget = store.playSource || null;
 let dualActive = false;
 let karaokePending = null;
-let karaokeVisible = false;
 let karaokeSource = null;
 const karaokeErrorSeen = { ne: '', qq: '' };
 let searchSeq = 0;
@@ -1062,15 +1061,14 @@ function karaokeInfo(source) {
   return info && typeof info === 'object' ? info : null;
 }
 
-function renderKaraoke(source, open) {
+function renderKaraoke(source) {
   const btn = $('karaokeToggle');
   if (!btn) return;
   const supported = Boolean(caps && caps.karaoke);
-  if (btn.hidden !== !supported) btn.hidden = !supported;
   const srcOk = source === 'ne' || source === 'qq';
-  const info = supported && srcOk ? karaokeInfo(source) : null;
-  const visible = Boolean(open && supported && srcOk);
-  karaokeVisible = visible;
+  const visible = Boolean(supported && srcOk);
+  if (btn.hidden !== !visible) btn.hidden = !visible;
+  const info = visible ? karaokeInfo(source) : null;
   karaokeSource = visible ? source : null;
   const hiddenAttr = String(!visible);
   if (btn.getAttribute('aria-hidden') !== hiddenAttr) btn.setAttribute('aria-hidden', hiddenAttr);
@@ -1101,7 +1099,7 @@ async function toggleKaraoke() {
   if (!caps || !caps.karaoke || !info) return;
   const target = !(info.on === true);
   karaokePending = { source, target };
-  renderKaraoke(source, karaokeVisible);
+  renderKaraoke(source);
   let snapshot = null;
   let errorText = '';
   try {
@@ -1116,7 +1114,7 @@ async function toggleKaraoke() {
   }
   if (snapshot && lastState) lastState.karaoke = snapshot;
   karaokePending = null;
-  renderKaraoke(karaokeSource, karaokeVisible);
+  renderKaraoke(karaokeSource);
   const snapshotError = snapshot && snapshot[source] && snapshot[source].error;
   if (errorText && !snapshotError) toast(errorText);
   void tick(true);
@@ -1144,7 +1142,7 @@ function renderLyrics(source, state, canSeek) {
     const dragLabel = open ? '向下拖动收起歌词' : '向上拖动展开歌词';
     if (handle.getAttribute('aria-label') !== dragLabel) handle.setAttribute('aria-label', dragLabel);
   }
-  renderKaraoke(source, open);
+  renderKaraoke(source);
   const forceBackward = lyricClockResync;
   lyricClockResync = false;
   if (!open) {

@@ -80,7 +80,7 @@ function readToggleExpr() {
   })()`;
 }
 
-test('伴唱切换：只在歌词展开时出现，点按真实接口并读回，收起隐藏，切源状态独立，失败回退', { timeout: 60000 }, async (t) => {
+test('伴唱切换：常驻播放坞，点按真实接口并读回，收展保持可见，切源状态独立，失败回退', { timeout: 60000 }, async (t) => {
   if (!findEdgeBinary()) { t.skip('Edge/Chrome unavailable'); return; }
   const fx = await createFixture().start();
   fx.setCaps(karaokeCaps);
@@ -92,18 +92,23 @@ test('伴唱切换：只在歌词展开时出现，点按真实接口并读回�
     await sleep(180);
 
     const closed = await browser.evalJs(readToggleExpr());
-    assert.equal(closed.hidden, false, '支持伴唱的版本应保留切换控件，用于展开/收起动画');
+    assert.equal(closed.hidden, false, '支持伴唱的版本应在歌词收起时也显示切换控件');
     assert.equal(closed.dockOpen, false);
-    assert.equal(closed.visibility, 'hidden', '歌词收起时切换控件不可见');
-    assert.ok(closed.btn.width <= 0.5, `收起时切换控件不占宽度：${closed.btn.width}`);
-    assert.equal(closed.ariaHidden, 'true');
-    assert.equal(closed.tabIndex, -1);
-    assert.equal(closed.transitionProperty.includes('width'), true, '切换控件应有宽度过渡');
+    assert.equal(closed.visibility, 'visible', '歌词收起时切换控件仍常驻可见');
+    assert.ok(Math.abs(closed.btn.width - 28) <= 1, `收起时切换控件应保持正常宽度：${closed.btn.width}`);
+    assert.equal(closed.ariaHidden, 'false');
+    assert.equal(closed.tabIndex, 0);
+    assert.equal(closed.checked, 'false');
+    assert.equal(closed.disabled, false);
+    assert.ok(closed.btn.left >= closed.song.right + 6, `收起时切换控件应在歌名右侧：${JSON.stringify({ song: closed.song, btn: closed.btn })}`);
+    assert.ok(closed.sub.left >= closed.btn.right + 6, `收起时作者区应在切换控件右侧：${JSON.stringify({ btn: closed.btn, sub: closed.sub })}`);
+    assert.ok(Math.abs(closed.btn.cy - closed.song.cy) <= 1.5, '收起时切换控件与歌名垂直居中');
+    assert.ok(Math.abs(closed.btn.cy - closed.sub.cy) <= 1.5, '收起时切换控件与作者行垂直居中');
     const closedRightGap = await browser.evalJs("document.getElementById('playerDock').getBoundingClientRect().right - document.getElementById('artist').getBoundingClientRect().right");
     assert.ok(closedRightGap >= 12 && closedRightGap <= 20, `收起时作者仍应靠右：${closedRightGap}`);
     assert.equal(closed.icons.length, 2, '图标按钮包含原唱/伴唱两个状态图标');
 
-    // 展开歌词，切换控件在歌名与作者之间滑出。
+    // 展开歌词，切换控件仍在歌名与作者之间。
     await browser.evalJs("document.getElementById('lyricsHandle').click()");
     await browser.waitFor("document.getElementById('lyricsScroll').children.length === 16 && document.getElementById('playerDock').classList.contains('lyrics-open') && !document.getElementById('playerDock').classList.contains('snapping')");
     await sleep(380);
@@ -198,38 +203,18 @@ test('伴唱切换：只在歌词展开时出现，点按真实接口并读回�
     assert.equal(fx.model.karaoke.qq.on, true);
     assert.equal(fx.calls.filter(c => c.path === '/api/karaoke').length, 3);
 
-    // 收起歌词：控件宽度和透明度平滑收起，结束后不可见、不可聚焦。
+    // 收起歌词：切换控件仍常驻可见、可聚焦。
     fx.setKaraokeHandler(null);
-    const collapseSamples = await browser.evalJs(`(async () => {
-      document.getElementById('lyricsHandle').click();
-      const out = [];
-      const start = performance.now();
-      while (performance.now() - start < 1600) {
-        const dock = document.getElementById('playerDock');
-        const btn = document.getElementById('karaokeToggle');
-        const cs = getComputedStyle(btn);
-        out.push({
-          t: Math.round(performance.now() - start),
-          open: dock.classList.contains('lyrics-open'),
-          snapping: dock.classList.contains('snapping'),
-          w: Number(btn.getBoundingClientRect().width.toFixed(1)),
-          opacity: Number(Number(cs.opacity).toFixed(2)),
-          visibility: cs.visibility
-        });
-        await new Promise(r => setTimeout(r, 25));
-        const last = out[out.length - 1];
-        if (!last.open && !last.snapping && last.w === 0 && last.visibility === 'hidden') break;
-      }
-      return out;
-    })()`);
-    const collapsing = collapseSamples.filter(s => !s.open && s.w > 0.5 && s.w < 27.5);
-    assert.ok(collapsing.length >= 2, `收起时应能看到宽度过渡中的采样：${JSON.stringify(collapseSamples)}`);
+    await browser.evalJs("document.getElementById('lyricsHandle').click()");
+    await browser.waitFor("!document.getElementById('playerDock').classList.contains('lyrics-open') && !document.getElementById('playerDock').classList.contains('snapping')");
+    await sleep(120);
     const finalClosed = await browser.evalJs(readToggleExpr());
     assert.equal(finalClosed.dockOpen, false);
-    assert.equal(finalClosed.visibility, 'hidden');
-    assert.ok(finalClosed.btn.width <= 0.5);
-    assert.equal(finalClosed.ariaHidden, 'true');
-    assert.equal(finalClosed.tabIndex, -1);
+    assert.equal(finalClosed.visibility, 'visible');
+    assert.ok(Math.abs(finalClosed.btn.width - 28) <= 1, `收起后切换控件应保持宽度：${finalClosed.btn.width}`);
+    assert.equal(finalClosed.ariaHidden, 'false');
+    assert.equal(finalClosed.tabIndex, 0);
+    assert.equal(finalClosed.disabled, false);
     assert.ok(Math.abs(finalClosed.dockHeight - 176) <= 1, `收起后播放卡高度应回到 176：${finalClosed.dockHeight}`);
     assert.deepEqual(browser.pageErrors, []);
   } finally {
@@ -238,7 +223,7 @@ test('伴唱切换：只在歌词展开时出现，点按真实接口并读回�
   }
 });
 
-test('伴唱切换：桌面宽屏与窄屏附近布局不挤压，展开/收起有可观察的过渡', { timeout: 60000 }, async (t) => {
+test('伴唱切换：桌面宽屏与窄屏附近布局不挤压，歌词收展时保持常驻', { timeout: 60000 }, async (t) => {
   if (!findEdgeBinary()) { t.skip('Edge/Chrome unavailable'); return; }
   const fx = await createFixture().start();
   fx.setCaps(karaokeCaps);
@@ -265,35 +250,19 @@ test('伴唱切换：桌面宽屏与窄屏附近布局不挤压，展开/收起�
     assert.equal(wide.overflowX, 0);
     assert.equal(wide.disabled, false);
 
-    // 收起/再展开：采样到中间宽度，说明不是瞬间跳变。
-    const samples = await browser.evalJs(`(async () => {
-      const btn = () => document.getElementById('karaokeToggle');
-      const dock = () => document.getElementById('playerDock');
-      const read = () => ({ open: dock().classList.contains('lyrics-open'), snapping: dock().classList.contains('snapping'), w: Number(btn().getBoundingClientRect().width.toFixed(1)), vis: getComputedStyle(btn()).visibility });
-      const wait = ms => new Promise(r => setTimeout(r, ms));
-      const out = [];
-      document.getElementById('lyricsHandle').click();
-      let t0 = performance.now();
-      while (performance.now() - t0 < 1600) {
-        out.push({ phase: 'close', ...read() });
-        await wait(25);
-        const last = out[out.length - 1];
-        if (!last.open && !last.snapping && last.w === 0 && last.vis === 'hidden') break;
-      }
-      document.getElementById('lyricsHandle').click();
-      t0 = performance.now();
-      while (performance.now() - t0 < 1600) {
-        out.push({ phase: 'open', ...read() });
-        await wait(25);
-        const last = out[out.length - 1];
-        if (last.open && !last.snapping && last.w >= 27.5) break;
-      }
-      return out;
-    })()`);
-    const closeMid = samples.filter(s => s.phase === 'close' && !s.open && s.w > 0.5 && s.w < 27.5);
-    const openMid = samples.filter(s => s.phase === 'open' && s.open && s.w > 0.5 && s.w < 27.5);
-    assert.ok(closeMid.length >= 2, `收起时应有宽度过渡采样：${JSON.stringify(samples.filter(s => s.phase === 'close'))}`);
-    assert.ok(openMid.length >= 1, `展开时应有宽度过渡采样：${JSON.stringify(samples.filter(s => s.phase === 'open'))}`);
+    // 收起/再展开：切换按钮始终常驻可见，歌词卡照常展开收起。
+    await browser.evalJs("document.getElementById('lyricsHandle').click()");
+    await browser.waitFor("!document.getElementById('playerDock').classList.contains('lyrics-open') && !document.getElementById('playerDock').classList.contains('snapping')");
+    await sleep(160);
+    const closedWide = await browser.evalJs(readToggleExpr());
+    assert.equal(closedWide.visibility, 'visible', '收起歌词后切换控件仍应可见');
+    assert.ok(Math.abs(closedWide.btn.width - 28) <= 1, `收起后切换控件宽度：${closedWide.btn.width}`);
+    assert.equal(closedWide.ariaHidden, 'false');
+    assert.equal(closedWide.tabIndex, 0);
+    assert.equal(closedWide.overflowX, 0);
+    await browser.evalJs("document.getElementById('lyricsHandle').click()");
+    await browser.waitFor("document.getElementById('playerDock').classList.contains('lyrics-open') && !document.getElementById('playerDock').classList.contains('snapping')");
+    await sleep(160);
 
     // 横屏矮视口：控件和歌词都在屏内。
     await browser.setViewport(568, 320, true);
