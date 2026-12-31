@@ -382,3 +382,12 @@ Android 14（API 34，x86_64）模拟器。服务仍只绑一个回环/局域网
 - **真实 Chrome 159（Windows 11，隔离配置）**：`LMR_REAL_CHROME_IDLE=1 node --test tests/karaoke-idle-real.test.js` 网易云与 QQ 均通过：开启 → 等 40 秒确认 SW 已终止 → 关闭约 4ms 成功、offscreen 关闭、页面测试音仍 running、再次开启约 77ms 成功；`tabCapture.getCapturedTabs()` 停止后无 active 采集。
 - **仍未验证/未发布**：iMac（macOS 12.6 / Chrome 150）真机与扬声器听感复验（同步后运行同一 opt-in 测试或手动等待 40 秒切回原唱）；临时调试日志与 `chrome.action.onClicked` 监听若仍存在于 iMac 工作副本需清理；未提升版本号、未提交推送或发布。
 
+## 17. 伴唱开启时原地续播修复（2026-12-31）
+
+- **问题**：开启伴唱时会把当前曲从头重新播放（iMac / Chrome 150 实测；进度归零）。
+- **原因**：`restartSourceForKaraoke()` 为绕过 tabCapture 起始静音而“暂停→续播”，原续播调用 `ne.act('play')` / `qqWeb.act('play', { officialPromptClick: true })`。网易云在页面未用户激活时 `act('play')` 回退到 `playItem('song', 当前id)` 从 0 重播当前曲；QQ 同类情况也可能走首播恢复路径。
+- **修复**：网易云新增 `resumeInPlace()`（只点播放栏控件一次，未激活页面用一次带用户手势的页面内点击，不走 `playItem`/详情页首播）；QQ 新增 `act('play', { inPlace: true })`（直接媒体 `play()`，未激活用一次用户手势，不走首播提示/不重载/不改队列）；`server/chrome-service.js` 的续播与失败恢复都改用原地续播。
+- **自动化**：`tests/netease-chrome.test.js`、`tests/qq-web-adapter.test.js` 各新增原地续播用例；`node --test tests/karaoke.test.js tests/netease-chrome.test.js tests/qq-web-adapter.test.js` 59 项全部通过。
+- **真实 Chrome 159（临时网易云配置副本）**：未激活暂停页 `resumeInPlace()` 仅发一次手势 `act play`，无 `play-item`/`browse`/首播点击；播到 3 秒暂停后再续播，位置 3→4 秒继续，不归零。
+- **未验证**：iMac Chrome 150 真机复验；QQ 真机的原地续播仅有单元测试覆盖。未提升版本号。
+

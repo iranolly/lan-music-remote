@@ -329,9 +329,10 @@ body.is-reordering { user-select: none; -webkit-user-select: none; }
   display: flex; flex-direction: column; overflow: hidden;
   transition: border-color .2s ease, box-shadow .2s ease;
 }
+/* 触发区域只占卡片顶部一条，避免盖住下方的歌名行和伴唱按钮。 */
 .dock-handle {
   position: absolute; top: 0; left: 50%; transform: translateX(-50%);
-  width: min(264px, calc(100% - 24px)); height: 44px; padding: 0; border: 0; border-radius: 0 0 16px 16px;
+  width: min(264px, calc(100% - 24px)); height: 16px; padding: 0; border: 0; border-radius: 0 0 16px 16px;
   display: flex; align-items: flex-start; justify-content: center;
   background: transparent; color: inherit; cursor: grab; touch-action: none; z-index: 5;
   -webkit-user-select: none; user-select: none;

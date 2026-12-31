@@ -727,6 +727,39 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
     return recoverFirstPlay(verified);
   }
 
+  // 伴唱采集重启声音输出时使用：只对当前暂停曲目点一次官网播放栏的“播放”并确认进度续走。
+  // 不走首播/未激活时的 playItem 回退（那会把当前曲从头重新播放）。
+  async function resumeInPlace() {
+    const before = await status();
+    if (!before.known) return before;
+    if (!before.ok) return before;
+    if (before.playing) return { ...before, ok: true, already: true };
+    if (before.restricted) return fail('playback-restricted', '网易云音乐提示当前曲目受限', 409, before);
+    if (before.preview) return fail('preview-only', '网易云音乐提示当前曲目仅可试听', 409, before);
+    const session = getSession();
+    const blocks = session?.info?.().autoplayBlocks;
+    const clickPlay = () => {
+      const expression = `(${pageOperation.toString()})(${JSON.stringify('act')}, ${JSON.stringify('play')})`;
+      if (before.activated === true || !session || typeof session.activateOfficialPrompt !== 'function') {
+        return page('act', 'play');
+      }
+      // 未获得用户激活的页面直接点播放栏控件可能被 Chrome 拦截，用一次带用户手势的页面内点击原地续播。
+      return session.activateOfficialPrompt(expression, { awaitPromise: false, timeout: 5000 });
+    };
+    let clicked;
+    try {
+      clicked = await clickPlay();
+    } catch (error) {
+      const code = error && error.code;
+      if (code === 'page-closed' || code === 'browser-disconnected') {
+        return fail('player-not-running', '电脑上的网易云专用窗口已断开，请重开窗口后重试', 503, before);
+      }
+      return fail('control-unavailable', '网易云音乐播放控件不可用', 409, before);
+    }
+    if (clicked === false || clicked === null) return fail('control-unavailable', '网易云音乐播放控件不可用', 409, before);
+    return verifyPlayback(before.id || '', before, blocks, false, verifyMs);
+  }
+
   async function confirmProgress(current) {
     const first = Number(current.position) || 0;
     const advanced = await waitFor(status, state =>
@@ -1098,7 +1131,7 @@ function createNeteaseWeb(getSession, { pollMs = 250, verifyMs = 6000, allowFirs
   }
 
   return {
-    status, act, setVolume, seek, queue, queuePlay, queueAddNext, queueMove, playbackGate,
+    status, act, resumeInPlace, setVolume, seek, queue, queuePlay, queueAddNext, queueMove, playbackGate,
     replaceQueue: id => browse(() => replaceQueue(id)),
     playItem: (kind, id, options) => browse(() => playItem(kind, id, options)),
     mine: () => browse(mine),

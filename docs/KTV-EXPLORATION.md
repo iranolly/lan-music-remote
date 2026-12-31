@@ -207,3 +207,22 @@
 - 真实 Chrome 159（Windows 11，临时隔离配置）回归：`LMR_REAL_CHROME_IDLE=1 node --test tests/karaoke-idle-real.test.js`，网易云与 QQ 均通过：开启 → 等 40 秒（确认 SW target 已消失）→ 关闭耗时约 4ms、返回 ok、offscreen 文档关闭、页面测试音仍 running、再次开启（约 77ms）与关闭正常、`chrome.tabCapture.getCapturedTabs()` 无 active 采集。旧逻辑在该状态下会等待 2 秒超时，探针确认 `triggerAction` 在 SW 休眠后不会产生 SW target。
 - 仍未验证：iMac（macOS 12.6，Chrome 150）真机与扬声器听感复验；需同步本次改动后在 iMac 运行同一 opt-in 测试，或手动「开启伴唱 → 等 40 秒以上 → 切回原唱」。
 
+## 九、开启伴唱不再把当前曲从头重播（2026-12-31）
+
+### 1. 原因
+
+- 为让 Chrome 的 `tabCapture` 在标签页已播放时也能收到声音，开启伴唱会把官网播放“暂停约 250ms 再续播”（`server/chrome-service.js` 的 `restartSourceForKaraoke()`）。
+- 续播原来走 `ne.act('play')` / `qqWeb.act('play', { officialPromptClick: true })`。网易云在页面未用户激活（`activated !== true`，例如整页重载后）时，`act('play')` 会回退到 `playItem('song', 当前id)` 重新走当前曲播放流程，进度回到 0；QQ 同类情况下也会走首播提示/恢复路径。iMac（Chrome 150）实测表现为开启伴唱后歌曲从头重播。
+
+### 2. 修复
+
+- `server/platform/netease-web.js`：新增 `resumeInPlace()`：只对当前暂停曲目点一次官网播放栏的“播放”并确认进度续走；页面未激活时改用一次带 CDP 用户手势（`Runtime.evaluate` `userGesture: true`）的页面内播放控件点击。**不走 `playItem`、不点详情页首播按钮**；点不到控件或仍未续播时如实失败。
+- `server/platform/qq-web.js`：`act('play', { inPlace: true })` 走 `resumeInPlace()`：直接对媒体元素 `play()`（未激活页面用一次带用户手势的页面内 `play()`），不走官方首播提示点击、不重载/不改队列，并校验进度推进。
+- `server/chrome-service.js`：`restartSourceForKaraoke()` 的续播与失败恢复 `resumeSourceAfterKaraokeFailure()` 都改用上述原地续播；不再有回退到重新播放当前曲的路径。续播失败仍撤掉采集并保持暂停提示，不假成功。
+
+### 3. 验证
+
+- 自动化：`tests/netease-chrome.test.js` 新增「伴唱重启声音：原地续播当前曲，不走 playItem 重播」（未激活页面用一次手势点击续播、已激活直接点控件、手势失败如实失败且不重播）；`tests/qq-web-adapter.test.js` 新增「inPlace 原地续播当前曲，不走首播提示或重载页面」。`tests/karaoke.test.js`、`tests/netease-chrome.test.js`、`tests/qq-web-adapter.test.js` 共 59 项通过。
+- 真实网易云页面（Chrome 159，临时配置副本）：未激活暂停页调用 `resumeInPlace()` 只发一次手势 `act play`，无 `play-item`/`browse`/首播点击；播放到 3 秒暂停后再次原地续播，位置从 3 秒继续到 4 秒，不归零。
+- 仍未验证：iMac Chrome 150 真机复验（同步后开启伴唱应原地续播）；QQ 真机页面上的 inPlace 续播只由单元测试覆盖。
+

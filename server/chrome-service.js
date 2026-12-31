@@ -65,14 +65,10 @@ function createChromeService(options = {}) {
       throw Object.assign(new Error('伴唱没能开启，请重试'), { code: 'restart-failed', expose: true });
     }
     await delay(KARAOKE_PAUSE_GAP_MS);
-    const playOnce = () => (source === 'ne'
-      ? ne.act('play')
-      : qqWeb.act('play', { officialPromptClick: true }));
-    let play = await playOnce().catch(() => null);
-    if (!play || play.ok !== true || play.playing === false) {
-      await delay(200);
-      play = await playOnce().catch(() => null);
-    }
+    // 用原地续播，不走手机按播放/首播门禁的回退路径（那会在未激活页面把当前曲从头重播）。
+    const play = await (source === 'ne'
+      ? ne.resumeInPlace()
+      : qqWeb.act('play', { inPlace: true })).catch(() => null);
     if (!play || play.ok !== true || play.playing === false) {
       throw Object.assign(new Error('伴唱没能开启，播放已暂停，请点播放后再试'), {
         code: 'restart-failed', expose: true, pausedByUs: true
@@ -88,8 +84,8 @@ function createChromeService(options = {}) {
   async function resumeSourceAfterKaraokeFailure(source) {
     try {
       const result = source === 'ne'
-        ? await ne.act('play')
-        : await qqWeb.act('play', { officialPromptClick: true });
+        ? await ne.resumeInPlace()
+        : await qqWeb.act('play', { inPlace: true });
       return Boolean(result && result.ok === true && result.playing !== false);
     } catch (_) {
       return false;
