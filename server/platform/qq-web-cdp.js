@@ -39,10 +39,17 @@ function browserCandidates({ platform = process.platform, env = process.env, hom
     ];
   }
   if (platform === 'darwin') {
-    // macOS 的 Google Chrome.app 是通用应用（Intel 与 Apple Silicon 共用同一路径）；
-    // 默认双 Chrome 入口只需要 Chrome，优先于可选路径使用的 Edge。
+    // macOS 的 Google Chrome.app 是通用应用（Intel 与 Apple Silicon 共用同一路径）。
+    // 按 HarmoChrono 实现路径优先沿用 Chrome for Testing 138（系统 Chrome 116 在
+    // macOS 12.6 上运行 WebGPU/新版官网页面存在兼容问题），找不到时再回落系统 Chrome/Edge。
     const roots = ['/Applications', path.posix.join(h, 'Applications')];
-    const out = [];
+    const out = [
+      path.posix.join(h, 'harmo-imac-test', 'chrome-cft-138', 'chrome-mac-x64',
+        'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing')
+    ];
+    for (const root of roots) {
+      out.push(path.posix.join(root, 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'));
+    }
     for (const root of roots) {
       out.push(path.posix.join(root, 'Google Chrome.app', 'Contents', 'MacOS', 'Google Chrome'));
     }
@@ -642,6 +649,13 @@ async function createBrowserSession(options = {}) {
     return true;
   }
 
+  async function addInitScript(source) {
+    if (!sessionId) await recoverPage();
+    await send('Page.enable', {}, sessionId, 5000).catch(() => {});
+    const added = await send('Page.addScriptToEvaluateOnNewDocument', { source: String(source || '') }, sessionId, 5000);
+    return { identifier: added && added.identifier ? added.identifier : '' };
+  }
+
   function info() {
     return {
       pid: child && child.pid,
@@ -670,6 +684,7 @@ async function createBrowserSession(options = {}) {
     evaluateInTarget,
     onPageNavigation,
     enablePageEvents,
+    addInitScript,
     holdStartupMedia,
     releaseStartupMedia,
     recoverPage,

@@ -13,7 +13,7 @@ const {
   validateDedicatedProfile,
   createBrowserSession
 } = require('./qq-web-cdp');
-const { normalizeSong } = require('./qq-web-queue');
+const { normalizeSong, buildQQPlayerQueue } = require('./qq-web-queue');
 
 const OFFICIAL_ORIGIN = 'https://y.qq.com';
 const PLAYER_PATH = '/n/ryqq_v2/player';
@@ -181,6 +181,8 @@ function pageSnapshot(waitForAccountHydration) {
   } catch { documentId = ''; }
   let singleTrackMode = false;
   try { singleTrackMode = new URL(location.href).searchParams.has('mid'); } catch {}
+  let pendingPlaylistId = '';
+  try { pendingPlaylistId = String(sessionStorage.getItem('__lmrQQPendingPlaylist') || ''); } catch {}
   return {
     pageReady: document.readyState === 'complete',
     wrongPage: false,
@@ -188,6 +190,7 @@ function pageSnapshot(waitForAccountHydration) {
     pathOk: true,
     documentId,
     singleTrackMode,
+    pendingPlaylistId,
     mid,
     title,
     artist: field('.song_info__singer', '歌手：'),
@@ -348,10 +351,58 @@ function pageSelectQueue(queue, targetMid) {
   };
   try {
     storage.setItem('playSongData', JSON.stringify({ value: payload, expire: 0 }));
+    sessionStorage.removeItem('__lmrQQPendingPlaylist');
   } catch {
     return { ok: false, code: 'storage-write-failed' };
   }
   return { ok: true, method: 'site-storage-sync', index, queueLength: queue.length };
+}
+
+// 在 QQ 官网歌单页点击“播放全部”时，官网有时只把自己已懒加载的当前一页（10/100 首）
+// 写进播放队列。这里在保留当前播放曲目的前提下把整张歌单补回原队列位置，不重复触发播放。
+function pageExpandStoredQueue(queue, targetMid) {
+  if (!Array.isArray(queue) || !queue.length) return { ok: false, code: 'queue-empty' };
+  const index = queue.findIndex((song) => song && song.mid === targetMid);
+  if (index < 0) return { ok: false, code: 'song-not-in-queue' };
+  let parsed = null;
+  try { parsed = JSON.parse(localStorage.getItem('playSongData') || 'null'); } catch { parsed = null; }
+  const value = parsed && typeof parsed === 'object'
+    ? (parsed.value && typeof parsed.value === 'object' ? parsed.value : parsed)
+    : null;
+  if (!value || !Array.isArray(value.songList) || !value.songList.length) {
+    return { ok: false, code: 'queue-unavailable' };
+  }
+  if (value.songList.length >= queue.length) {
+    return { ok: true, method: 'noop', index: value.index, queueLength: value.songList.length };
+  }
+  const frameId = 'lmr-qq-queue-sync-frame';
+  const old = document.getElementById(frameId);
+  if (old) { try { old.remove(); } catch {} }
+  const frame = document.createElement('iframe');
+  frame.id = frameId;
+  frame.style.cssText = 'display:none;width:0;height:0;border:0';
+  frame.tabIndex = -1;
+  frame.setAttribute('aria-hidden', 'true');
+  frame.src = 'about:blank';
+  (document.body || document.documentElement).appendChild(frame);
+  let storage;
+  try { storage = frame.contentWindow && frame.contentWindow.localStorage; } catch { storage = null; }
+  if (!storage) return { ok: false, code: 'storage-unavailable' };
+  const payload = {
+    ...value,
+    songList: queue,
+    isAdd: false,
+    isPlay: false,
+    index,
+    time: Date.now()
+  };
+  try {
+    storage.setItem('playSongData', JSON.stringify({ value: payload, expire: 0 }));
+    sessionStorage.removeItem('__lmrQQPendingPlaylist');
+  } catch {
+    return { ok: false, code: 'storage-write-failed' };
+  }
+  return { ok: true, method: 'playlist-expand', index, queueLength: queue.length };
 }
 
 function pageBackupActivationQueue() {
@@ -858,6 +909,7 @@ function pageQueueMutation(kind, input) {
   } catch {
     return { ok: false, code: 'storage-write-failed' };
   }
+  try { sessionStorage.removeItem('__lmrQQPendingPlaylist'); } catch {}
   return { ok: true, method: 'site-storage-sync', index: nextIndex, queueLength: songList.length, ...extra };
 }
 
@@ -903,6 +955,7 @@ function pageSelectQueueIndex(index, queueOverride) {
   } catch {
     return { ok: false, code: 'storage-write-failed' };
   }
+  try { sessionStorage.removeItem('__lmrQQPendingPlaylist'); } catch {}
   return { ok: true, method: 'site-storage-sync', index: targetIndex, targetMid, queueLength: value.songList.length };
 }
 
@@ -1171,6 +1224,14 @@ function startupAudioHoldExpression(origin) {
   })()`;
 }
 
+function expandQueueExpression(origin, queue, targetMid) {
+  return guardExpression(
+    origin,
+    '/* op:expand-queue */',
+    `(${pageExpandStoredQueue.toString()})(${JSON.stringify(queue)}, ${JSON.stringify(targetMid)})`
+  );
+}
+
 function selectQueueExpression(origin, queue, targetMid) {
   return guardExpression(
     origin,
@@ -1381,7 +1442,130 @@ function createQQWebAdapter(options = {}) {
   let documentChanges = 0;
   let lastLoggedIn = null;
   let lastPlayMode = null;
+  let playlistRepairTriedKey = '';
+  let playlistRepairTriedAt = 0;
   let queue = Promise.resolve();
+
+  const PLAYLIST_TRACKER_SOURCE = `(() => {
+    if (window.top !== window) return;
+    const KEY = '__lmrQQPendingPlaylist';
+    const record = () => {
+      try {
+        const m = String(location.pathname || '').match(/\\/playlist\\/([1-9]\\d{0,15})/);
+        if (m) sessionStorage.setItem(KEY, m[1]);
+      } catch {}
+    };
+    record();
+    if (!window.__lmrQQPlaylistTracker) {
+      window.__lmrQQPlaylistTracker = true;
+      for (const name of ['pushState', 'replaceState']) {
+        try {
+          const original = history[name];
+          if (typeof original === 'function') {
+            history[name] = function(...args) {
+              const result = original.apply(this, args);
+              record();
+              return result;
+            };
+          }
+        } catch {}
+      }
+      try {
+        window.addEventListener('popstate', record);
+        window.addEventListener('hashchange', record);
+      } catch {}
+    }
+  })();`;
+
+  async function installPlaylistTracker(session) {
+    if (!session || typeof session !== 'object') return;
+    if (typeof session.addInitScript === 'function') {
+      try { await session.addInitScript(PLAYLIST_TRACKER_SOURCE); } catch {}
+    }
+    if (typeof session.evaluate === 'function') {
+      try { await session.evaluate(PLAYLIST_TRACKER_SOURCE, { timeout: 3000 }); } catch {}
+    }
+  }
+
+  function rawSongMidOf(raw) {
+    if (!raw || typeof raw !== 'object') return '';
+    const c = raw.songInfo && typeof raw.songInfo === 'object' ? raw.songInfo : raw;
+    const mid = String(c.mid || c.songmid || '').trim();
+    return isValidMid(mid) ? mid : '';
+  }
+
+  // 官网歌单页“播放全部”可能只写入当前已加载的一页歌曲；读到这种截断队列时，
+  // 用同一歌单完整曲目补齐并保留当前曲目与原曲目位置，不重播、不改播放状态。
+  async function repairOfficialPlaylistQueueLocked(snap) {
+    if (!session || !session.isAlive()) return false;
+    const playlistId = String(snap && snap.pendingPlaylistId || '').trim();
+    if (!/^[1-9]\d{0,15}$/.test(playlistId)) return false;
+    if (!snap.pageReady || snap.__wrongPage || snap.singleTrackMode) return false;
+    const targetMid = String(snap.mid || '').trim();
+    if (!isValidMid(targetMid)) return false;
+    const key = `${playlistId}:${snap.documentId || ''}`;
+    if (playlistRepairTriedKey === key && now() - playlistRepairTriedAt < 8000) return false;
+    let stored;
+    try {
+      stored = await session.evaluate(storedQueueExpression(origin), {
+        awaitPromise: false,
+        timeout: Math.max(evaluateTimeoutMs, 30000)
+      });
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+      return false;
+    }
+    if (!stored || stored.ok !== true || !Array.isArray(stored.queue) || !stored.queue.length) return false;
+    let detail;
+    try {
+      detail = await session.evaluate(accountPlaylistExpression(origin, playlistId), {
+        awaitPromise: true,
+        timeout: Math.max(evaluateTimeoutMs, 30000)
+      });
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+      playlistRepairTriedKey = key;
+      playlistRepairTriedAt = now();
+      return false;
+    }
+    if (!detail || detail.ok !== true || !Array.isArray(detail.songlist) || !detail.songlist.length) {
+      playlistRepairTriedKey = key;
+      playlistRepairTriedAt = now();
+      return false;
+    }
+    if (stored.queue.length >= detail.songlist.length) {
+      try {
+        await session.evaluate("sessionStorage.removeItem('__lmrQQPendingPlaylist')", { timeout: 3000 });
+      } catch {}
+      return false;
+    }
+    const storedMids = stored.queue.map((song) => {
+      const mid = String(song && (song.mid || song.songmid) || '').trim();
+      return isValidMid(mid) ? mid : '';
+    }).filter(Boolean);
+    if (!storedMids.length || !storedMids.includes(targetMid)) return false;
+    const fullMids = new Set(detail.songlist.map(rawSongMidOf).filter(Boolean));
+    if (!storedMids.every((mid) => fullMids.has(mid))) return false;
+    const built = buildQQPlayerQueue(detail.songlist, targetMid);
+    if (!built || !Array.isArray(built.queue) || built.queue.length <= stored.queue.length) return false;
+    playlistRepairTriedKey = key;
+    playlistRepairTriedAt = now();
+    let response;
+    try {
+      response = await session.evaluate(expandQueueExpression(origin, built.queue, targetMid), {
+        awaitPromise: false,
+        timeout: queueEvaluateTimeout(built.queue)
+      });
+    } catch (error) {
+      if (isTransportError(error) || error.code === 'page-closed') throw error;
+      return false;
+    }
+    if (response && response.ok === true && response.method !== 'noop') {
+      await resetShuffleCacheLocked();
+      return true;
+    }
+    return false;
+  }
 
   function firstPlayBlocked(snap) {
     return snap.userActivated !== true && (!requireObservedAutoplayBlock || snap.flags?.autoplayBlocked);
@@ -1894,6 +2078,7 @@ function createQQWebAdapter(options = {}) {
     session = created;
     sessionName = browser.name;
     connectionState = 'connected';
+    await installPlaylistTracker(created);
     if (countReconnect) reconnectCount++;
     return created;
   }
@@ -2530,6 +2715,7 @@ function createQQWebAdapter(options = {}) {
           if (snap.__wrongPage) throw new QQWebError('wrong-page', '官网页面跳转到了播放器以外');
           if (!snap.pageReady) throw new QQWebError('page-not-ready', '官网播放器尚未加载完成');
           if (isValidMid(snap.mid)) {
+            try { await repairOfficialPlaylistQueueLocked(snap); } catch {}
             lastMid = snap.mid;
             lastUrl = basePlayerUrl();
             lastErrorCode = null;
@@ -2576,6 +2762,9 @@ function createQQWebAdapter(options = {}) {
       const snap = await readSnapshotResilientLocked();
       if (snap.__wrongPage) throw new QQWebError('wrong-page', '官网页面跳转到了播放器以外');
       if (!snap.pageReady) throw new QQWebError('page-not-ready', '官网播放器尚未加载完成');
+      if (isValidMid(snap.mid)) {
+        try { await repairOfficialPlaylistQueueLocked(snap); } catch {}
+      }
       lastErrorCode = null;
       return normalizeState(snap, { action: 'status' });
     } catch (error) {
@@ -3927,6 +4116,7 @@ function createQQWebAdapter(options = {}) {
     if (state.loginRequired) {
       return { ...state, ok: false, action: 'queue', code: 'login-required', list: [], total: 0, count: 0, currentIndex: -1 };
     }
+    try { await repairOfficialPlaylistQueueLocked(snap); } catch {}
     let response;
     try {
       response = await session.evaluate(queueExpression(origin), {
@@ -4807,6 +4997,7 @@ module.exports = {
   pageNext,
   pagePrev,
   pageSelectQueue,
+  pageExpandStoredQueue,
   pageResetShuffle,
   pageFetchTrackInfo,
   pageStoredQueue,

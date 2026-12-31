@@ -148,10 +148,14 @@ test('macOS Chrome 路径覆盖 Apple Silicon/Intel 通用应用位置并优先 
   const appChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   const userChrome = '/Users/music/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
   const appEdge = '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge';
+  const harmoCft = '/Users/music/harmo-imac-test/chrome-cft-138/chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing';
   assert.ok(candidates.includes(appChrome));
   assert.ok(candidates.includes(userChrome));
+  assert.ok(candidates.includes(harmoCft), 'macOS 候选路径包含 HarmoChrono 使用的 Chrome for Testing 138');
+  assert.ok(candidates.indexOf(harmoCft) < candidates.indexOf(appChrome), '已有 Harmo Chrome for Testing 时优先沿用');
   assert.ok(candidates.indexOf(appChrome) < candidates.indexOf(appEdge));
   assert.ok(candidates.indexOf(userChrome) < candidates.indexOf(appEdge));
+  assert.equal(resolveBrowserExecutable({ platform: 'darwin', env: { HOME: home }, home, exists: p => p === harmoCft }).path, harmoCft);
   assert.equal(resolveBrowserExecutable({ platform: 'darwin', env: { HOME: home }, home, exists: p => p === appChrome }).path, appChrome);
   assert.equal(resolveBrowserExecutable({ platform: 'darwin', env: { HOME: home }, home, exists: p => p === userChrome }).path, userChrome);
   assert.deepEqual(chromeProfiles({ platform: 'darwin', home }), {

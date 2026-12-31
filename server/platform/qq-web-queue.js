@@ -50,6 +50,60 @@ function normalizeAction(rawAction, raw, type) {
   return action;
 }
 
+// 官网队列存在 localStorage.playSongData，单个来源有容量上限；QQ 接口每条原始歌曲
+// 还带 file/vs/volume 等大块字段，整张超长歌单（如 5000 首）会写不进去。这里只保留
+// 官网播放器真正需要的字段，并持续把队列体积压到可写入范围。
+function slimAlbum(rawAlbum) {
+  if (!rawAlbum || typeof rawAlbum !== 'object') return {};
+  const album = {
+    id: rawAlbum.id,
+    mid: rawAlbum.mid || rawAlbum.pmid || '',
+    name: rawAlbum.name || rawAlbum.title || '',
+    title: rawAlbum.title || rawAlbum.name || ''
+  };
+  if (rawAlbum.subtitle) album.subtitle = rawAlbum.subtitle;
+  return album;
+}
+
+function slimSinger(list) {
+  if (!Array.isArray(list)) return [];
+  return list.map((s) => {
+    if (!s || typeof s !== 'object') return {};
+    return {
+      id: s.id,
+      mid: s.mid || '',
+      name: s.name || s.title || '',
+      title: s.title || s.name || ''
+    };
+  });
+}
+
+function slimPay(pay) {
+  const p = pay && typeof pay === 'object' ? pay : {};
+  return {
+    payalbum: p.payalbum || 0,
+    paydownload: p.paydownload || 0,
+    payinfo: p.payinfo || 0,
+    payplay: p.payplay || 0,
+    timefree: p.timefree || 0
+  };
+}
+
+function slimAction(action) {
+  const a = action && typeof action === 'object' ? action : {};
+  return {
+    play: a.play || 0,
+    play_lq: a.play_lq || 0,
+    play_hq: a.play_hq || 0,
+    play_sq: a.play_sq || 0,
+    play_5_1: a.play_5_1 || 0,
+    try: a.try || 0,
+    icons: a.icons || 0,
+    switch: a.switch || 0,
+    msgid: a.msgid || 0
+  };
+}
+
 function normalizeSong(rawInput) {
   if (!rawInput || typeof rawInput !== 'object') return null;
   const c = rawInput.songInfo && typeof rawInput.songInfo === 'object' ? rawInput.songInfo : rawInput;
@@ -59,59 +113,56 @@ function normalizeSong(rawInput) {
     ? c.type
     : (c.songtype !== undefined && c.songtype !== null ? c.songtype : 0);
   const rawAlbum = c.album && typeof c.album === 'object' ? c.album : {};
-  const album = {
+  const album = slimAlbum({
     ...rawAlbum,
     id: rawAlbum.id !== undefined ? rawAlbum.id : c.albumid,
     mid: rawAlbum.mid || rawAlbum.pmid || c.albummid || '',
     name: rawAlbum.name || rawAlbum.title || c.albumname || '',
     title: rawAlbum.title || rawAlbum.name || c.albumname || ''
-  };
+  });
   if (c.albumdesc && !album.subtitle) album.subtitle = c.albumdesc;
-  const singers = Array.isArray(c.singer) ? c.singer.map((s) => {
+  const rawSingers = Array.isArray(c.singer) ? c.singer.map((s) => {
     const x = s && typeof s === 'object' ? { ...s } : {};
     if (!x.name && x.title) x.name = x.title;
     return x;
   }) : [];
-  const pay = normalizePay(c.pay);
-  const action = normalizeAction(c.action, c, type);
-  const file = c.file && typeof c.file === 'object' ? { ...c.file } : undefined;
+  const singers = slimSinger(rawSingers);
+  const pay = slimPay(normalizePay(c.pay));
+  const action = slimAction(normalizeAction(c.action, c, type));
+  const rawFile = c.file && typeof c.file === 'object' ? c.file : null;
+  const tryFile = rawFile && Number(rawFile.size_try) > 0 ? {
+    media_mid: rawFile.media_mid || mid,
+    size_try: Number(rawFile.size_try) || 0,
+    try_begin: Number(rawFile.try_begin) || 0,
+    try_end: Number(rawFile.try_end) || 0
+  } : null;
   const name = c.name || c.title || c.songname || '';
   const title = c.title || c.songname || name;
   const interval = Number(c.interval) || 0;
   const song = {
     album,
     id: c.songid || c.id,
-    isonly: c.isonly,
     mid,
-    mv: c.mv,
     name,
-    ov: c.ov,
     pay,
-    sa: c.sa,
     singer: singers,
-    subtitle: c.subtitle,
+    subtitle: c.subtitle || '',
     title,
-    title_hilight: c.title_hilight,
     type,
-    volume: c.volume,
-    vid: c.vid || (c.mv && c.mv.vid),
     interval,
     playTime: makePlayTime(interval),
-    alertid: c.alertid || (c.action && c.action.alert) || 0,
-    file,
     disabled: false,
     action
   };
+  if (tryFile) song.file = tryFile;
   if (c.tryPlay) song.tryPlay = true;
-  if (c.ctx) song.ctx = c.ctx;
-  if (Array.isArray(c.vs)) song.vs = c.vs.slice();
   if (action.icons) {
     const iconBits = String(action.icons).split('');
     iconBits.reverse();
     song.copyright = parseInt(iconBits[0], 10);
     song.isVip = Boolean(parseInt(iconBits[18], 10));
   }
-  if (action.try && file && Number(file.size_try) > 0) song.tryPlay = true;
+  if (action.try && tryFile && Number(tryFile.size_try) > 0) song.tryPlay = true;
   if (!action.play && !pay.payplay && !pay.paydownload) {
     if (song.tryPlay) song.tryIcon = true;
     else song.disabled = true;
